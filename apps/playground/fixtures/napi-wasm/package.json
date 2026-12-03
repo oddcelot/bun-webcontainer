@@ -1,0 +1,12 @@
+{
+  "name": "napi-wasm",
+  "private": true,
+  "type": "module",
+  "module": "index.ts",
+  "dependencies": {
+    "@emnapi/core": "2.0.0-alpha.6",
+    "@emnapi/runtime": "2.0.0-alpha.6",
+    "@napi-rs/wasm-runtime": "~1.2.5",
+    "oxc-parser": "0.155.0"
+  }
+}
