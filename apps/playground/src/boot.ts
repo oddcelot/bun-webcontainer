@@ -291,7 +291,11 @@ export function createPlayground({ watch, localUrl, git }: { watch?: () => boole
       return done;
     };
   }
-  const queuedRun = inTurn(startRun);
+  // Run installs first when a dependency is missing (a project from a link waits for Run, so it isn't installed yet).
+  const queuedRun = inTurn(async (entry?: string, args: string[] = []) => {
+    if (runner && !(runner instanceof RemoteRunner) && missingDeps()) await startInstall();
+    return startRun(entry, args);
+  });
   /** A save under watch still waiting its turn gives way to a newer one: only the latest edit restarts the program. */
   let saves = 0;
   const restartForSave = inTurn((save: number, entry?: string, args: string[] = []) => (save === saves ? startRun(entry, args, true) : Promise.resolve()));
@@ -386,12 +390,12 @@ export function createPlayground({ watch, localUrl, git }: { watch?: () => boole
     };
   }
 
-  /** Like StackBlitz: install on load when a dependency is missing from node_modules. */
+  /** Like StackBlitz: install on load when a dependency (a dev one too, which Bun installs) is missing from node_modules. */
   function missingDeps(): boolean {
     try {
-      const pkg = JSON.parse(vfs.readText("package.json") ?? "{}") as { dependencies?: Record<string, string>; workspaces?: string[] };
+      const pkg = JSON.parse(vfs.readText("package.json") ?? "{}") as { dependencies?: Record<string, string>; devDependencies?: Record<string, string>; workspaces?: string[] };
       const manifests = [pkg, ...vfsWorkspaces(vfs, pkg).map((w) => w.manifest)];
-      return manifests.some((m) => Object.keys(m.dependencies ?? {}).some((n) => !vfs.files.has(`node_modules/${n}/package.json`)));
+      return manifests.some((m) => Object.keys({ ...m.dependencies, ...m.devDependencies }).some((n) => !vfs.files.has(`node_modules/${n}/package.json`)));
     } catch {
       return false;
     }
