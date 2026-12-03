@@ -21,7 +21,7 @@ import { join } from "node:path";
 import puppeteer from "puppeteer-core";
 
 const app = join(import.meta.dir, "..");
-const PORT = 5199;
+const PORT = Number(process.env.EDITOR_PORT ?? 5199);
 /** How long a project may take to install and start (a first install fetches from npm). */
 const SETTLE_WITHIN = 90_000;
 /** How long the status must hold still to count as settled (installs and runs follow each other). */
