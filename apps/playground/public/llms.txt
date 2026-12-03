@@ -4,6 +4,16 @@
 
 Code runs in the browser's JavaScript engine with shims for Bun's and Node's APIs, not in Bun itself, so coverage is uneven. Check the compatibility pages before assuming an API works. Running code needs WebAssembly Memory64: Chrome, Edge or Firefox; Safari opens projects but can't run them.
 
+## Checklist for agents building a reproduction
+
+- Check it before handing it over: `bunx @runbun/embed check <folder or link>` runs it in the playground in headless Chrome (needs Chrome, Edge or Chromium, and Node 22+ or Bun) and prints JSON: `install`, `console` (the run's lines; stderr starts with `error: `), `exitCode`, `state`, and `link`, the share link of what ran.
+- Child processes: use async `child_process` (`execFile`, `spawn`) or `Bun.spawn`. `execSync`/`spawnSync` only work on cross-origin isolated pages.
+- A child process can run `bun`, `node`, a `package.json` script or an installed bin by name (`execFile("vite", …)`), not `git` or other programs.
+- Native-only packages (esbuild, better-sqlite3) can't load; `bun install` warns about the project's own. napi-rs packages with a `-wasm32-wasi` binding work.
+- What can't run in the browser can run with Bun on the reader's machine: the playground's Local Bun button. Say so next to the link.
+- Agent browser tools often cap URLs at about 2 KB; most `#code=` links are longer. Use the check command, or open `https://runbun.dev/robots.txt` and set `location.href` to the link from a script. Short `/s/<id>` links store the project on runbun.dev: ask the user first.
+- In the page: a link waits for Run (`#run`), which installs first. Read `<html data-run-state data-run-status data-exit-code>`, the `runbun:status` window event, and `#console-lines` (one `<div data-level>` per console line) instead of the terminal's text.
+
 ## Share links (reproductions)
 
 A link carries a whole project, so a bug reproduction is one link:
@@ -17,11 +27,11 @@ The JSON is `{ "v": 1, "files": { "<path>": "<text>" } }`, with paths relative t
     const hash = deflateRawSync(JSON.stringify({ v: 1, files })).toString("base64url");
     console.log(`https://runbun.dev/#code=${hash}`);
 
-- Opening the link installs `package.json`'s dependencies from npm and runs the entry file; output goes to the console panel, and a `Bun.serve` app's response to the preview.
+- The link opens the project and waits for Run, which installs `package.json`'s dependencies (dev ones too) from npm and runs the entry file; output goes to the console panel, and a `Bun.serve` app's response to the preview.
 - Entry file: `package.json`'s `module` or `main`, or the file its `dev`/`start` script runs with `bun`, else the first of `index.ts`, `index.tsx`, `index.js`, `src/index.ts`.
 - Text files only; leave out secrets and `bun.lock` (unless the bug depends on exact versions).
 - Keep it minimal: some chat apps cut links off past about 32 KB. A larger project can live in a public GitHub repo: `https://runbun.dev/?repo=<owner>/<repo>` (or `.../tree/<ref>/<dir>`).
-- To check a reproduction, open the link in Chrome, wait for the run to finish and read the console.
+- To check a reproduction, run `bunx @runbun/embed check` on it (see the checklist above), or open the link in Chrome, press Run and read the console.
 
 ## Docs
 
