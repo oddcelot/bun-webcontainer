@@ -311,6 +311,14 @@ tasks:
     toolchains: ['bun']
     options:
       cache: false
+  test-check-cli:
+    # `runbun-embed check` end to end (scripts/check-cli.ts): folders and links run against this dev server in headless
+    # Chrome, then the full page: a link's Run installs first, and the run state and console lines scripts read
+    # (src/runState.ts). Needs Chrome and the npm registry, so it isn't part of `test`.
+    command: 'bun scripts/check-cli.ts'
+    toolchains: ['bun', 'node']
+    options:
+      cache: false
   test-devtools-dock:
     # The dock under the preview and its Devtools tab (scripts/devtools-dock.ts): the console alone, the Debug tab at a
     # pause, a failed run's console; Solid's devtools in the dock for solid-start-devtools and solid-ssr-dashboard, their

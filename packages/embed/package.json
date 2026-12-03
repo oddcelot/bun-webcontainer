@@ -15,7 +15,7 @@
     "./element": { "runbun-source": "./src/element.ts", "types": "./dist/element.d.ts", "default": "./dist/element.js" },
     "./protocol": { "runbun-source": "./src/protocol.ts", "types": "./dist/protocol.d.ts", "default": "./dist/protocol.js" }
   },
-  "bin": { "runbun-embed": "bin/pack.mjs" },
+  "bin": { "runbun-embed": "bin/cli.mjs" },
   "files": ["dist", "bin", "README.md", "LICENSE"],
   "scripts": {
     "build": "rm -rf dist && tsrs",
