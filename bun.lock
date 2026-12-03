@@ -175,7 +175,7 @@
     },
     "packages/embed": {
       "name": "@runbun/embed",
-      "version": "0.10.0",
+      "version": "0.10.1",
       "bin": {
         "runbun-embed": "bin/cli.mjs",
       },

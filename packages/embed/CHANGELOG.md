@@ -4,6 +4,14 @@ Notable changes per release of `@runbun/embed`. Each release is tagged `embed-v<
 with its section. The element talks to the playground deployed at runbun.dev over the embed protocol (version 1),
 which only grows, so any release works with the live playground.
 
+## 0.10.1 — 2026-12-03
+
+`runbun-embed check` follows two playground fixes: a program's `console.clear()` now clears the console, and Share
+leaves out the home directory. The element is unchanged. Nothing needs action.
+
+- **Fixed** — **`runbun-embed check` reads the console as a reader sees it.** After a `console.clear()`, `console` holds
+  only what came after it, and a folder's `home/user` is left out as Share leaves it out.
+
 ## 0.10.0 — 2026-12-03
 
 The package's CLI gets `check`, which runs a project in the playground and reports what a reader would see, for agents
