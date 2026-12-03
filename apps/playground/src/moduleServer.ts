@@ -311,6 +311,33 @@ function patchChokidar(code: string): string {
   return code.includes("_handleRead(") ? code.replace(/(\bitem\s*!==\s*directory\s*&&)(\s*!current\.has\(item\))/, "$1 item !== \"\" &&$2") : code;
 }
 
+/**
+ * emnapi (under napi-rs wasm bindings, whose browser entry is served here: resolveWith) takes the worker for Node when
+ * `process.versions.node` is a string, as the runtime's `process` says, and then treats its threads' Web Workers as
+ * worker_threads ones (`worker.on is not a function`). As vite.config.ts's emnapiNotNode does for the host's rolldown.
+ */
+function patchEmnapi(code: string, path: string): string {
+  return /(^|\/)node_modules\/@emnapi\/(core|wasi-threads)\/dist\/[^/]+\.m?js$/.test(path) ? code.replace(/typeof process === 'object' && process !== null &&/g, "false &&") : code;
+}
+
+/**
+ * `new URL("pkg/file", import.meta.url)` with a package specifier, which bundlers resolve and a browser would take as
+ * relative: napi-rs wasm bindings start their threads with
+ * `new Worker(new URL("@scope/binding-wasm32-wasi/wasi-worker-browser.mjs", import.meta.url))`. One that resolves
+ * becomes the absolute path it resolves to; others stay as written, and so does one naming a file next to the module
+ * (`new URL("assets/x.png", import.meta.url)`), as the browser reads it.
+ */
+function resolveUrlSpecifiers(vfs: VFS, code: string, dir: string): string {
+  if (!code.includes("import.meta.url")) return code;
+  return code.replace(/(\bnew\s+URL\(\s*)(["'])((?:@[\w.-]+\/)?[\w.-]+\/[^"'\n]+)\2(\s*,\s*import\.meta\.url\s*\))/g, (m, pre: string, q: string, spec: string, post: string) => {
+    if (/^[a-z][a-z\d+.-]*:/i.test(spec) || spec.startsWith(".") || vfs.files.has(norm(`${dir}/${spec}`))) return m;
+    let p: string | null = null;
+    try {
+      p = builtinName(spec) !== undefined ? null : resolveWith(vfs, spec, dir);
+    } catch {}
+    return p ? `${pre}${q}/${p}${q}${post}` : m;
+  });
+}
 
 const META_RE = /(?<![\w$.])import\.meta\.(url|dirname|filename|dir|file|path|env|main|resolve)\b|(?<![\w$.])import\s*\(\s*(?!["'\s])/g;
 
@@ -425,7 +452,8 @@ const inlineSourceMap = (path: string, mappings: string, extra?: { x_bwcLineOffs
 
 /** The body of a CommonJS file (see wrapCommonJS); requires of other CommonJS files load their bodies too. */
 async function serveCommonJS(vfs: VFS, path: string, onError: (msg: string) => void, target: ModuleTarget): Promise<ModuleResponse> {
-  const src = vfs.readText(path);
+  const read = vfs.readText(path);
+  const src = read === undefined ? read : patchEmnapi(read, path);
   if (src === undefined) {
     onError(`module not found: ${path}`);
     return { status: 404, body: `Not found: ${path}` };
@@ -692,7 +720,8 @@ async function serveModuleOnce(vfs: VFS, rawPath: string, onError: (msg: string)
   }
   const host = hostEntry(vfs, path);
   if (host) return { status: 200, body: hostModule(host) };
-  const src = plugin ? plugin.contents : vfs.readText(path);
+  const read = plugin ? plugin.contents : vfs.readText(path);
+  const src = read === undefined || plugin ? read : patchEmnapi(read, path);
   if (src === undefined) {
     onError(`module not found: ${path}`);
     return { status: 404, body: `Not found: ${path}` };
@@ -736,7 +765,7 @@ async function serveModuleOnce(vfs: VFS, rawPath: string, onError: (msg: string)
     code = esmDirname(code, path);
     const free = code.startsWith(META_REQUIRE);
     if (free) code = `var require = import.meta.require;${code.slice(META_REQUIRE.length)}`;
-    let body = rewriteMeta(hoistMetaRequire(vfs, hoistRequires(vfs, patchChokidar(code), dir, final), path, dir, final, free), path, target === "bun");
+    let body = rewriteMeta(resolveUrlSpecifiers(vfs, hoistMetaRequire(vfs, hoistRequires(vfs, patchChokidar(code), dir, final), path, dir, final, free), dir), path, target === "bun");
     // In the worker, the module's namespace once it has run, for a require() of it (worker/node/module.ts): imported
     // from its own URL, so it's this instance.
     if (plugin) {

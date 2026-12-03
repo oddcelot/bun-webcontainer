@@ -47,7 +47,7 @@ export default defineConfig({
           projectName: "Run Bun",
           description:
             "Run Bun (runbun.dev) runs Bun in the browser: a playground and embeddable examples where `Bun.*`, `bun:*` and `node:*` code, `bun install` and `Bun.serve` run in the visitor's browser, with no server.",
-          details: `- The playground is at ${PLAYGROUND_URL}. A project can be shared as a link that carries its files in the URL's hash; the guide "Reproduce a bug with an agent" shows how to build one.
+          details: `- The playground is at ${PLAYGROUND_URL}. A project can be shared as a link that carries its files in the URL's hash; the guide "Reproduce a bug with an agent" shows how to build one, and how to check it with \`bunx @runbun/embed check\`.
 - The compatibility pages say what works: each API or feature is marked Works, Partial, Stub, Missing or Untested.
 - Code runs in the browser engine, not in Bun's JavaScriptCore, so some APIs behave differently or are missing; check the compatibility pages before assuming a Bun API works.`,
           promote: ["index*", "guides/**", "playground/**"],

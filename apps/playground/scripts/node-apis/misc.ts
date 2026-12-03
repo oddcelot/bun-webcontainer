@@ -4,7 +4,11 @@ import os from "node:os";
 import fs from "node:fs";
 import crypto from "node:crypto";
 import domain from "node:domain";
-import { EventEmitter } from "node:events";
+import { EventEmitter, addAbortListener } from "node:events";
+import module from "node:module";
+import path from "node:path";
+import pathWin32, { win32 } from "node:path/win32";
+import util from "node:util";
 import inspector from "node:inspector";
 import inspectorPromises from "node:inspector/promises";
 import trace from "node:trace_events";
@@ -107,4 +111,24 @@ export async function misc(t: Case, log: (line: string) => void) {
     return r;
   });
   t("repl", () => [typeof repl.start, typeof repl.REPL_MODE_STRICT, String(repl.REPL_MODE_STRICT), typeof repl.REPLServer].join());
+
+  // What Storybook 11's CLI imports (`import { win32 } from "node:path/win32"`, util.aborted, events.addAbortListener)
+  // and sizes its pools by (`cpus().length`). The platform's separator differs, so only what both share.
+  t("path/win32", () => [pathWin32 === path.win32, typeof win32.isAbsolute, win32.isAbsolute("/a/b"), win32.isAbsolute("a/b"), module.builtinModules.includes("path/win32")].join());
+  t("os.cpus", () => [os.cpus().length > 0, os.cpus().length === os.availableParallelism(), typeof os.cpus()[0]?.model, typeof os.cpus()[0]?.speed, Object.keys(os.cpus()[0]?.times ?? {}).sort().join("+")].join());
+  const order: string[] = [];
+  const ac = new AbortController();
+  const done = util.aborted(ac.signal, {}).then(() => order.push("aborted"));
+  const disposable = addAbortListener(ac.signal, (e) => order.push(`listener ${e.type}`));
+  const dropped = addAbortListener(ac.signal, () => order.push("dropped"));
+  dropped[Symbol.dispose]();
+  ac.abort();
+  await done;
+  const late: string[] = [];
+  addAbortListener(ac.signal, () => late.push("late"));
+  const sync = late.length;
+  await Promise.resolve();
+  log(`abort listeners: ${order.join(",")} ${typeof disposable[Symbol.dispose]} late ${sync}->${late.length} ${await util.aborted(ac.signal, {}).then(() => "resolved")}`);
+  t("util.aborted bad signal", () => util.aborted({} as AbortSignal, {}));
+  t("util.aborted bad resource", () => util.aborted(ac.signal, 1 as unknown as object));
 }

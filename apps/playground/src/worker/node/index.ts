@@ -88,6 +88,7 @@ export const builtins: Record<string, object> = {
   os,
   path,
   "path/posix": path,
+  "path/win32": path.win32 as object,
   perf_hooks,
   process,
   punycode,

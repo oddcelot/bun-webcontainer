@@ -83,5 +83,22 @@ E.setMaxListeners = (n: number, ...targets: EE[]) => {
   for (const t of targets) t.setMaxListeners(n);
 };
 E.listenerCount = (e: EE, name: string) => e.listenerCount(name);
+E.getMaxListeners = (e: EE | EventTarget) => (typeof (e as EE).getMaxListeners === "function" ? (e as EE).getMaxListeners() : EventEmitter.defaultMaxListeners);
+/** `events.addAbortListener(signal, listener)`: calls `listener` once `signal` aborts (in a microtask if it has), and
+ *  returns a Disposable that removes it. */
+E.addAbortListener = (signal: AbortSignal, listener: (e: Event) => void) => {
+  if (!(signal instanceof AbortSignal)) throw Object.assign(new TypeError('The "signal" argument must be an instance of AbortSignal'), { code: "ERR_INVALID_ARG_TYPE" });
+  if (typeof listener !== "function") throw Object.assign(new TypeError('The "listener" argument must be of type function'), { code: "ERR_INVALID_ARG_TYPE" });
+  let removed = false;
+  if (signal.aborted) queueMicrotask(() => removed || listener(new Event("abort")));
+  else signal.addEventListener("abort", listener, { once: true });
+  return {
+    __proto__: null,
+    [Symbol.dispose ?? Symbol.for("nodejs.dispose")]() {
+      removed = true;
+      signal.removeEventListener("abort", listener);
+    },
+  };
+};
 
 export default EventEmitter;

@@ -24,6 +24,7 @@ import { createGit } from "./git/store";
 import { createWorkspace } from "./ui/workspace";
 import { VFS } from "@runbun/vfs";
 import { clientOnly } from "./watchScope";
+import { clearLines, recordExit, recordLine, recordStatus } from "./runState";
 
 /**
  * The engine both pages share (index.html's full playground and embed.html): the VFS, the console, the session the UI
@@ -94,6 +95,7 @@ export function createPlayground({ watch, localUrl, git }: { watch?: () => boole
 
   function log(level: string, text: string, partial = false) {
     terminal.log(level, text, partial);
+    recordLine(level, text, partial);
     // A partial line counts once it has ended.
     if (!partial || text.includes("\n")) session.countLine(level);
     for (const fn of logListeners) fn(level, text, partial);
@@ -171,6 +173,7 @@ export function createPlayground({ watch, localUrl, git }: { watch?: () => boole
     workspace.saveAll();
     changed.clear();
     await session.task("run", swap ? "Restarting…" : "Starting…", async (): Promise<Status | void> => {
+      recordExit(undefined);
       log("sys", `[run] ${[entry, ...args].join(" ")}`);
       lastEntry = entry;
       lastArgs = args;
@@ -291,7 +294,11 @@ export function createPlayground({ watch, localUrl, git }: { watch?: () => boole
       return done;
     };
   }
-  const queuedRun = inTurn(startRun);
+  // Run installs first when a dependency is missing (a project from a link waits for Run, so it isn't installed yet).
+  const queuedRun = inTurn(async (entry?: string, args: string[] = []) => {
+    if (runner && !(runner instanceof RemoteRunner) && missingDeps()) await startInstall();
+    return startRun(entry, args);
+  });
   /** A save under watch still waiting its turn gives way to a newer one: only the latest edit restarts the program. */
   let saves = 0;
   const restartForSave = inTurn((save: number, entry?: string, args: string[] = []) => (save === saves ? startRun(entry, args, true) : Promise.resolve()));
@@ -302,6 +309,7 @@ export function createPlayground({ watch, localUrl, git }: { watch?: () => boole
 
   /** The program ended itself (process.exit, an uncaught error): the console and status say with which code. */
   function exited(code: number): Status {
+    recordExit(code);
     log("sys", `[exited with code ${code}]`);
     if (!code) return { state: "idle", text: "Exited" };
     // A crash doesn't end watching (see below): the status says a save is enough.
@@ -326,6 +334,7 @@ export function createPlayground({ watch, localUrl, git }: { watch?: () => boole
 
   function clearConsole() {
     terminal.clear();
+    clearLines();
     session.resetCounts();
   }
 
@@ -386,12 +395,12 @@ export function createPlayground({ watch, localUrl, git }: { watch?: () => boole
     };
   }
 
-  /** Like StackBlitz: install on load when a dependency is missing from node_modules. */
+  /** Like StackBlitz: install on load when a dependency (a dev one too, which Bun installs) is missing from node_modules. */
   function missingDeps(): boolean {
     try {
-      const pkg = JSON.parse(vfs.readText("package.json") ?? "{}") as { dependencies?: Record<string, string>; workspaces?: string[] };
+      const pkg = JSON.parse(vfs.readText("package.json") ?? "{}") as { dependencies?: Record<string, string>; devDependencies?: Record<string, string>; workspaces?: string[] };
       const manifests = [pkg, ...vfsWorkspaces(vfs, pkg).map((w) => w.manifest)];
-      return manifests.some((m) => Object.keys(m.dependencies ?? {}).some((n) => !vfs.files.has(`node_modules/${n}/package.json`)));
+      return manifests.some((m) => Object.keys({ ...m.dependencies, ...m.devDependencies }).some((n) => !vfs.files.has(`node_modules/${n}/package.json`)));
     } catch {
       return false;
     }
@@ -420,6 +429,11 @@ export function createPlayground({ watch, localUrl, git }: { watch?: () => boole
         if (state === "running") watching = true;
         else if (state === "idle") watching = false;
       },
+    );
+    // For scripts driving the page (runState.ts).
+    createEffect(
+      () => session.status(),
+      (s) => recordStatus(s),
     );
     // Any run that starts (Run, the API, a restart) saves first, so a restart still pending would only run it twice.
     createEffect(

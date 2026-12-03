@@ -29,6 +29,7 @@ These ship as examples in the playground (project gallery → Examples). Unless 
 | [Nuxt + DevTools](https://runbun.dev/?example=nuxt-demo) | ✅ Works | File-based pages, a composable over `useState` shared across them, auto-imported components, and [Nuxt DevTools](https://devtools.nuxt.com/) in the playground's [Devtools tab](/playground/preview/#nuxt). |
 | [Vite](https://runbun.dev/?example=vite-demo) | ✅ Works | Vite 8 dev server, started from a script with `createServer()`. HMR works over the preview's WebSocket: CSS edits apply in place, other edits reload the page as Vite decides. |
 | [Lit + Vite CLI](https://runbun.dev/?repo=oddcelot/lit-devtools/tree/main/examples/flame) | ✅ Works | `"dev": "vite"` with a `vite.config.ts`, from GitHub. Run starts Vite's CLI; the config's plugin parses with oxc-parser's wasm binding. |
+| Storybook 11 CLI | 🟡 Partial | `storybook tools --no-attach` runs its local tools as a child process (`stories find-by-component`, `docs list`), with the same output as real Bun. `stories changed` fails: it spawns `git`, which child processes can't run. `storybook dev` is untested. |
 | [Node built-ins demo](https://runbun.dev/?example=node-demo) | ✅ Works | Output matches real Bun. |
 | [`bun.lock` demo](https://runbun.dev/?example=lockfile-demo) | ✅ Works | Nested installs from a lockfile. |
 

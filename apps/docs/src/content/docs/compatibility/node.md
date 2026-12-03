@@ -28,7 +28,7 @@ Built-ins import with or without the `node:` prefix. Labels are explained on the
 | `diagnostics_channel` | ✅ Works | Channels, `bindStore`/`runStores` and `tracingChannel` work; the `http` client publishes what Bun's does. [Details](#diagnostics_channel) |
 | `dns`, `dns/promises` | 🟡 Partial | `lookup` resolves only `localhost`. |
 | `domain` | ✅ Works | As Bun has it; a synchronous error becomes the domain's `error` event. [Details](#domain) |
-| `events` | ✅ Works | `EventEmitter`, `once`, `on`, with `AbortSignal`. |
+| `events` | ✅ Works | `EventEmitter`, `once`, `on`, with `AbortSignal`; `addAbortListener`. |
 | `fs`, `fs/promises` | 🟡 Partial | Sync, callback and promise APIs over the project's files; no symlinks, and `chmod`/`chown` do nothing. [Details](#fs-fspromises) |
 | `http` | 🟡 Partial | `createServer().listen(port)` serves the preview, as `Bun.serve` does; `http.request` follows the browser's CORS rules. [Details](#http) |
 | `https` | 🟡 Partial | Like `http`, including `https.request`/`https.get` (the browser does the TLS); a server has no TLS. |
@@ -36,8 +36,8 @@ Built-ins import with or without the `node:` prefix. Labels are explained on the
 | `inspector` | ⚪ Stub | `Session` answers `Runtime.enable` and `Profiler.enable` as Bun does; no profiler or debugger. [Details](#inspector) |
 | `module` | 🟡 Partial | `builtinModules`, `isBuiltin`, `createRequire` and `SourceMap` work; `require()` of an ES module has limits. [Details](#module) |
 | `net` | 🟡 Partial | `isIP*`; servers and connections between the program, its child processes and its `worker_threads` threads, on socket paths and ports. Nothing outside the playground connects. [Details](#net) |
-| `os` | 🟡 Partial | Fixed values: Linux, x64, `/home/user`, `/tmp`, and Linux's `constants`. `cpus()` and `networkInterfaces()` are empty. |
-| `path`, `path/posix` | ✅ Works | POSIX only. `path.win32` behaves like POSIX; `path/win32` is missing. `matchesGlob` matches as `Bun.Glob` does. |
+| `os` | 🟡 Partial | Fixed values: Linux, x64, `/home/user`, `/tmp`, and Linux's `constants`. `cpus()` has one entry per core the browser reports, without model, speed or times; `networkInterfaces()` is empty. |
+| `path`, `path/posix`, `path/win32` | ✅ Works | POSIX only: `path.win32` and `path/win32` behave like POSIX. `matchesGlob` matches as `Bun.Glob` does. |
 | `perf_hooks` | 🟡 Partial | `performance`, `PerformanceObserver`. `monitorEventLoopDelay` reports zeros. |
 | `process` | 🟡 Partial | Reports Linux x64 and Node v24.3.0; the console is `stdin`, `stdout` and `stderr`, and exit works as in Bun. [Details](#process) |
 | `punycode` | ✅ Works | |
@@ -313,7 +313,7 @@ Works:
 
 Works:
 
-- `format`, `inspect` (Bun's port of Node's, with its options), `promisify`, `callbackify`, `inherits`, `deprecate`, `types`, `isDeepStrictEqual`, `parseEnv`, `parseArgs`, `styleText` (no colors).
+- `format`, `inspect` (Bun's port of Node's, with its options), `promisify`, `callbackify`, `aborted`, `inherits`, `deprecate`, `types`, `isDeepStrictEqual`, `parseEnv`, `parseArgs`, `styleText` (no colors).
 
 Differs from Node:
 

@@ -77,6 +77,18 @@ function parseEnv(content: string): Record<string, string> {
   return out;
 }
 
+const received = (v: unknown) =>
+  v === null ? "null" : v === undefined ? "undefined" : typeof v === "object" ? `an instance of ${(v as object).constructor?.name ?? "Object"}` : `type ${typeof v} (${String(v)})`;
+
+/** `util.aborted(signal, resource)`: resolves once `signal` aborts (at once if it has); bad arguments throw, as in Bun
+ *  (Node rejects). Node holds `resource` weakly and drops the listener with it; here it stays until the signal aborts. */
+function aborted(signal: unknown, resource: unknown): Promise<void> {
+  if (!(signal instanceof AbortSignal)) throw codeError(TypeError, "ERR_INVALID_ARG_TYPE", `The "signal" argument must be of type AbortSignal. Received ${received(signal)}`);
+  if (resource === null || (typeof resource !== "object" && typeof resource !== "function")) throw codeError(TypeError, "ERR_INVALID_ARG_TYPE", `The "resource" argument must be of type object. Received ${received(resource)}`);
+  if (signal.aborted) return Promise.resolve();
+  return new Promise((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
+}
+
 const warned = new Set<string>();
 
 export default {
@@ -86,6 +98,7 @@ export default {
   inspect,
   promisify,
   callbackify,
+  aborted,
   inherits(ctor: Function & { super_?: unknown }, superCtor: Function) {
     Object.defineProperty(ctor, "super_", { value: superCtor, writable: true, configurable: true });
     Object.setPrototypeOf(ctor.prototype, superCtor.prototype);

@@ -10,7 +10,7 @@ import { packageDirs, vfsWorkspaces } from "./workspaces";
 import type { VFS } from "@runbun/vfs";
 import { blockedMessage, runDependencyScripts, runRootScripts, scriptedPackages, type ScriptRunner } from "./lifecycle";
 
-type Log = (level: "log" | "error", text: string) => void;
+type Log = (level: "log" | "error" | "warn", text: string) => void;
 
 /** True while an install writes bun.lock, so the embed tells its change from the reader's (embed/changes.ts). */
 export let installWriting = false;
@@ -177,5 +177,37 @@ export async function bunInstall(vfs: VFS, semver: Semver, log: Log, { run, igno
     if (ok) await runRootScripts(scripts, vfs, "after", log);
     if (blocked) log("log", blockedMessage(blocked));
   } else if (!ignoreScripts && scriptedPackages(vfs, lock).length) log("error", "lifecycle scripts skipped: this browser can't run code");
+  if (pkg) for (const name of nativeOnly(vfs, pkg)) log("warn", `${name} ships native binaries only, which can't load in the browser: code that loads it fails here. Local Bun runs it with Bun on this machine.`);
   return total;
+}
+
+/** Platform packages of native binaries: `@esbuild/darwin-arm64`, `lightningcss-linux-x64-gnu`, `@swc/core-win32-x64-msvc`. */
+const PLATFORM_PACKAGE = /(?:^|[-/])(?:darwin|linux|win32|freebsd|openbsd|android|sunos|aix|netbsd)-/;
+/** Packages the playground supplies itself (worker/hostPackages.ts), whatever node_modules has. */
+const HOST_PROVIDED = new Set(["rolldown"]);
+
+/**
+ * The project's own dependencies (not theirs: Vite brings lightningcss, which loads only if configured) that can't run
+ * in the browser: ones whose builds are per-platform native packages with no wasm32-wasi binding installed next to
+ * them (esbuild), and ones that compile an addon with node-gyp (`gypfile`, binding.gyp).
+ */
+export function nativeOnly(vfs: VFS, pkg: Manifest): string[] {
+  const names = Object.keys({ ...pkg.dependencies, ...pkg.devDependencies, ...pkg.optionalDependencies });
+  return names.filter((name) => {
+    if (HOST_PROVIDED.has(name)) return false;
+    const text = vfs.readText(`node_modules/${name}/package.json`);
+    if (text === undefined) return false;
+    let m: Manifest & { gypfile?: boolean };
+    try {
+      m = JSON.parse(text);
+    } catch {
+      return false;
+    }
+    if (m.gypfile || vfs.files.has(`node_modules/${name}/binding.gyp`)) return true;
+    const optional = Object.keys(m.optionalDependencies ?? {});
+    const platforms = optional.filter((n) => PLATFORM_PACKAGE.test(n));
+    if (!platforms.length || optional.some((n) => /wasm/.test(n))) return false;
+    const wasi = unlistedWasiBinding(m.optionalDependencies);
+    return !(wasi && vfs.files.has(`node_modules/${wasi[0]}/package.json`));
+  });
 }

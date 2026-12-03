@@ -31,6 +31,13 @@ Your own examples: `<bun-playground library="/examples.json">` gives the embed a
 `npx @runbun/embed pack ./examples --out examples.json` builds that file from a folder of projects (one per folder,
 each with its name in a `runbun.json` or an `example.json`, as in [runbun-examples](https://github.com/oddcelot/runbun-examples)).
 
+Check a project the way a reader will see it: `npx @runbun/embed check ./repro` (or a runbun.dev link) runs it in
+the playground in headless Chrome and prints JSON: the share link, the install's result, the console lines, the status
+and the exit code. It needs Chrome, Edge or Chromium (`CHROME=<binary>` to pick one) and Node 22+ or Bun. A folder is
+packed as the playground's Share packs it: text files only, without `node_modules`, `.git`, git-ignored files or files
+that usually hold secrets (`.env`, `.npmrc`, keys). `--help` lists the options. Details:
+[docs.runbun.dev/guides/agent-repro](https://docs.runbun.dev/guides/agent-repro/).
+
 Modes, features, attributes, methods and events: [docs.runbun.dev/guides/embedding](https://docs.runbun.dev/guides/embedding/)
 and the [embed reference](https://docs.runbun.dev/reference/embed-api/).
 
