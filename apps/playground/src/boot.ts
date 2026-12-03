@@ -24,7 +24,7 @@ import { createGit } from "./git/store";
 import { createWorkspace } from "./ui/workspace";
 import { VFS } from "@runbun/vfs";
 import { clientOnly } from "./watchScope";
-import { clearLines, recordExit, recordLine, recordStatus } from "./runState";
+import { afterScreenClear, clearLines, recordExit, recordLine, recordStatus } from "./runState";
 
 /**
  * The engine both pages share (index.html's full playground and embed.html): the VFS, the console, the session the UI
@@ -96,6 +96,8 @@ export function createPlayground({ watch, localUrl, git }: { watch?: () => boole
   function log(level: string, text: string, partial = false) {
     terminal.log(level, text, partial);
     recordLine(level, text, partial);
+    // A cleared screen starts the counts again (the console cleared itself, console.ts log).
+    if (afterScreenClear(text) !== undefined) session.resetCounts();
     // A partial line counts once it has ended.
     if (!partial || text.includes("\n")) session.countLine(level);
     for (const fn of logListeners) fn(level, text, partial);

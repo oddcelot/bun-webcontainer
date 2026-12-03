@@ -935,7 +935,7 @@ const fmt = (v: unknown): string => {
 
 // A served module's URL in a stack frame reads as its project path, and its line and column the file's, as in Bun.
 installConsole(
-  (level, text) => post({ type: "console", level, text }),
+  (level, text, partial) => post({ type: "console", level, text, ...(partial && { partial: true }) }),
   frameMapper(() => new URL(VFS_ROOT, location.href).href),
   previewSource((path) => vfs.readText(path)),
 );

@@ -123,7 +123,7 @@ Needs a cross-origin isolated page: `spawnSync`, `execSync` and `execFileSync` w
 
 Works:
 
-- The global `console`: `log`, `info`, `warn`, `error`, `debug`, `dir`, `table` (drawn as Bun draws it), `trace`, `assert`, `count`/`countReset`, `time`/`timeLog`/`timeEnd` and `group`/`groupCollapsed`/`groupEnd` reach the console pane with Bun's text.
+- The global `console`: `log`, `info`, `warn`, `error`, `debug`, `dir`, `table` (drawn as Bun draws it), `trace`, `assert`, `count`/`countReset`, `time`/`timeLog`/`timeEnd` and `group`/`groupCollapsed`/`groupEnd` reach the console pane with Bun's text. `clear` clears the pane, as Bun clears a terminal; in a child process, whose output is a pipe, it does nothing, as in Bun.
 - Values print in Bun's format (`Bun.inspect`'s, two levels deep), without colors since stdout isn't a TTY.
 - An uncaught error or unhandled rejection prints the same way, followed by `Bun v1.4.4-browser (Linux x64)`, and ends the program with code 1, as in Bun (see [`process`](#process)).
 
