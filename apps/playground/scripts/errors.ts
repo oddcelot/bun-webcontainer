@@ -66,6 +66,22 @@ await Promise.all([a, b, c]);
 console.log(a, b, c);`,
 };
 
+/**
+ * Programs whose failure the playground words itself (native Bun says "Cannot find package"): the lines it must print.
+ * An import that fails deep in the graph names the specifier and its importer (src/worker/importFailure.ts), not only
+ * the entry the browser reports.
+ */
+const OWN: Record<string, { files: Record<string, string>; want: RegExp[] }> = {
+  "missing.ts": {
+    files: {
+      "missing.ts": `import { a } from "./missing/a.ts";\nconsole.log(a);`,
+      "missing/a.ts": `import { b } from "./b.ts";\nexport const a = b;`,
+      "missing/b.ts": `import x from "no-such-package";\nexport const b = x;`,
+    },
+    want: [/^cannot resolve "no-such-package"$/, /^TypeError: Failed to fetch dynamically imported module: \S+\/missing\.ts$/, /^  cannot resolve "no-such-package", imported by missing\/b\.ts$/],
+  },
+};
+
 const lines = (text: string) =>
   text
     .split("\n")
@@ -109,7 +125,7 @@ if (!chrome) {
 }
 
 const want = native();
-const files = { ...PROGRAMS, "index.ts": "" };
+const files = { ...PROGRAMS, ...Object.assign({}, ...Object.values(OWN).map((o) => o.files)), "index.ts": "" };
 const vite = Bun.spawn(
   ["bunx", "vite", "--port", String(PORT), "--strictPort"],
   {
@@ -181,7 +197,7 @@ try {
     () => (window as unknown as Win).events.includes("ready"),
     { timeout: 60_000 },
   );
-  for (const name of Object.keys(PROGRAMS)) {
+  for (const name of [...Object.keys(PROGRAMS), ...Object.keys(OWN)]) {
     const mark = await page.evaluate(
       () => (window as unknown as Win).lines.length,
     );
@@ -209,18 +225,19 @@ try {
         .join("\n")
         .replace(/\x1b\[[0-9;]*m/g, ""),
     );
-    const i = got.findIndex((l, k) => l !== want[name][k]);
-    if (i < 0 && got.length === want[name].length)
+    const own = OWN[name]?.want;
+    const i = own ? got.findIndex((l, k) => !own[k]?.test(l)) : got.findIndex((l, k) => l !== want[name][k]);
+    if (i < 0 && got.length === (own ?? want[name]).length)
       console.log(`✓ ${name}: ${got.length} lines`);
     else {
       bad++;
-      const k = i < 0 ? Math.min(got.length, want[name].length) : i;
+      const k = i < 0 ? Math.min(got.length, (own ?? want[name]).length) : i;
       console.error(
-        `✗ ${name} line ${k + 1}\n  got  ${JSON.stringify(got[k])}\n  want ${JSON.stringify(want[name][k])}`,
+        `✗ ${name} line ${k + 1}\n  got  ${JSON.stringify(got[k])}\n  want ${own ? String(own[k]) : JSON.stringify(want[name][k])}`,
       );
       if (process.env.DEBUG)
         console.error(
-          `--- got\n${got.join("\n")}\n--- want\n${want[name].join("\n")}`,
+          `--- got\n${got.join("\n")}\n--- want\n${(own ?? want[name]).join("\n")}`,
         );
     }
   }

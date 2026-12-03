@@ -66,6 +66,7 @@ import { childByPid, launchOf, onProcMessage, setKernel, setSyncVfs, signalName,
 import { spawn as bunSpawn, spawnSync as bunSpawnSync } from "./spawn";
 import { setThread, threadEnd, threadError, type ThreadInfo } from "./node/worker_threads";
 import { WebWorker } from "./webWorker";
+import { explainImportFailure } from "./importFailure";
 import { cliPreloads, isShellCommand, isTestFile } from "../scripts";
 import { hideXhr, XHR } from "./xhr";
 import { randomUUIDv7 } from "./uuid";
@@ -145,14 +146,19 @@ setCryptoWasm(() => {
   return new WebAssembly.Module(xhr.response as ArrayBuffer);
 });
 
-/**
- * `import(url)` that the host Vite leaves alone: in dev it rewrites computed imports in the playground's own code to
- * add `?import`, and the same module imported statically elsewhere would load a second time.
- */
 /** Where the page serves modules (moduleServer.ts `vfsRoot`), from the start message. */
 let VFS_ROOT = `${BASE}__vfs/`;
 
-const importUrl = new Function("url", "options", "return import(url, options)") as (url: string, options?: ImportCallOptions) => Promise<unknown>;
+/**
+ * `import(url)` that the host Vite leaves alone: in dev it rewrites computed imports in the playground's own code to
+ * add `?import`, and the same module imported statically elsewhere would load a second time. A failed fetch somewhere
+ * in the module's graph names what failed (importFailure.ts).
+ */
+const nativeImport = new Function("url", "options", "return import(url, options)") as (url: string, options?: ImportCallOptions) => Promise<unknown>;
+const importUrl = (url: string, options?: ImportCallOptions): Promise<unknown> =>
+  nativeImport(url, options).catch(async (err) => {
+    throw await explainImportFailure(err, url);
+  });
 
 /** `import(expr)` in served modules (see rewriteMeta): `file:` URLs and paths, as Bun takes them, load from the VFS. */
 g.__dynamicImport = (from: string, spec: unknown, options?: ImportCallOptions) => {
