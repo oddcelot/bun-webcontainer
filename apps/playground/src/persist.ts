@@ -6,9 +6,10 @@ type Dir = FileSystemDirectoryHandle;
 
 /**
  * Paths left out of shares, zips and folders on disk: they come back from `bun install` or the source (or, for
- * .runbun/pglite, are databases of several MB that stay in the browser's storage: see worker/sql.ts).
+ * .runbun/pglite, are databases of several MB that stay in the browser's storage: see worker/sql.ts). And the home
+ * directory (homeDir.ts): what tools wrote to `~` isn't the project's, and may hold their tokens.
  */
-export const SKIP = /(^|\/)(node_modules|\.git|\.runbun\/pglite)(\/|$)/;
+export const SKIP = /(^|\/)(node_modules|\.git|\.runbun\/pglite)(\/|$)|^home\/user(\/|$)/;
 /**
  * What the playground's own store leaves out: node_modules only. A repository the `git` command made lives in .git/
  * and nowhere else, so OPFS keeps it; a folder on disk never gets ours (it may hold a real one).

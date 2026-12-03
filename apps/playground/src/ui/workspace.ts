@@ -1,4 +1,5 @@
 import { createSignal, createStore, untrack } from "solid-js";
+import { inHome } from "../homeDir";
 import type { Panel, Sized } from "../projectConfig";
 import type { EditorCursor, EditorDiagnostic } from "../editors/types";
 import { pref } from "../prefs";
@@ -64,7 +65,8 @@ export function createWorkspace() {
   // Its `hiddenInTree` paths, likewise; and whether the reader shows them anyway (theirs, for every project).
   const [treeHidden, setTreeHidden] = createSignal<string[]>([]);
   const [showHidden, setShowHidden] = EMBEDDED ? createSignal(false) : pref(SHOW_HIDDEN_KEY, false, { serialize: (on) => (on ? "on" : "off"), deserialize: (s) => s === "on" });
-  const isTreeHidden = (path: string) => treeHidden().some((p) => path === p || path.startsWith(`${p}/`));
+  // The home directory (homeDir.ts) is hidden in every project, as if its runbun.json listed it.
+  const isTreeHidden = (path: string) => inHome(path) || treeHidden().some((p) => path === p || path.startsWith(`${p}/`));
   // Its `sizes`, in percent (App.tsx sizes the panes by them); null: the reader's own.
   const [sizes, setSizes] = createSignal<Partial<Record<Sized, number>> | null>(null);
   // What the editor reports for the status bar.
@@ -136,7 +138,7 @@ export function createWorkspace() {
      * Whether `path` is one of them and the reader isn't showing them: not in the tree, the tabs or quick open. As of
      * now, untracked; `list` for a caller that has just set the paths (a signal reads its old value until the flush).
      */
-    isOutOfSight: (path: string, list: string[] = untrack(treeHidden)) => !untrack(showHidden) && list.some((p) => path === p || path.startsWith(`${p}/`)),
+    isOutOfSight: (path: string, list: string[] = untrack(treeHidden)) => !untrack(showHidden) && (inHome(path) || list.some((p) => path === p || path.startsWith(`${p}/`))),
     /** The panes' shares of space the open project asks for (runbun.json `sizes`), likewise not saved. */
     sizes,
     setSizes,

@@ -36,7 +36,7 @@ Built-ins import with or without the `node:` prefix. Labels are explained on the
 | `inspector` | ⚪ Stub | `Session` answers `Runtime.enable` and `Profiler.enable` as Bun does; no profiler or debugger. [Details](#inspector) |
 | `module` | 🟡 Partial | `builtinModules`, `isBuiltin`, `createRequire` and `SourceMap` work; `require()` of an ES module has limits. [Details](#module) |
 | `net` | 🟡 Partial | `isIP*`; servers and connections between the program, its child processes and its `worker_threads` threads, on socket paths and ports. Nothing outside the playground connects. [Details](#net) |
-| `os` | 🟡 Partial | Fixed values: Linux, x64, `/home/user`, `/tmp`, and Linux's `constants`. `cpus()` has one entry per core the browser reports, without model, speed or times; `networkInterfaces()` is empty. |
+| `os` | 🟡 Partial | Fixed values: Linux, x64, `/home/user` (in the project, but hidden in the file tree and left out of Share, zips and folders), `/tmp`, and Linux's `constants`. `cpus()` has one entry per core the browser reports, without model, speed or times; `networkInterfaces()` is empty. |
 | `path`, `path/posix`, `path/win32` | ✅ Works | POSIX only: `path.win32` and `path/win32` behave like POSIX. `matchesGlob` matches as `Bun.Glob` does. |
 | `perf_hooks` | 🟡 Partial | `performance`, `PerformanceObserver`. `monitorEventLoopDelay` reports zeros. |
 | `process` | 🟡 Partial | Reports Linux x64 and Node v24.3.0; the console is `stdin`, `stdout` and `stderr`, and exit works as in Bun. [Details](#process) |
