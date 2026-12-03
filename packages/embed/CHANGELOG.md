@@ -4,6 +4,16 @@ Notable changes per release of `@runbun/embed`. Each release is tagged `embed-v<
 with its section. The element talks to the playground deployed at runbun.dev over the embed protocol (version 1),
 which only grows, so any release works with the live playground.
 
+## 0.10.0 — 2026-12-03
+
+The package's CLI gets `check`, which runs a project in the playground and reports what a reader would see, for agents
+and scripts that build reproductions. The element itself is unchanged. Nothing needs action; `check` needs Chrome, Edge
+or Chromium and Node 22+ or Bun.
+
+- **Added** — **`runbun-embed check` runs a project and prints what happened.** `npx @runbun/embed check ./repro` (or a
+  runbun.dev link) runs it in the playground in headless Chrome and prints JSON: the install's result, the console
+  lines, the exit code and the share link.
+
 ## 0.9.0 — 2026-11-19
 
 `<bun-playground fast>` runs browser-only projects without an install, and the Run button can stay out of the way

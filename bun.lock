@@ -175,9 +175,9 @@
     },
     "packages/embed": {
       "name": "@runbun/embed",
-      "version": "0.9.0",
+      "version": "0.10.0",
       "bin": {
-        "runbun-embed": "bin/pack.mjs",
+        "runbun-embed": "bin/cli.mjs",
       },
       "devDependencies": {
         "tsrs": "7.1.0-beta.tsrs3",
