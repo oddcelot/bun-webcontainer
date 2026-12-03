@@ -270,6 +270,7 @@ Runs in the console (`bun install`, `bun add`, `bun remove`) and automatically w
 - ✅ When `package.json` changes (by hand, `bun add` or `bun remove`), the next install updates `bun.lock`: the other dependencies keep their locked versions
 - ✅ Packages that `bun.lock` no longer lists (after `bun remove`, or a dependency's own dependencies that changed) are removed from `node_modules`
 - ✅ Optional packages limited to other platforms (native bindings) are skipped
+- ✅ The project's own dependencies that ship only native binaries (esbuild) or build an addon with node-gyp (better-sqlite3) get a warning after the install: code that loads them fails here, and [Local Bun](/guides/local-bun/) runs it
 - <details>
   <summary>✅ <strong>wasm32-wasi bindings</strong>: a package that leaves its <code>-wasm32-wasi</code> binding out of <code>optionalDependencies</code> gets it installed anyway.</summary>
 
