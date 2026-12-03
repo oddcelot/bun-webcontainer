@@ -7,7 +7,7 @@ import { gitCheckout } from "./gitClone";
 import { links } from "./links";
 import { parseNpmrc } from "./npmrc";
 import { packageDirs, vfsWorkspaces } from "./workspaces";
-import type { VFS } from "@runbun/vfs";
+import { dirname, norm, type VFS } from "@runbun/vfs";
 import { blockedMessage, runDependencyScripts, runRootScripts, scriptedPackages, type ScriptRunner } from "./lifecycle";
 
 type Log = (level: "log" | "error" | "warn", text: string) => void;
@@ -71,11 +71,79 @@ function resolveHost(vfs: VFS, semver: Semver): ResolveHost {
   };
 }
 
+/** The newest version of `name` in `range`, unpacked into `dest`; its version, or undefined if none matches. */
+async function installPackage(vfs: VFS, name: string, range: string, dest: string, semver: Semver): Promise<string | undefined> {
+  const doc = (await fetchPackument(name, range)) as Packument;
+  const version = Object.keys(doc.versions).filter((v) => semver.satisfies(v, range)).sort((a, b) => semver.order(b, a))[0];
+  if (!version) return undefined;
+  const url = doc.versions[version].dist!.tarball;
+  for (const { name: file, data } of packageFiles(await gunzip(await fetchTarball(url)), url)) vfs.write(`${dest}/${file}`, data);
+  return version;
+}
+
+/** Where Node's lookup from package folder `dir` finds package `name` (its own node_modules, then up), or null. */
+function lookupPackage(vfs: VFS, name: string, dir: string): string | null {
+  let d = dir;
+  for (;;) {
+    const base = norm(`${d}/node_modules/${name}`);
+    if (vfs.files.has(`${base}/package.json`)) return base;
+    if (!d || d === ".") return null;
+    d = dirname(d);
+    if (d === "node_modules" || d.endsWith("/node_modules")) d = dirname(d);
+  }
+}
+
 /**
- * The binding each installed package leaves unlisted (see `unlistedWasiBinding`), next to that package. Not in
- * bun.lock: native Bun doesn't install it, and doesn't need it.
+ * The dependencies of `root`, a package outside bun.lock (a binding installWasiBindings added), which bun.lock doesn't
+ * place either, and theirs: each that Node's lookup doesn't find goes in `root`'s node_modules. Every folder under
+ * `root` that one of them resolves to, installed now or before, goes into `keep`, so the prune leaves it.
  */
-async function installWasiBindings(vfs: VFS, lockText: string, semver: Semver, log: Log): Promise<number> {
+async function installUnlockedDeps(vfs: VFS, root: string, semver: Semver, log: Log, keep: Set<string>): Promise<number> {
+  let installed = 0;
+  const seen = new Set<string>();
+  const visit = async (dir: string): Promise<void> => {
+    if (seen.has(dir)) return;
+    seen.add(dir);
+    const text = vfs.readText(`${dir}/package.json`);
+    const deps = text ? (JSON.parse(text) as Manifest).dependencies ?? {} : {};
+    for (const [name, range] of Object.entries(deps)) {
+      // One the lookup finds stays, whatever its version: napi-rs bindings and @napi-rs/wasm-runtime share
+      // @emnapi/core and @emnapi/runtime, which must be one set (a project's 1.x pair, rolldown's, works with a
+      // binding that asks for 2.x; a 2.x runtime beside it doesn't).
+      let found = lookupPackage(vfs, name, dir);
+      if (!found) {
+        const dest = `${root}/node_modules/${name}`;
+        try {
+          const got = await installPackage(vfs, name, range, dest, semver);
+          if (!got) {
+            log("error", `${dir.replace(/^node_modules\//, "")} needs ${name}@${range}, which has no matching version`);
+            continue;
+          }
+          installed++;
+          log("log", `+ ${name}@${got} (for the browser build)`);
+          found = dest;
+        } catch (e) {
+          log("error", `couldn't install ${name}@${range} for ${dir.replace(/^node_modules\//, "")}: ${e instanceof Error ? e.message : e}`);
+          continue;
+        }
+      }
+      // Ones bun.lock places are kept and walked by the install itself.
+      if (found.startsWith(`${root}/node_modules/`)) {
+        keep.add(found);
+        await visit(found);
+      }
+    }
+  };
+  await visit(root);
+  return installed;
+}
+
+/**
+ * The binding each installed package leaves unlisted (see `unlistedWasiBinding`), next to that package, and what it
+ * depends on (installUnlockedDeps), whose folders go into `keep`. Not in bun.lock: native Bun doesn't install it, and
+ * doesn't need it.
+ */
+async function installWasiBindings(vfs: VFS, lockText: string, semver: Semver, log: Log, keep: Set<string>): Promise<number> {
   let installed = 0;
   const lock = parseBunLock(lockText);
   await Promise.all(
@@ -85,18 +153,18 @@ async function installWasiBindings(vfs: VFS, lockText: string, semver: Semver, l
       if (!wasi) return;
       const [name, range] = wasi;
       const dest = installPath([...splitKey(key).slice(0, -1), name]);
-      if (vfs.files.has(`${dest}/package.json`)) return;
-      try {
-        const doc = (await fetchPackument(name, range)) as Packument;
-        const version = Object.keys(doc.versions).filter((v) => semver.satisfies(v, range)).sort((a, b) => semver.order(b, a))[0];
-        if (!version) return;
-        const url = doc.versions[version].dist!.tarball;
-        for (const { name: file, data } of packageFiles(await gunzip(await fetchTarball(url)), url)) vfs.write(`${dest}/${file}`, data);
-        installed++;
-        log("log", `+ ${name}@${version} (browser build)`);
-      } catch {
-        // A guessed name: the package may not publish one.
+      if (!vfs.files.has(`${dest}/package.json`)) {
+        try {
+          const version = await installPackage(vfs, name, range, dest, semver);
+          if (!version) return;
+          installed++;
+          log("log", `+ ${name}@${version} (browser build)`);
+        } catch {
+          // A guessed name: the package may not publish one.
+          return;
+        }
       }
+      installed += await installUnlockedDeps(vfs, dest, semver, log, keep);
     }),
   );
   return installed;
@@ -170,7 +238,7 @@ export async function bunInstall(vfs: VFS, semver: Semver, log: Log, { run, igno
   const placed = installedPaths(parseBunLock(lock));
   const before = new Set([...placed].filter((dir) => vfs.files.has(`${dir}/package.json`)));
   const n = await installFromBunLock(vfs, lock, log);
-  const total = n + (await installWasiBindings(vfs, lock, semver, log));
+  const total = n + (await installWasiBindings(vfs, lock, semver, log, placed));
   if (complete) for (const dir of pruneNodeModules(vfs, placed)) log("log", `- ${dir.replace(/^node_modules\//, "").replaceAll("/node_modules/", "/")}`);
   if (scripts) {
     const { ok, blocked } = await runDependencyScripts(scripts, vfs, lock, new Set([...placed].filter((dir) => !before.has(dir) || trusted.includes(dir.split("node_modules/").pop()!))), log);
