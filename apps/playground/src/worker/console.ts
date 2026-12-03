@@ -1,6 +1,11 @@
 import { formatCell, formatLog, setFrameMapper, type Level } from "./inspect";
+import { ttyState } from "./node/tty";
 
-type Emit = (level: Level, text: string) => void;
+/** `partial`: text without a line end after it (the console keeps it on its row). */
+type Emit = (level: Level, text: string, partial?: boolean) => void;
+
+/** What Bun's `console.clear()` writes to a terminal: clear the screen and the scrollback, cursor home. */
+export const CLEAR_SCREEN = "\x1b[2J\x1b[3J\x1b[H";
 
 /** Terminal columns a string takes: East Asian wide characters and emoji take two, combining marks none. */
 function width(s: string): number {
@@ -89,6 +94,10 @@ export function installConsole(emit: Emit, frame: (line: string) => string, sour
   };
 
   for (const level of ["log", "info", "warn", "error", "debug"] as const) wrap(level, (...args) => emit(level, out(args, level)));
+  // As in Bun: the screen clears when stdout is a terminal (the main program's console), and nothing is written to a pipe.
+  wrap("clear", () => {
+    if (ttyState.on) emit("log", CLEAR_SCREEN, true);
+  });
   // `console.dir(value, { depth, colors })`: only the value prints.
   wrap("dir", (...args) => {
     const o = args[1];

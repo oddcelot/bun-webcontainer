@@ -27,6 +27,7 @@ The editor is where you write the project's files, with a file tree, tabs and a 
   - **Copy path** copies its path in the project.
   - **Make read-only** keeps the editor from changing a file, or everything in a folder. **Hide from the file tree** takes a file or folder out of the tree, the tabs and Go to a file; it stays in the project and still runs. Both are the project's own settings: they are written to its [`runbun.json`](/guides/project-config/) (`readonly`, `hiddenInTree`), so they go with the project when you share it. The same entry undoes each.
   - Where a project hides files, a button under the tree says how many and shows them (marked with a ring) or hides them again. That choice is yours, kept in this browser for every project; **Show hidden files** in Settings is the same switch.
+  - The home directory (`home/user`, what `os.homedir()` returns) is hidden that way in every project, once a program has written to it: tools keep their settings and caches there. It's saved with the project in this browser but left out of Share, zips and folders on disk.
 
   - <kbd>F2</kbd> renames the focused row in place.
   - <kbd>Delete</kbd> (or <kbd>Ctrl</kbd>/<kbd>Cmd</kbd>+<kbd>Backspace</kbd>) deletes it after asking.

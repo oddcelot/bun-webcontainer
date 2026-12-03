@@ -1,11 +1,11 @@
 import { BASE } from "./base";
+import { SKIP } from "./persist";
 import type { VFS } from "@runbun/vfs";
 
 // A project as a link: its text files (no node_modules) as JSON, deflated, base64url, in the URL's #hash.
 // The hash never reaches the server, so nothing is uploaded or stored; opening the link installs as usual.
 
 const PREFIX = "#code=";
-const SKIP = /(^|\/)(node_modules|\.git|\.runbun\/pglite)\//;
 type Payload = { v: 1; files: Record<string, string> };
 
 async function pipe(bytes: Uint8Array, stream: CompressionStream | DecompressionStream): Promise<Uint8Array> {

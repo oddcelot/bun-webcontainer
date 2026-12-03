@@ -1,6 +1,7 @@
 import type { ITheme, Terminal } from "@xterm/xterm";
 import type { ThemeLike } from "@pierre/theming";
 import { onTheme } from "./theme";
+import { afterScreenClear } from "./runState";
 
 // The console pane as an xterm.js terminal, so ANSI output renders. xterm loads once the pane is attached;
 // lines logged before that are written once it's open.
@@ -363,6 +364,14 @@ export function createConsole(
      * typed meanwhile (see `reading`) goes after it.
      */
     log(level: string, text: string, partial = false) {
+      // A program that clears the screen (console.clear()) clears the console, scrollback included; what it writes after
+      // that prints on the cleared screen. In raw mode the program draws the screen itself, so the terminal takes it.
+      const cleared = raw ? undefined : afterScreenClear(text);
+      if (cleared !== undefined) {
+        api.clear();
+        text = cleared;
+        if (!text && partial) return;
+      }
       if (raw) {
         // The program draws the screen itself: its text as it wrote it (a reset after each write would cut off its colors).
         const sgr = LEVEL_SGR[level];

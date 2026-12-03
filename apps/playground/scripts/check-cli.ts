@@ -7,7 +7,7 @@
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { deflateRawSync } from "node:zlib";
+import { deflateRawSync, inflateRawSync } from "node:zlib";
 import { existsSync } from "node:fs";
 import puppeteer from "puppeteer-core";
 
@@ -71,6 +71,11 @@ try {
   const linked = check(link, "--no-install");
   report("link", linked.ok && linked.exitCode === 3 && linked.install === null && linked.console.join() === "true", `${linked.exitCode} ${JSON.stringify(linked.console)}`);
 
+  // console.clear(): what the run printed before it is gone, as from a terminal.
+  const clearLink = `${ORIGIN}/#code=${deflateRawSync(JSON.stringify({ v: 1, files: { "index.ts": `console.log("before");\nconsole.clear();\nconsole.log("after");` } })).toString("base64url")}`;
+  const cleared = check(clearLink, "--no-install");
+  report("console.clear", cleared.ok && JSON.stringify(cleared.console) === JSON.stringify(["after"]), JSON.stringify(cleared.console));
+
   // The full page, as an agent's browser tool opens a link: it waits for Run, which installs first (a devDependency
   // too), and the run's state and console are on the page for scripts (src/runState.ts).
   const browser = await puppeteer.launch({ executablePath: chrome, headless: true, userDataDir: join(dir, "profile") });
@@ -105,6 +110,37 @@ try {
       JSON.stringify({ exitCode: state.exitCode, runState: state.runState, runStatus: state.runStatus, last: state.last }),
     );
     report("page: console lines", JSON.stringify(run) === JSON.stringify(["sys:[run] index.ts", "log:partial function", "log:red", "sys:[exited with code 4]"]), JSON.stringify(run));
+
+    // A tool that keeps its settings in ~ (Storybook's ~/.storybook) and clears the console: the home directory stays
+    // in the project but out of the tree and Share (src/homeDir.ts), and the console holds what came after the clear.
+    const home = deflateRawSync(
+      JSON.stringify({
+        v: 1,
+        files: {
+          "index.ts": `import { mkdirSync, writeFileSync } from "node:fs";\nimport { homedir } from "node:os";\nmkdirSync(homedir() + "/.tool", { recursive: true });\nwriteFileSync(homedir() + "/.tool/settings.json", "{}");\nconsole.log("before");\nconsole.clear();\nconsole.log("after", homedir());\n`,
+        },
+      }),
+    ).toString("base64url");
+    await page.goto("about:blank");
+    await page.goto(`${ORIGIN}/#code=${home}`);
+    await page.waitForFunction(() => document.documentElement.dataset.runStatus?.startsWith("Opened from a link"), { timeout: 60_000 });
+    await page.click("#run");
+    await page.waitForFunction(() => document.documentElement.dataset.exitCode !== undefined, { timeout: 90_000 });
+    const after = await page.evaluate(async () => {
+      const vfs = (window as any).vfs;
+      // The dev server serves the playground's modules: Share's own packing.
+      const { shareLink } = await import(/* @vite-ignore */ "/src/share.ts" as string);
+      const link = await shareLink(vfs);
+      return {
+        lines: [...document.querySelectorAll("#console-lines > div")].map((d) => `${(d as HTMLElement).dataset.level}:${d.textContent}`),
+        inProject: vfs.files.has("home/user/.tool/settings.json"),
+        hash: new URL(link.url).hash,
+        notice: document.querySelector(".tree-hidden")?.textContent?.trim(),
+      };
+    });
+    report("page: console.clear", JSON.stringify(after.lines) === JSON.stringify(["log:after /home/user", "sys:[exited with code 0]"]), JSON.stringify(after.lines));
+    const shared = Object.keys(JSON.parse(inflateRawSync(Buffer.from(after.hash.slice("#code=".length), "base64url")).toString()).files);
+    report("page: home directory", after.inProject && JSON.stringify(shared) === JSON.stringify(["index.ts"]) && after.notice === "Show 1 hidden", JSON.stringify({ inProject: after.inProject, shared, notice: after.notice }));
   } finally {
     await browser.close();
   }

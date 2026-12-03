@@ -11,6 +11,18 @@ const MAX_LINES = 5000;
 // eslint-disable-next-line no-control-regex
 const ANSI = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
 
+// Clearing the screen (Bun's console.clear() writes ESC[2J ESC[3J ESC[H), with the cursor-home that follows it.
+// eslint-disable-next-line no-control-regex
+const SCREEN_CLEAR = /\x1b\[[23]J(?:\x1b\[[23]J)*(?:\x1b\[H)?/g;
+
+/** What `text` writes after the last time it clears the screen, or undefined if it doesn't. */
+export function afterScreenClear(text: string): string | undefined {
+  if (!text.includes("\x1b[")) return undefined;
+  let end = -1;
+  for (const m of text.matchAll(SCREEN_CLEAR)) end = m.index + m[0].length;
+  return end < 0 ? undefined : text.slice(end);
+}
+
 let box: HTMLElement | undefined;
 /** The partial line written so far (a program's `process.stdout.write` without a newline), and its level. */
 let pending: { level: string; text: string } | undefined;
@@ -37,6 +49,13 @@ function append(level: string, text: string) {
 
 /** A console write (boot.ts log): complete lines become elements; a partial one waits for its newline. */
 export function recordLine(level: string, text: string, partial: boolean) {
+  // A cleared screen: only what comes after it is on the console.
+  const cleared = afterScreenClear(text);
+  if (cleared !== undefined) {
+    clearLines();
+    text = cleared;
+    if (!text && partial) return;
+  }
   let rest = (pending ? pending.text : "") + text.replace(ANSI, "");
   const lvl = pending?.level ?? level;
   pending = undefined;

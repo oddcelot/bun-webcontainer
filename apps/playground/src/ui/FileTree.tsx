@@ -1,4 +1,5 @@
 import { Show, createEffect, createSignal, onSettled, untrack, useContext } from "solid-js";
+import { HOME_DIR, inHome } from "../homeDir";
 import {
   FileTree as PierreTree,
   themeToTreeStyles,
@@ -161,7 +162,10 @@ export function FileTree() {
   let showing = untrack(ws.showHidden);
   let configShown = untrack(ws.showConfig);
   const hiddenConfig = (path: string) => path === CONFIG_FILE && !configShown;
-  const isHidden = (path: string) => hiddenPaths.some((p) => path === p || path.startsWith(`${p}/`));
+  // The home directory too (homeDir.ts), in every project.
+  const isHidden = (path: string) => inHome(path) || hiddenPaths.some((p) => path === p || path.startsWith(`${p}/`));
+  // Whether anything was written there: the notice under the tree counts it as hidden only then.
+  const [homeUsed, setHomeUsed] = createSignal(vfs.list(HOME_DIR).length > 0);
   const outOfSight = (path: string) => !showing && isHidden(path);
   const paths = () => treePaths(vfs).filter((p) => !ws.isGenerated(p) && !hiddenConfig(p) && !outOfSight(vfsPath(p)));
 
@@ -467,6 +471,7 @@ export function FileTree() {
       pending.set(op.path, op);
     };
     const unsubscribe = vfs.onChange(({ path, created, removed }) => {
+      if ((created || removed) && inHome(path)) setHomeUsed(vfs.list(HOME_DIR).length > 0);
       if ((created || removed) && !inGitDir(path) && !ws.isGenerated(path) && !hiddenConfig(path) && !outOfSight(path)) queue({ type: removed ? "remove" : "add", path });
     });
     // The tree keeps a folder whose files are gone; a removed directory takes its row (and anything left in it).
@@ -474,7 +479,8 @@ export function FileTree() {
     const unsubscribeDirs = vfs.onDir((path, removed) => {
       if (inGitDir(path)) return;
       if (removed) queue({ type: "remove", path: `${path}/`, recursive: true });
-      else if (!inPackages(path) && !outOfSight(path)) queue({ type: "add", path: `${path}/` });
+      // Not "home/" for the hidden home directory under it.
+      else if (!inPackages(path) && !outOfSight(path) && (showing || !HOME_DIR.startsWith(`${path}/`))) queue({ type: "add", path: `${path}/` });
     });
     // Files written between creating the tree and subscribing.
     tree.resetPaths(paths());
@@ -590,10 +596,10 @@ export function FileTree() {
         onSubmit={(name) => (asking() === "folder" ? vfs.mkdir(vfsPath(name)) : void app.newFile(name))}
         returnFocus={() => button}
       />
-      <Show when={ws.treeHidden().length && !undo()}>
+      <Show when={ws.treeHidden().length + (homeUsed() ? 1 : 0) && !undo()}>
         <button type="button" class="tree-hidden" aria-pressed={ws.showHidden() ? "true" : "false"} onClick={() => ws.setShowHidden(!ws.showHidden())}>
           <i class={ws.showHidden() ? "i-lucide-eye" : "i-lucide-eye-off"} aria-hidden="true" />
-          {ws.showHidden() ? "Showing" : "Show"} {ws.treeHidden().length} hidden
+          {ws.showHidden() ? "Showing" : "Show"} {ws.treeHidden().length + (homeUsed() ? 1 : 0)} hidden
         </button>
       </Show>
       <Show when={undo()}>

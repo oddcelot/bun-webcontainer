@@ -33,8 +33,9 @@ Options:
 
 Exits 0 once it has a result (whatever the program's exit code: read "exitCode"), 2 if it couldn't check.`;
 
-/** The playground's Share leaves these out (apps/playground/src/share.ts SKIP, SECRET). */
-const SKIP = /(^|\/)(node_modules|\.git|\.runbun\/pglite)(\/|$)/;
+/** The playground's Share leaves these out (apps/playground/src/persist.ts SKIP, share.ts SECRET); home/user is the
+ *  playground's home directory, where tools a run started keep their settings. */
+const SKIP = /(^|\/)(node_modules|\.git|\.runbun\/pglite)(\/|$)|^home\/user(\/|$)/;
 const SECRET = /(^|\/)(\.env(\.(?!example$|sample$|template$)[^/]+)?|\.npmrc|\.netrc|[^/]+\.(pem|key|p12|pfx)|id_(rsa|ed25519|ecdsa))$/;
 
 const args = process.argv.slice(2);
@@ -151,7 +152,10 @@ const files = ${JSON.stringify(files ?? null).replace(/</g, "\\u003c")};
 const entry = ${JSON.stringify(entry ?? null)}, install = ${install}, settle = ${settle};
 const ANSI = /\\x1b\\[[0-9;?]*[ -\\/]*[@-~]/g;
 const lines = [], statuses = [];
-let partial = "", lastOutput = Date.now(), bun, id = 0;
+// Where the console was last cleared (console.clear() writes ESC[2J ESC[3J ESC[H): the lines before it are gone from
+// the screen, so they're gone from the result too.
+let partial = "", lastOutput = Date.now(), bun, id = 0, clearedAt = 0;
+const CLEAR = /\\x1b\\[[23]J(?:\\x1b\\[[23]J)*(?:\\x1b\\[H)?/g;
 const pending = new Map();
 const rpc = (method, params) => new Promise((resolve, reject) => {
   const i = ++id;
@@ -174,7 +178,16 @@ addEventListener("message", (e) => {
   if (d.event === "status") statuses.push(d.data);
   if (d.event === "console") {
     lastOutput = Date.now();
-    const text = partial + d.data.text.replace(ANSI, "");
+    let raw = d.data.text;
+    const clears = [...raw.matchAll(CLEAR)];
+    if (clears.length) {
+      const last = clears.at(-1);
+      raw = raw.slice(last.index + last[0].length);
+      partial = "";
+      clearedAt = lines.length;
+    }
+    const text = partial + raw.replace(ANSI, "");
+    if (!text && d.data.partial) return;
     const parts = text.split("\\n");
     partial = d.data.partial ? parts.pop() : "";
     for (const t of parts) lines.push({ level: d.data.level, text: t });
@@ -208,7 +221,7 @@ async function main() {
     status: s.text,
     state: s.state,
     exitCode: m ? Number(m[1] ?? 0) : null,
-    console: lines.slice(mark).filter((l) => !/^\\[(run|exited with code \\d+)\\]/.test(l.text) || l.level !== "sys").map((l) => (l.level === "error" || l.level === "warn" ? l.level + ": " : "") + l.text),
+    console: lines.slice(Math.max(mark, clearedAt)).filter((l) => !/^\\[(run|exited with code \\d+)\\]/.test(l.text) || l.level !== "sys").map((l) => (l.level === "error" || l.level === "warn" ? l.level + ": " : "") + l.text),
   });
 }
 </script>`;
