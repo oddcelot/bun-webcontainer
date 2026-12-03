@@ -274,7 +274,7 @@ Runs in the console (`bun install`, `bun add`, `bun remove`) and automatically w
 - <details>
   <summary>✅ <strong>wasm32-wasi bindings</strong>: a package that leaves its <code>-wasm32-wasi</code> binding out of <code>optionalDependencies</code> gets it installed anyway.</summary>
 
-  This applies to a package with native bindings (oxc-parser), when a `-wasm32-wasi` binding is published. It stays out of `bun.lock`, as native Bun doesn't install it. The binding's browser build runs, worker threads included (oxc-parser's async `parse`). Its own dependencies (`@napi-rs/wasm-runtime`, `@emnapi/core`, `@emnapi/runtime`) aren't installed with it: unless another package brings them, as Vite does, list them in `package.json`.
+  This applies to a package with native bindings (oxc-parser), when a `-wasm32-wasi` binding is published. It stays out of `bun.lock`, as native Bun doesn't install it. The binding's browser build runs, worker threads included (oxc-parser's async `parse`). Its own dependencies (`@napi-rs/wasm-runtime`, `@emnapi/core`, `@emnapi/runtime`) are installed with it, inside its folder, unless the project has them already (Vite brings them): those are used whatever their version, as the binding and `@napi-rs/wasm-runtime` must share one `@emnapi` set.
 
   </details>
 - <details>
