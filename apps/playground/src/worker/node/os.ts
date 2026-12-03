@@ -4,6 +4,8 @@ const ERRNO =
 const SIGNALS = "SIGHUP SIGINT SIGQUIT SIGILL SIGTRAP SIGABRT SIGIOT SIGBUS SIGFPE SIGKILL SIGUSR1 SIGSEGV SIGUSR2 SIGPIPE SIGALRM SIGTERM SIGCHLD SIGSTKFLT SIGCONT SIGSTOP SIGTSTP SIGTTIN SIGTTOU SIGURG SIGXCPU SIGXFSZ SIGVTALRM SIGPROF SIGWINCH SIGIO SIGPOLL SIGPWR SIGSYS";
 const SIGNAL_NUMBERS = [1, 2, 3, 4, 5, 6, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 17, 16, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 29, 30, 31];
 
+const cores = () => Math.max(1, (globalThis.navigator as { hardwareConcurrency?: number } | undefined)?.hardwareConcurrency ?? 1);
+
 export default {
   EOL: "\n",
   devNull: "/dev/null",
@@ -17,8 +19,9 @@ export default {
   homedir: () => "/home/user",
   tmpdir: () => "/tmp",
   endianness: () => "LE",
-  cpus: () => [] as object[],
-  availableParallelism: () => 1,
+  // One entry per core the browser reports: code sizes pools by `cpus().length` (p-limit throws on 0).
+  cpus: () => Array.from({ length: cores() }, () => ({ model: "", speed: 0, times: { user: 0, nice: 0, sys: 0, idle: 0, irq: 0 } })),
+  availableParallelism: cores,
   totalmem: () => 4 * 1024 ** 3,
   freemem: () => 2 * 1024 ** 3,
   uptime: () => Math.round(performance.now() / 1000),
