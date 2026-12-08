@@ -117,7 +117,7 @@ Any project can be put in another page, as a `<bun-playground>` element or an if
 | URL | Opens |
 |---|---|
 | `runbun.dev` | A short intro with a live example, on a first visit; **Open the playground** starts the playground in the same page. After that, `runbun.dev` opens the demo project directly |
-| `/about` | The intro, always (also linked as **About** in the status bar, with zen mode off) |
+| `/about` | The intro, always (also linked as **About** in the status bar) |
 | `?example=<name>` | A bundled example, e.g. `?example=elysia-demo` |
 | `?repo=owner/repo` | A GitHub repo's files. Also `owner/repo@ref`, a github.com URL, or `…/tree/<ref>/<dir>` |
 | `?git=<url>` | A clone of a repository (`owner/repo` or an https URL on GitHub, GitLab, Codeberg or Bitbucket), with its last 50 commits |

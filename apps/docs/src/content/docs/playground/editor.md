@@ -84,7 +84,7 @@ The editor is where you write the project's files, with a file tree, tabs and a 
 - Resizable panes
 - **Run status** (installing, running, exited) shows as a pill in the status bar, beside the server's port. An embed shows it as a toast over the panes, or in its bar with the [`status`](/reference/embed-api/) option.
 - <details>
-  <summary><strong>Status bar</strong> along the bottom: pane buttons, what the program is doing and its port, the open file's errors and cursor, format on save, install state and save state. [Zen mode](#zen-mode), the default, keeps only the pane buttons and what the program is doing.</summary>
+  <summary><strong>Status bar</strong> along the bottom: pane buttons, what the program is doing and its port, the open file's errors and cursor, format on save, install state and save state. [Zen mode](#zen-mode), the default, keeps only the pane buttons, a dot for what the program is doing, and Feedback, About and Privacy as icons.</summary>
 
   **Panes and the program**
 
@@ -152,11 +152,11 @@ The gear in the header opens **Settings**, a full-window page with its sections 
 
 ### Zen mode
 
-Zen mode is on by default. It keeps the header and the status bar to what you use while you work: the project, Run, Share, Settings and the theme above; the pane buttons and what the program is doing below. It leaves out:
+Zen mode is on by default. It keeps the header and the status bar to what you use while you work: the project, Run, Share, Settings and the theme above; the pane buttons, a dot for what the program is doing (its text in the tooltip; an error keeps it) and **Feedback**, **About** and **Privacy** as icons below. It leaves out:
 
 - the auto-save, restart-on-save and fast-path toggles, and the Debug button (they stay in Settings; the status bar's bug shows the debugger);
 - **Docs**, GitHub and the keyboard button (the command palette has **Open the documentation** and **Keyboard shortcuts**);
-- the rest of the status bar: the port, the open file's problems, cursor and language, format on save, the Bun version, **Feedback**, **About** and **Privacy**. Problems still show in the editor.
+- the rest of the status bar: the port, the open file's problems, cursor and language, format on save and the Bun version. Problems still show in the editor.
 - the install and save state, except when they need you: dependencies missing or `bun.lock` out of date, or edits not being saved.
 
 Turn it off in **Settings → Editor**, or with **Zen mode** in the command palette (<kbd>Ctrl</kbd>/<kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd>).

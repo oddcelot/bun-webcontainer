@@ -11,6 +11,7 @@ import { BUN_VERSION } from "../worker/bunVersion";
 import { AppContext } from "./context";
 import { debugSession } from "../debugSession";
 import { Feedback } from "./Feedback";
+import { Label } from "./Label";
 import { Tip } from "@runbun/ui/solid/Tip";
 import { Menu, MenuGroup, MenuItem, MenuTrigger } from "@runbun/ui/solid/Menu";
 import { HOSTING } from "../hosting";
@@ -93,7 +94,14 @@ export function StatusBar(props: { treeShown: boolean; toggleFiles(): void; togg
         </Tip>
       </Show>
       {/* The program's status (Installing, Running index.ts, Exited with code 1), announced as it changes. */}
-      <StatusPill role="status" status={app.session.status()} />
+      {/* Zen mode: just the dot, the text in its tooltip (and still read out); an error keeps its text. */}
+      <Tip
+        as={StatusPill}
+        role="status"
+        status={app.session.status()}
+        tip={ws.zen() ? app.session.status().text : undefined}
+        data-compact={ws.zen() && app.session.status().state !== "error" ? "" : undefined}
+      />
       {/* Zen mode (the default) keeps the pane buttons and the program's status: no port, file details, links, and the
           install and save state only when something needs doing. */}
       <Show when={!ws.zen()}>
@@ -168,11 +176,11 @@ export function StatusBar(props: { treeShown: boolean; toggleFiles(): void; togg
       </Show>
       <Install quiet={ws.zen()} />
       <Saved quiet={ws.zen()} />
+      {/* Feedback goes to runbun.dev's Worker (the hosting file's `worker`). Zen mode shows it, About and Privacy as icons. */}
+      <Show when={HOSTING.worker}>
+        <Feedback icon={ws.zen()} />
+      </Show>
       <Show when={!ws.zen()}>
-        {/* Feedback goes to runbun.dev's Worker (the hosting file's `worker`). */}
-        <Show when={HOSTING.worker}>
-          <Feedback />
-        </Show>
         <Tip
           as="a"
           href={`${DOCS}compatibility/bun/`}
@@ -188,22 +196,22 @@ export function StatusBar(props: { treeShown: boolean; toggleFiles(): void; togg
         >
           Bun {BUN_VERSION}
         </Tip>
-        {/* The landing page, which a host can leave out (the hosting file's `landing`). */}
-        <Show when={HOSTING.landing}>
-          <Tip as="a" href={`${import.meta.env.BASE_URL}about`} target="_blank" rel="noopener" placement="top-end" tip="What runbun.dev is and how it runs Bun">
-            About
-          </Tip>
-        </Show>
-        {/* A branded host (the hosting file's `brand`) without the landing page: runbun.dev's, which says what it runs on. */}
-        <Show when={HOSTING.brand && !HOSTING.landing}>
-          <Tip as="a" href="https://runbun.dev/about" target="_blank" rel="noopener" placement="top-end" tip="Powered by runbun: Bun's toolchain in the browser">
-            About
-          </Tip>
-        </Show>
-        <Tip as="a" href={`${DOCS}privacy/`} target="_blank" rel="noopener" placement="top-end" tip="Privacy: no tracking, and what is stored">
-          Privacy
+      </Show>
+      {/* The landing page, which a host can leave out (the hosting file's `landing`). */}
+      <Show when={HOSTING.landing}>
+        <Tip as="a" href={`${import.meta.env.BASE_URL}about`} target="_blank" rel="noopener" placement="top-end" tip="What runbun.dev is and how it runs Bun">
+          <Label icon="i-lucide-info" text="About" iconOnly={ws.zen()} />
         </Tip>
       </Show>
+      {/* A branded host (the hosting file's `brand`) without the landing page: runbun.dev's, which says what it runs on. */}
+      <Show when={HOSTING.brand && !HOSTING.landing}>
+        <Tip as="a" href="https://runbun.dev/about" target="_blank" rel="noopener" placement="top-end" tip="Powered by runbun: Bun's toolchain in the browser">
+          <Label icon="i-lucide-info" text="About" iconOnly={ws.zen()} />
+        </Tip>
+      </Show>
+      <Tip as="a" href={`${DOCS}privacy/`} target="_blank" rel="noopener" placement="top-end" tip="Privacy: no tracking, and what is stored">
+        <Label icon="i-lucide-shield" text="Privacy" iconOnly={ws.zen()} />
+      </Tip>
     </footer>
   );
 }

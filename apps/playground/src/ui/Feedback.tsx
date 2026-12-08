@@ -8,19 +8,20 @@ import { BUN_VERSION } from "../worker/bunVersion";
 import { AppContext } from "./context";
 import { Tip } from "@runbun/ui/solid/Tip";
 import { HOSTING } from "../hosting";
+import { Label } from "./Label";
 
 /**
  * The status bar's Feedback button and its dialog: a message, an optional address to answer, and, if the sender
  * ticks them, the Bun release and browser (listed before sending) and a short link to the open project. Posts to
  * the Worker (worker/index.ts, POST /api/feedback); docs/privacy says what's kept.
  */
-export function Feedback() {
+export function Feedback(props: { icon?: boolean }) {
   return (
     <Dialog
       class="feedback"
       trigger={
         <Tip as={DialogTrigger} placement="top-end" tip="Tell us what works, what doesn't, what's missing">
-          Feedback
+          <Label icon="i-lucide-message-square" text="Feedback" iconOnly={!!props.icon} />
         </Tip>
       }
       onOpenAutoFocus={(e) => {
