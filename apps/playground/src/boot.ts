@@ -16,7 +16,7 @@ import { CONTENT_ORIGIN } from "./contentOrigin";
 import { connectHost, onHost, whenLost } from "./contentHost";
 import { loadSemver, type Semver } from "./semver";
 import { createShell } from "./shell";
-import { commandOf, entryOf, type Command } from "./scripts";
+import { commandOf, entryOf, isShellCommand, type Command } from "./scripts";
 import { checkSupport } from "./support";
 import { createPreviews } from "./ui/previews";
 import { createSession, type Status } from "./ui/session";
@@ -157,6 +157,22 @@ export function createPlayground({ watch, localUrl, git }: { watch?: () => boole
     return commandOf((path) => vfs.files.has(path), (path) => vfs.readText(path));
   }
 
+  /**
+   * What Run starts on a runner (RemoteRunner: native Bun on this machine or in the VM). A package's bin (`nuxt dev`)
+   * is found through node_modules/.bin, which is on the runner's side, not in the editor's files, and a script line is
+   * one the runner refuses: either way native Bun runs the package.json script itself, `bun run dev` (or `start`).
+   */
+  function runnerCommand(c: Command): Command {
+    if (!(runner instanceof RemoteRunner) || (!isShellCommand(c.entry, c.args) && vfs.files.has(c.entry))) return c;
+    try {
+      const scripts = (JSON.parse(vfs.readText("package.json") ?? "{}") as { scripts?: Record<string, string> }).scripts ?? {};
+      const script = ["dev", "start"].find((s) => typeof scripts[s] === "string");
+      return script ? { entry: script, args: [] } : c;
+    } catch {
+      return c;
+    }
+  }
+
   /** Files edited since the program last started (not the program's own writes): see clientOnly in watchScope.ts. */
   const changed = new Set<string>();
 
@@ -172,7 +188,7 @@ export function createPlayground({ watch, localUrl, git }: { watch?: () => boole
    * starts in the browser, and keeps going if that fails (Runner.swap); native Bun restarts it as a Run does.
    */
   async function startRun(entry?: string, args: string[] = [], swap = false) {
-    if (entry === undefined) ({ entry, args } = command());
+    if (entry === undefined) ({ entry, args } = runnerCommand(command()));
     if (!runner) return cantRun();
     if (runner instanceof RemoteRunner && !(await mayRunNative())) return;
     workspace.saveAll();
