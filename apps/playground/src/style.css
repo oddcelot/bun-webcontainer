@@ -1170,6 +1170,16 @@ header button:not(.select-trigger):hover, #docs:hover, #github:hover { backgroun
 /* Docs sits right, before Share; a link styled as the buttons around it. */
 #docs { box-sizing: border-box; margin-left: auto; text-decoration: none; }
 #github { box-sizing: border-box; color: inherit; text-decoration: none; }
+/* Zen mode (the default): no Docs, so Share sits right; the shortcuts dialog stays mounted for the palette, its button hidden. */
+header[data-zen] {
+  #share {
+    margin-left: auto;
+  }
+
+  #shortcuts {
+    display: none;
+  }
+}
 /* Dim only when a button stays disabled a moment (an install, a slow start), so a quick run doesn't flicker. */
 header button { transition: opacity 0.12s; }
 header button:disabled { opacity: 0.5; cursor: default; transition: opacity 0.12s 0.3s; }

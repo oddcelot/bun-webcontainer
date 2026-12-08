@@ -1,5 +1,6 @@
 import { Show, createEffect, createSignal, onSettled, useContext } from "solid-js";
 import { HOME_DIR } from "../homeDir";
+import { DOCS } from "../base";
 import { COMMANDS, TILING_COMMANDS, keysFor, matches, recordingKeys, tileKeyCommand, tileKeyHints, type Command, type TilingCommand } from "../keymap";
 import { Palette, openPalette, type PaletteCommand } from "./Palette";
 import { openSettings } from "./Settings";
@@ -180,6 +181,14 @@ export function App() {
     })),
     { id: "install", label: "Install dependencies", run: () => app.session.ready() && app.install(), when: () => app.session.canRun },
     { id: "showHidden", label: "Show or hide the project's hidden files", run: () => app.workspace.setShowHidden(!app.workspace.showHidden()), when: () => app.workspace.treeHidden().length > 0 || app.vfs.list(HOME_DIR).length > 0 },
+    {
+      id: "zen",
+      get label() {
+        return app.workspace.zen() ? "Leave zen mode: show versions, save toggles and links" : "Zen mode: hide versions, save toggles and links";
+      },
+      run: () => app.workspace.setZen(!app.workspace.zen()),
+    },
+    { id: "docs", label: "Open the documentation", run: () => void window.open(DOCS, "_blank", "noopener") },
     { id: "settings", label: "Open Settings", run: openSettings },
     { id: "shortcuts", label: "Keyboard shortcuts", run: openShortcuts },
   ];
@@ -219,7 +228,7 @@ export function App() {
   });
   return (
     <>
-      <header>
+      <header data-zen={app.workspace.zen() ? "" : undefined}>
         <Header />
       </header>
       <Show when={!app.session.canRun}>

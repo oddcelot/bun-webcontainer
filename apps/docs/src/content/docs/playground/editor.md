@@ -93,7 +93,7 @@ The editor is where you write the project's files, with a file tree, tabs and a 
 
   **The open file**
 
-  Its error and warning counts (click to go to the next one), the cursor's line and column, and its language (for TypeScript, with the version the type checker follows).
+  Its error and warning counts (click to go to the next one), the cursor's line and column, and its language (for TypeScript, with the version the type checker follows). [Zen mode](#zen-mode) leaves out the cursor and the version.
 
   **Saving and installing**
 
@@ -104,7 +104,7 @@ The editor is where you write the project's files, with a file tree, tabs and a 
 
   **Links**
 
-  - The Bun version links to [Bun compatibility](/compatibility/bun/).
+  - The Bun version links to [Bun compatibility](/compatibility/bun/) (not in [zen mode](#zen-mode), nor is format on save).
   - **Feedback** opens a form that sends a message to us, optionally with an email address to answer, the Bun release and browser, and the open project as a short link (see [Privacy](/privacy/#feedback)).
 
   </details>
@@ -148,7 +148,17 @@ The layout is kept in this browser. In a window narrower than 700px the panels s
 
 ## Settings
 
-The gear in the header opens **Settings**, a full-window page with its sections in a sidebar. The **Playground** sections hold your own settings, kept in this browser for every project: **Editor** (auto-save, format on save, whether the project's `runbun.json` shows in the file tree and the tabs; hidden, it still applies; and whether files a project hides show), **Running** (restart on save, the [fast path](/playground/fast-path/)) and **Panels** (the [panels' arrangement](#panels)). The **Project** sections edit the open project's [`runbun.json`](/guides/project-config/) as a form: **Entry & env**, **Files**, **Layout**, **Preview** and **Gallery card**. **Open runbun.json** opens the file itself.
+The gear in the header opens **Settings**, a full-window page with its sections in a sidebar. The **Playground** sections hold your own settings, kept in this browser for every project: **Editor** ([zen mode](#zen-mode), auto-save, format on save, whether the project's `runbun.json` shows in the file tree and the tabs; hidden, it still applies; and whether files a project hides show), **Running** (restart on save, the [fast path](/playground/fast-path/)) and **Panels** (the [panels' arrangement](#panels)). The **Project** sections edit the open project's [`runbun.json`](/guides/project-config/) as a form: **Entry & env**, **Files**, **Layout**, **Preview** and **Gallery card**. **Open runbun.json** opens the file itself.
+
+### Zen mode
+
+Zen mode is on by default. It keeps the header and the status bar to what you use while you work: the project, Run, Share, Settings and the theme above; the panes, the program's status, the open file's problems and language, and the install and save state below. It leaves out:
+
+- the auto-save, restart-on-save and fast-path toggles, and the Debug button (they stay in Settings; the status bar's bug shows the debugger);
+- **Docs**, GitHub and the keyboard button (the command palette has **Open the documentation** and **Keyboard shortcuts**);
+- the cursor's line and column, the TypeScript version, format on save, the Bun version and **About**.
+
+Turn it off in **Settings → Editor**, or with **Zen mode** in the command palette (<kbd>Ctrl</kbd>/<kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd>).
 
 ## Keyboard shortcuts
 
@@ -185,7 +195,7 @@ They work in the preview page too, and in an embed, where showing or hiding a pa
 
 **Recording a new key**
 
-- Open the keyboard button in the header, click the pencil next to a command and press the new keys (<kbd>Esc</kbd> cancels, **Remove** unbinds it).
+- Open **Keyboard shortcuts** from the command palette (or the keyboard button in the header, with [zen mode](#zen-mode) off), click the pencil next to a command and press the new keys (<kbd>Esc</kbd> cancels, **Remove** unbinds it).
 - Changed commands are marked **custom** with a button to reset them, a key bound to two commands is flagged on both, and **Save** keeps the changes.
 - Keys the browser keeps for itself (<kbd>Cmd</kbd>+<kbd>W</kbd>, <kbd>Ctrl</kbd>+<kbd>T</kbd>) can't be recorded.
 

@@ -49,7 +49,8 @@ const keys = (command: Command) => keysFor(command).map(chordKeys);
 
 /**
  * The bar along the bottom, as in VS Code or Zed: panel toggles and the program's status on the left, the open
- * file's problems, cursor and language, the Bun release, Feedback and the privacy link on the right.
+ * file's problems, cursor and language, the Bun release, Feedback and the privacy link on the right. Zen mode (the
+ * default) leaves out the cursor, the TypeScript version, format on save, the Bun release and About.
  */
 export function StatusBar(props: { treeShown: boolean; toggleFiles(): void; toggleGit(): void; previewShown: boolean; consoleShown: boolean; toggle(i: number): void }) {
   const app = useContext(AppContext);
@@ -111,7 +112,7 @@ export function StatusBar(props: { treeShown: boolean; toggleFiles(): void; togg
               <i class="i-lucide-triangle-alert" aria-hidden="true" /> {count("warning")}
               <span class="sr-only">warnings</span>
             </Tip>
-            <Show when={ws.cursor()}>
+            <Show when={!ws.zen() && ws.cursor()}>
               {(c) => (
                 <Tip as="span" class="cursor" tip="Line and column">
                   Ln {c().line}, Col {c().column}
@@ -140,13 +141,14 @@ export function StatusBar(props: { treeShown: boolean; toggleFiles(): void; togg
                   </>
                 }
               >
-                {language(path())} {TS_SHORT}
+                {language(path())}
+                {ws.zen() ? "" : ` ${TS_SHORT}`}
               </Tip>
             </Show>
           </>
         )}
       </Show>
-      <Show when={app.features?.has("format") ?? true}>
+      <Show when={(app.features?.has("format") ?? true) && !ws.zen()}>
         <Tip
           type="button"
           class="format-on-save"
@@ -161,30 +163,33 @@ export function StatusBar(props: { treeShown: boolean; toggleFiles(): void; togg
       </Show>
       <Install />
       <Saved />
-      <Tip
-        as="a"
-        href={`${DOCS}compatibility/bun/`}
-        target="_blank"
-        rel="noopener"
-        placement="top-end"
-        tip={
-          <>
-            The Bun release this is built from
-            <span class="tooltip-note">Opens the compatibility docs</span>
-          </>
-        }
-      >
-        Bun {BUN_VERSION}
-      </Tip>
       {/* Feedback goes to runbun.dev's Worker (the hosting file's `worker`). */}
       <Show when={HOSTING.worker}>
         <Feedback />
       </Show>
-      {/* The landing page, which a host can leave out (the hosting file's `landing`). */}
-      <Show when={HOSTING.landing}>
-        <Tip as="a" href={`${import.meta.env.BASE_URL}about`} target="_blank" rel="noopener" placement="top-end" tip="What runbun.dev is and how it runs Bun">
-          About
+      {/* Zen mode leaves out the release and the landing page's link; a branded host's credit and Privacy stay. */}
+      <Show when={!ws.zen()}>
+        <Tip
+          as="a"
+          href={`${DOCS}compatibility/bun/`}
+          target="_blank"
+          rel="noopener"
+          placement="top-end"
+          tip={
+            <>
+              The Bun release this is built from
+              <span class="tooltip-note">Opens the compatibility docs</span>
+            </>
+          }
+        >
+          Bun {BUN_VERSION}
         </Tip>
+        {/* The landing page, which a host can leave out (the hosting file's `landing`). */}
+        <Show when={HOSTING.landing}>
+          <Tip as="a" href={`${import.meta.env.BASE_URL}about`} target="_blank" rel="noopener" placement="top-end" tip="What runbun.dev is and how it runs Bun">
+            About
+          </Tip>
+        </Show>
       </Show>
       {/* A branded host (the hosting file's `brand`) without the landing page: runbun.dev's, which says what it runs on. */}
       <Show when={HOSTING.brand && !HOSTING.landing}>

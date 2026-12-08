@@ -155,8 +155,9 @@ export function Header() {
           <MenuItem icon="i-lucide-download" label="Install dependencies" disabled={!!s.busy.install} onSelect={() => s.ready() && app.install()} />
         </Menu>
       </span>
-      {/* The step debugger (a prototype): only where it works, not on the content origin (bwc-4i8.40). */}
-      <Show when={debugSession.available()}>
+      {/* The step debugger (a prototype): only where it works, not on the content origin (bwc-4i8.40). Zen leaves it to
+          the status bar's bug. */}
+      <Show when={debugSession.available() && !ws.zen()}>
         <Tip
           id="debug"
           aria-pressed={debugSession.enabled() ? "true" : "false"}
@@ -167,46 +168,49 @@ export function Header() {
         </Tip>
       </Show>
       <Show when={HOSTING.localRunner && app.runtime}>{(rt) => <LocalBunToggle rt={rt()} />}</Show>
-      {/* What a save does: when edits save, and whether a save restarts the program. Icons only; the tooltips say which. */}
-      <span id="save-group">
-        <Tip
-          id="autosave"
-          aria-label="Auto-save"
-          aria-pressed={ws.autosave() ? "true" : "false"}
-          tip={<AutosaveTip on={ws.autosave()} />}
-          onClick={() => ws.setAutosave(!ws.autosave())}
-        >
-          <i class={ws.autosave() ? "i-lucide-save" : "i-lucide-save-off"} aria-hidden="true" />
+      {/* What a save does: when edits save, and whether a save restarts the program. Icons only; the tooltips say which.
+          Zen leaves them to Settings, as it does Docs, GitHub and the shortcuts (the command palette has those). */}
+      <Show when={!ws.zen()}>
+        <span id="save-group">
+          <Tip
+            id="autosave"
+            aria-label="Auto-save"
+            aria-pressed={ws.autosave() ? "true" : "false"}
+            tip={<AutosaveTip on={ws.autosave()} />}
+            onClick={() => ws.setAutosave(!ws.autosave())}
+          >
+            <i class={ws.autosave() ? "i-lucide-save" : "i-lucide-save-off"} aria-hidden="true" />
+          </Tip>
+          <Tip
+            id="watch"
+            aria-label="Restart on save"
+            aria-pressed={ws.watch() ? "true" : "false"}
+            tip={ws.watch() ? "Restarts on every save (bun --watch). Click to turn off." : "Restarts only on Run. Click to restart on every save."}
+            onClick={() => ws.setWatch(!ws.watch())}
+          >
+            <i class={ws.watch() ? "i-lucide-refresh-cw" : "i-lucide-refresh-cw-off"} aria-hidden="true" />
+          </Tip>
+          <Tip
+            id="fast"
+            aria-label="Fast path (experimental)"
+            aria-pressed={ws.fast() ? "true" : "false"}
+            tip={
+              ws.fast()
+                ? "Fast path (experimental): browser-only projects run without an install, packages from esm.sh. A dev server (Vite) doesn't start then, so no hot module replacement; a project's runbun.json can opt out. Applies on the next Run. Click to turn off."
+                : "Fast path (experimental): run browser-only projects without an install, loading packages from esm.sh. A dev server (Vite) doesn't start then, so no hot module replacement; a project's runbun.json can opt out. Applies on the next Run. Click to turn on."
+            }
+            onClick={() => ws.setFast(!ws.fast())}
+          >
+            <i class={ws.fast() ? "i-lucide-zap" : "i-lucide-zap-off"} aria-hidden="true" />
+          </Tip>
+        </span>
+        <Tip as="a" id="docs" href={DOCS} target="_blank" rel="noopener" tip="Documentation (opens in a new tab)">
+          <i class="i-lucide-book-open" aria-hidden="true" /> Docs
         </Tip>
-        <Tip
-          id="watch"
-          aria-label="Restart on save"
-          aria-pressed={ws.watch() ? "true" : "false"}
-          tip={ws.watch() ? "Restarts on every save (bun --watch). Click to turn off." : "Restarts only on Run. Click to restart on every save."}
-          onClick={() => ws.setWatch(!ws.watch())}
-        >
-          <i class={ws.watch() ? "i-lucide-refresh-cw" : "i-lucide-refresh-cw-off"} aria-hidden="true" />
+        <Tip as="a" id="github" href={REPO} target="_blank" rel="noopener" aria-label="Source code on GitHub" tip="Source code on GitHub (opens in a new tab)">
+          <i class="i-lucide-github" aria-hidden="true" />
         </Tip>
-        <Tip
-          id="fast"
-          aria-label="Fast path (experimental)"
-          aria-pressed={ws.fast() ? "true" : "false"}
-          tip={
-            ws.fast()
-              ? "Fast path (experimental): browser-only projects run without an install, packages from esm.sh. A dev server (Vite) doesn't start then, so no hot module replacement; a project's runbun.json can opt out. Applies on the next Run. Click to turn off."
-              : "Fast path (experimental): run browser-only projects without an install, loading packages from esm.sh. A dev server (Vite) doesn't start then, so no hot module replacement; a project's runbun.json can opt out. Applies on the next Run. Click to turn on."
-          }
-          onClick={() => ws.setFast(!ws.fast())}
-        >
-          <i class={ws.fast() ? "i-lucide-zap" : "i-lucide-zap-off"} aria-hidden="true" />
-        </Tip>
-      </span>
-      <Tip as="a" id="docs" href={DOCS} target="_blank" rel="noopener" tip="Documentation (opens in a new tab)">
-        <i class="i-lucide-book-open" aria-hidden="true" /> Docs
-      </Tip>
-      <Tip as="a" id="github" href={REPO} target="_blank" rel="noopener" aria-label="Source code on GitHub" tip="Source code on GitHub (opens in a new tab)">
-        <i class="i-lucide-github" aria-hidden="true" />
-      </Tip>
+      </Show>
       <Tip id="share" popovertarget="share-menu" tip="Share this project">
         <i class="i-lucide-share-2" aria-hidden="true" /> Share
       </Tip>
@@ -214,6 +218,7 @@ export function Header() {
       <Show when={app.storage}>
         <Storage id="storage" />
       </Show>
+      {/* Kept mounted in zen, hidden by CSS: the command palette opens its dialog. */}
       <Shortcuts id="shortcuts" />
       <Settings id="settings" />
       <ThemePicker />
