@@ -1179,6 +1179,24 @@ header[data-zen] {
   #shortcuts {
     display: none;
   }
+
+  /* Run stands alone (no ▾ menu). */
+  #run {
+    border-radius: 6px;
+  }
+
+  /* The logo without this visit's name (the h1 keeps the page's name for screen readers). */
+  #title {
+    display: none;
+  }
+
+  /* The theme picker as its swatch alone: the scheme and the chevron are in its popover. */
+  #theme {
+    > i,
+    .chevron {
+      display: none;
+    }
+  }
 }
 /* Dim only when a button stays disabled a moment (an install, a slow start), so a quick run doesn't flicker. */
 header button { transition: opacity 0.12s; }

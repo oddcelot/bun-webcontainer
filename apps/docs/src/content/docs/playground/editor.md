@@ -152,10 +152,10 @@ The gear in the header opens **Settings**, a full-window page with its sections 
 
 ### Zen mode
 
-Zen mode is on by default. It keeps the header and the status bar to what you use while you work: the project, Run, Share, Settings and the theme above; the pane buttons, a dot for what the program is doing (its text in the tooltip; an error keeps it) and **Feedback**, **About** and **Privacy** as icons below. It leaves out:
+Zen mode is on by default. It keeps the header and the status bar to what you use while you work: the logo, the project, Run, and Local Bun, Share, Storage, Settings and the theme as icons above; the pane buttons, a dot for what the program is doing (its text in the tooltip; an error keeps it) and **Feedback**, **About** and **Privacy** as icons below. It leaves out:
 
 - the auto-save, restart-on-save and fast-path toggles, and the Debug button (they stay in Settings; the status bar's bug shows the debugger);
-- **Docs**, GitHub and the keyboard button (the command palette has **Open the documentation** and **Keyboard shortcuts**);
+- **Docs**, GitHub and the keyboard button (the command palette has **Open the documentation** and **Keyboard shortcuts**), Run's menu (the palette has **Install dependencies**), and the visit's name next to the logo;
 - the rest of the status bar: the port, the open file's problems, cursor and language, format on save and the Bun version. Problems still show in the editor.
 - the install and save state, except when they need you: dependencies missing or `bun.lock` out of date, or edits not being saved.
 

@@ -29,6 +29,7 @@ const CANT_RUN = "This browser can't run code here";
 function LocalBunToggle(props: { rt: NonNullable<App["runtime"]> }) {
   // The same runtime object for as long as the <Show> around this renders it: read once.
   const rt = untrack(() => props.rt);
+  const ws = useContext(AppContext).workspace;
   const on = () => rt.current() === "local";
   /** The setup dialog, for a click with no runner connected. */
   const [setup, setSetup] = createSignal(false);
@@ -58,7 +59,9 @@ function LocalBunToggle(props: { rt: NonNullable<App["runtime"]> }) {
         tip={tip()}
         onClick={() => (rt.local() === "connected" ? void rt.switchTo(on() ? "browser" : "local") : setSetup(true))}
       >
-        <i class={rt.local() === "lost" ? "i-lucide-unplug" : "i-lucide-cpu"} aria-hidden="true" /> Local Bun
+        <i class={rt.local() === "lost" ? "i-lucide-unplug" : "i-lucide-cpu"} aria-hidden="true" />
+        {/* Zen mode: the icon alone, the name for screen readers. */}
+        <span class={ws.zen() ? "sr-only" : undefined}>Local Bun</span>
       </Tip>
       <LocalBunSetup open={setup()} onOpenChange={setSetup} lost={rt.local() === "lost"} browserOk={rt.browserOk} />
       {/* Someone else's project (a share link, a GitHub repo) runs natively only once the reader agrees (boot.ts). */}
@@ -144,16 +147,19 @@ export function Header() {
         >
           <i class="i-lucide-play" aria-hidden="true" /> Run
         </Tip>
-        <Menu
-          placement="bottom-start"
-          trigger={
-            <Tip as={MenuTrigger} id="run-more" disabled={!s.canRun} tip={s.canRun ? "More" : CANT_RUN} aria-label="More run actions">
-              <i class="i-lucide-chevron-down" aria-hidden="true" />
-            </Tip>
-          }
-        >
-          <MenuItem icon="i-lucide-download" label="Install dependencies" disabled={!!s.busy.install} onSelect={() => s.ready() && app.install()} />
-        </Menu>
+        {/* Its only item, Install, is in the command palette too (and the status bar, when something's missing): zen leaves it out. */}
+        <Show when={!ws.zen()}>
+          <Menu
+            placement="bottom-start"
+            trigger={
+              <Tip as={MenuTrigger} id="run-more" disabled={!s.canRun} tip={s.canRun ? "More" : CANT_RUN} aria-label="More run actions">
+                <i class="i-lucide-chevron-down" aria-hidden="true" />
+              </Tip>
+            }
+          >
+            <MenuItem icon="i-lucide-download" label="Install dependencies" disabled={!!s.busy.install} onSelect={() => s.ready() && app.install()} />
+          </Menu>
+        </Show>
       </span>
       {/* The step debugger (a prototype): only where it works, not on the content origin (bwc-4i8.40). Zen leaves it to
           the status bar's bug. */}
@@ -212,7 +218,8 @@ export function Header() {
         </Tip>
       </Show>
       <Tip id="share" popovertarget="share-menu" tip="Share this project">
-        <i class="i-lucide-share-2" aria-hidden="true" /> Share
+        <i class="i-lucide-share-2" aria-hidden="true" />
+        <span class={ws.zen() ? "sr-only" : undefined}>Share</span>
       </Tip>
       <ShareMenu />
       <Show when={app.storage}>
