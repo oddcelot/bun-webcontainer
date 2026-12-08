@@ -94,81 +94,85 @@ export function StatusBar(props: { treeShown: boolean; toggleFiles(): void; togg
       </Show>
       {/* The program's status (Installing, Running index.ts, Exited with code 1), announced as it changes. */}
       <StatusPill role="status" status={app.session.status()} />
-      <Ports previewShown={props.previewShown} showPreview={() => props.toggle(0)} />
+      {/* Zen mode (the default) keeps the pane buttons and the program's status: no port, file details, links, and the
+          install and save state only when something needs doing. */}
+      <Show when={!ws.zen()}>
+        <Ports previewShown={props.previewShown} showPreview={() => props.toggle(0)} />
+      </Show>
       <span class="spacer" />
-      <Show when={!ws.state.changesShown && ws.state.active}>
-        {(path) => (
-          <>
-            {/* aria-disabled, not disabled: a disabled button gets no pointer events, so no tooltip. */}
-            <Tip
-              tip={ws.problems().length ? "Go to the next problem in this file" : "No problems in this file"}
-              type="button"
-              class="problems"
-              aria-disabled={ws.problems().length ? undefined : "true"}
-              onClick={nextProblem}
-            >
-              <i class="i-lucide-circle-x" aria-hidden="true" /> {count("error")}
-              <span class="sr-only">errors,</span>
-              <i class="i-lucide-triangle-alert" aria-hidden="true" /> {count("warning")}
-              <span class="sr-only">warnings</span>
-            </Tip>
-            <Show when={!ws.zen() && ws.cursor()}>
-              {(c) => (
-                <Tip as="span" class="cursor" tip="Line and column">
-                  Ln {c().line}, Col {c().column}
-                  {c().selected ? ` (${c().selected} selected)` : ""}
-                </Tip>
-              )}
-            </Show>
-            <Show
-              when={TYPED.test(path())}
-              fallback={
-                <Tip as="span" class="language" tip="Language of the file">
-                  {language(path())}
-                </Tip>
-              }
-            >
+      <Show when={!ws.zen()}>
+        <Show when={!ws.state.changesShown && ws.state.active}>
+          {(path) => (
+            <>
+              {/* aria-disabled, not disabled: a disabled button gets no pointer events, so no tooltip. */}
               <Tip
-                as="a"
-                class="language"
-                href={`${DOCS}compatibility/toolchain/#type-checking`}
-                target="_blank"
-                rel="noopener"
-                tip={
-                  <>
-                    Type-checked by tsrs {TSRS_VERSION}, a Rust port of TypeScript {TS_VERSION}
-                    <span class="tooltip-note">Opens the type-checking docs</span>
-                  </>
+                tip={ws.problems().length ? "Go to the next problem in this file" : "No problems in this file"}
+                type="button"
+                class="problems"
+                aria-disabled={ws.problems().length ? undefined : "true"}
+                onClick={nextProblem}
+              >
+                <i class="i-lucide-circle-x" aria-hidden="true" /> {count("error")}
+                <span class="sr-only">errors,</span>
+                <i class="i-lucide-triangle-alert" aria-hidden="true" /> {count("warning")}
+                <span class="sr-only">warnings</span>
+              </Tip>
+              <Show when={ws.cursor()}>
+                {(c) => (
+                  <Tip as="span" class="cursor" tip="Line and column">
+                    Ln {c().line}, Col {c().column}
+                    {c().selected ? ` (${c().selected} selected)` : ""}
+                  </Tip>
+                )}
+              </Show>
+              <Show
+                when={TYPED.test(path())}
+                fallback={
+                  <Tip as="span" class="language" tip="Language of the file">
+                    {language(path())}
+                  </Tip>
                 }
               >
-                {language(path())}
-                {ws.zen() ? "" : ` ${TS_SHORT}`}
-              </Tip>
-            </Show>
-          </>
-        )}
+                <Tip
+                  as="a"
+                  class="language"
+                  href={`${DOCS}compatibility/toolchain/#type-checking`}
+                  target="_blank"
+                  rel="noopener"
+                  tip={
+                    <>
+                      Type-checked by tsrs {TSRS_VERSION}, a Rust port of TypeScript {TS_VERSION}
+                      <span class="tooltip-note">Opens the type-checking docs</span>
+                    </>
+                  }
+                >
+                  {language(path())} {TS_SHORT}
+                </Tip>
+              </Show>
+            </>
+          )}
+        </Show>
+        <Show when={app.features?.has("format") ?? true}>
+          <Tip
+            type="button"
+            class="format-on-save"
+            aria-pressed={ws.formatOnSave() ? "true" : "false"}
+            keys={keys("save")}
+            tip={ws.formatOnSave() ? "Format on save is on. Auto-saves skip it" : "Format on save is off. Click to turn it on"}
+            onClick={() => ws.setFormatOnSave(!ws.formatOnSave())}
+          >
+            <i class="i-lucide-wand-sparkles" aria-hidden="true" />
+            <span class="sr-only">Format on save</span>
+          </Tip>
+        </Show>
       </Show>
-      <Show when={(app.features?.has("format") ?? true) && !ws.zen()}>
-        <Tip
-          type="button"
-          class="format-on-save"
-          aria-pressed={ws.formatOnSave() ? "true" : "false"}
-          keys={keys("save")}
-          tip={ws.formatOnSave() ? "Format on save is on. Auto-saves skip it" : "Format on save is off. Click to turn it on"}
-          onClick={() => ws.setFormatOnSave(!ws.formatOnSave())}
-        >
-          <i class="i-lucide-wand-sparkles" aria-hidden="true" />
-          <span class="sr-only">Format on save</span>
-        </Tip>
-      </Show>
-      <Install />
-      <Saved />
-      {/* Feedback goes to runbun.dev's Worker (the hosting file's `worker`). */}
-      <Show when={HOSTING.worker}>
-        <Feedback />
-      </Show>
-      {/* Zen mode leaves out the release and the landing page's link; a branded host's credit and Privacy stay. */}
+      <Install quiet={ws.zen()} />
+      <Saved quiet={ws.zen()} />
       <Show when={!ws.zen()}>
+        {/* Feedback goes to runbun.dev's Worker (the hosting file's `worker`). */}
+        <Show when={HOSTING.worker}>
+          <Feedback />
+        </Show>
         <Tip
           as="a"
           href={`${DOCS}compatibility/bun/`}
@@ -190,16 +194,16 @@ export function StatusBar(props: { treeShown: boolean; toggleFiles(): void; togg
             About
           </Tip>
         </Show>
-      </Show>
-      {/* A branded host (the hosting file's `brand`) without the landing page: runbun.dev's, which says what it runs on. */}
-      <Show when={HOSTING.brand && !HOSTING.landing}>
-        <Tip as="a" href="https://runbun.dev/about" target="_blank" rel="noopener" placement="top-end" tip="Powered by runbun: Bun's toolchain in the browser">
-          About
+        {/* A branded host (the hosting file's `brand`) without the landing page: runbun.dev's, which says what it runs on. */}
+        <Show when={HOSTING.brand && !HOSTING.landing}>
+          <Tip as="a" href="https://runbun.dev/about" target="_blank" rel="noopener" placement="top-end" tip="Powered by runbun: Bun's toolchain in the browser">
+            About
+          </Tip>
+        </Show>
+        <Tip as="a" href={`${DOCS}privacy/`} target="_blank" rel="noopener" placement="top-end" tip="Privacy: no tracking, and what is stored">
+          Privacy
         </Tip>
       </Show>
-      <Tip as="a" href={`${DOCS}privacy/`} target="_blank" rel="noopener" placement="top-end" tip="Privacy: no tracking, and what is stored">
-        Privacy
-      </Tip>
     </footer>
   );
 }
@@ -301,7 +305,7 @@ const listed = (names: string[]) => (names.length > 3 ? `${names.slice(0, 3).joi
  * Whether the dependencies are installed (installState.ts). A click installs when some are missing (or again, when
  * they're all there, or bun.lock is behind package.json), and opens the file that doesn't parse. Nothing without dependencies.
  */
-function Install() {
+function Install(props: { quiet?: boolean }) {
   const { vfs, session, workspace: ws, install } = useContext(AppContext);
   const [state, setState] = createSignal<InstallState>({ kind: "none" });
   onSettled(() => {
@@ -343,6 +347,8 @@ function Install() {
         };
     }
   };
+  // Quiet (zen mode): only when something needs doing; the status pill already says Installing.
+  const shown = () => (props.quiet && (busy() || state().kind === "installed") ? undefined : view());
   const click = () => {
     const st = state();
     if (busy()) return;
@@ -350,7 +356,7 @@ function Install() {
     else install();
   };
   return (
-    <Show when={view()}>
+    <Show when={shown()}>
       {(v) => (
         <Tip type="button" class="install" aria-disabled={busy() ? "true" : undefined} tip={v().tip} onClick={click}>
           <i class={v().icon} aria-hidden="true" />
@@ -363,7 +369,7 @@ function Install() {
 }
 
 /** Where edits go and whether they're there yet (persist.ts): this browser's storage, a folder on disk, or nowhere. */
-function Saved() {
+function Saved(props: { quiet?: boolean }) {
   const [state, setState] = createSignal<SaveState>({ where: "nowhere", pending: false });
   onSettled(() => onSaveState(setState));
   const view = () => {
@@ -374,10 +380,14 @@ function Saved() {
     if (st.pending) return { icon: "i-lucide-loader-circle spin", label: "Saving…", tip: `Saving to ${place}` };
     return { icon: st.where === "folder" ? "i-lucide-folder-check" : "i-lucide-check", label: "Saved", tip: `Saved to ${place}` };
   };
+  // Quiet (zen mode): only when edits aren't being kept.
+  const trouble = () => !!state().failed || state().where === "nowhere";
   return (
-    <Tip as="span" class="saved" tip={view().tip}>
-      <i class={view().icon} aria-hidden="true" />
-      <span class="label">{view().label}</span>
-    </Tip>
+    <Show when={!props.quiet || trouble()}>
+      <Tip as="span" class="saved" tip={view().tip}>
+        <i class={view().icon} aria-hidden="true" />
+        <span class="label">{view().label}</span>
+      </Tip>
+    </Show>
   );
 }

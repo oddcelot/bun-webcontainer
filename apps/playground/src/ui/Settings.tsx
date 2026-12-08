@@ -191,7 +191,7 @@ function EditorSettings() {
     <div class="settings-list">
       <Row
         label="Zen mode"
-        hint="A quieter header and status bar: no versions, cursor position, save toggles, Docs or GitHub links. The save toggles stay here, Docs and the shortcuts in the command palette."
+        hint="A quieter header, and a status bar with only the panel buttons and what the program is doing. The save toggles stay here, Docs and the shortcuts in the command palette."
         reset={pref(ws.zen(), true, ws.setZen)}
       >
         <Switch label="Zen mode" checked={ws.zen()} onChange={ws.setZen} />
