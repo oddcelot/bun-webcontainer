@@ -34,7 +34,7 @@
     },
     "fastPath": {
       "type": "boolean",
-      "description": "false: never run on the fast path, even with the reader's Fast path toggle on. For a project whose program must run, such as a dev server with hot module replacement."
+      "description": "true: run on the fast path (no install, packages from esm.sh) even with the reader's Fast path toggle off, for a browser-only page. false: never, even with the toggle on, for a project whose program must run, such as a dev server with hot module replacement. Unset: the reader's toggle."
     },
     "env": {
       "type": "object",

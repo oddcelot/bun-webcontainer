@@ -164,6 +164,9 @@ export function createPlayground({ watch, localUrl, git }: { watch?: () => boole
   let lastEntry: string | undefined;
   let lastArgs: string[] = [];
 
+  // The fast path built the page (startRun): its run settles idle, as no program runs, but Restart on save builds the
+  // page again (restart).
+  let fastBuilt = false;
   /**
    * Runs `entry` (default: what Run starts). `swap` (a save under watch): the program keeps serving while the new one
    * starts in the browser, and keeps going if that fails (Runner.swap); native Bun restarts it as a Run does.
@@ -182,9 +185,10 @@ export function createPlayground({ watch, localUrl, git }: { watch?: () => boole
       try {
         // `?fast`: a browser-only project runs through an import map, with no worker (fastPath.ts).
         const frame = previews.frames.get(previews.state.active);
-        if (fastPathOn() && !(runner instanceof RemoteRunner)) {
+        if (fastPathOn(vfs) && !(runner instanceof RemoteRunner)) {
           const text = await runFast(vfs, frame, log);
           if (text) {
+            fastBuilt = true;
             // The preview didn't need node_modules, the editor's types do: install after it, in the background.
             if (missingDeps()) {
               log("sys", "[fast] installing packages in the background, for the editor's types");
@@ -193,6 +197,7 @@ export function createPlayground({ watch, localUrl, git }: { watch?: () => boole
             return { state: "idle", text };
           }
         }
+        fastBuilt = false;
         leaveFast(frame);
         if (swap && !(runner instanceof RemoteRunner)) {
           const result = await runner!.swap(entry!, args);
@@ -231,7 +236,7 @@ export function createPlayground({ watch, localUrl, git }: { watch?: () => boole
     if (!semver) return cantRun();
     workspace.saveAll();
     // Nothing to install before a project the fast path runs: its run installs afterwards, for the types.
-    if (!afterFast && fastPathOn() && qualifies(vfs)) return void log("sys", "[bun install] skipped: the fast path serves packages from esm.sh");
+    if (!afterFast && fastPathOn(vfs) && qualifies(vfs)) return void log("sys", "[bun install] skipped: the fast path serves packages from esm.sh");
     // A running server keeps running through an install, so the status goes back to what it was.
     await session.task("install", "Installing…", async () => {
       log("sys", "[bun install]");
@@ -455,7 +460,7 @@ export function createPlayground({ watch, localUrl, git }: { watch?: () => boole
     }
   }
   async function restart() {
-    if (!watchOn() || !watching) return;
+    if (!watchOn() || !(watching || fastBuilt)) return;
     if (session.busy.run || session.busy.install) return void (watchTimer = setTimeout(restart, WATCH_DELAY));
     const broken = await unparsable();
     if (broken) {

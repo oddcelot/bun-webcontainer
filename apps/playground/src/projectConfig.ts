@@ -26,7 +26,10 @@ export type ProjectConfig = {
   run?: { entry: string; args: string[] };
   /** Run once opened (default: yes). Ignored for code from a link, which waits for the reader's Run. */
   autorun?: boolean;
-  /** `false`: never the fast path (fastPath.ts), even with the reader's toggle on; for a project whose dev server must run. */
+  /**
+   * The fast path (fastPath.ts): `true` runs the project on it even with the reader's toggle off, for a page that needs
+   * no install; `false` never, even with the toggle on, for a project whose dev server must run. Unset: the reader's toggle.
+   */
   fastPath?: boolean;
   /** `process.env` for the program, over the defaults. Not for secrets: the file is shared with the project. */
   env?: Record<string, string>;
