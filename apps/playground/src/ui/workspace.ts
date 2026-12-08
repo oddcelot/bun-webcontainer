@@ -14,6 +14,7 @@ const FORMAT_ON_SAVE_KEY = "runbun:format-on-save";
 const FAST_KEY = "runbun:fast";
 const SHOW_CONFIG_KEY = "runbun:show-config";
 const SHOW_HIDDEN_KEY = "runbun:show-hidden";
+const ZEN_KEY = "runbun:zen";
 
 /**
  * Which files are open in tabs, which one is active, and which have edits not yet written to the VFS. Writes go
@@ -65,6 +66,8 @@ export function createWorkspace() {
   // Its `hiddenInTree` paths, likewise; and whether the reader shows them anyway (theirs, for every project).
   const [treeHidden, setTreeHidden] = createSignal<string[]>([]);
   const [showHidden, setShowHidden] = EMBEDDED ? createSignal(false) : pref(SHOW_HIDDEN_KEY, false, { serialize: (on) => (on ? "on" : "off"), deserialize: (s) => s === "on" });
+  /** Zen mode (the default): the header and status bar leave out versions, the cursor, the save toggles and links. */
+  const [zen, setZen] = EMBEDDED ? createSignal(true) : pref(ZEN_KEY, true, { serialize: (on) => (on ? "on" : "off"), deserialize: (s) => s !== "off" });
   // The home directory (homeDir.ts) is hidden in every project, as if its runbun.json listed it.
   const isTreeHidden = (path: string) => inHome(path) || treeHidden().some((p) => path === p || path.startsWith(`${p}/`));
   // Its `sizes`, in percent (App.tsx sizes the panes by them); null: the reader's own.
@@ -95,6 +98,8 @@ export function createWorkspace() {
     setWatch,
     formatOnSave,
     setFormatOnSave,
+    zen,
+    setZen,
     fast,
     setFast,
     showConfig,

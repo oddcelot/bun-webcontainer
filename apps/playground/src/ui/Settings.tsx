@@ -189,6 +189,13 @@ function EditorSettings() {
   const ws = useContext(AppContext).workspace;
   return (
     <div class="settings-list">
+      <Row
+        label="Zen mode"
+        hint="A quieter header, and a status bar with only the panel buttons, a status dot and a few icons. The save toggles stay here, Docs and the shortcuts in the command palette."
+        reset={pref(ws.zen(), true, ws.setZen)}
+      >
+        <Switch label="Zen mode" checked={ws.zen()} onChange={ws.setZen} />
+      </Row>
       <Row label="Auto-save" hint="Save edits shortly after typing stops. Off, they wait for Save, Run, Install or Share." reset={pref(ws.autosave(), true, ws.setAutosave)}>
         <Switch label="Auto-save" checked={ws.autosave()} onChange={ws.setAutosave} />
       </Row>

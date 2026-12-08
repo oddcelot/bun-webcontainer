@@ -84,7 +84,7 @@ The editor is where you write the project's files, with a file tree, tabs and a 
 - Resizable panes
 - **Run status** (installing, running, exited) shows as a pill in the status bar, beside the server's port. An embed shows it as a toast over the panes, or in its bar with the [`status`](/reference/embed-api/) option.
 - <details>
-  <summary><strong>Status bar</strong> along the bottom: pane buttons, what the program is doing and its port, the open file's errors and cursor, format on save, install state and save state.</summary>
+  <summary><strong>Status bar</strong> along the bottom: pane buttons, what the program is doing and its port, the open file's errors and cursor, format on save, install state and save state. [Zen mode](#zen-mode), the default, keeps only the pane buttons, a dot for what the program is doing, and Feedback, About and Privacy as icons.</summary>
 
   **Panes and the program**
 
@@ -148,7 +148,18 @@ The layout is kept in this browser. In a window narrower than 700px the panels s
 
 ## Settings
 
-The gear in the header opens **Settings**, a full-window page with its sections in a sidebar. The **Playground** sections hold your own settings, kept in this browser for every project: **Editor** (auto-save, format on save, whether the project's `runbun.json` shows in the file tree and the tabs; hidden, it still applies; and whether files a project hides show), **Running** (restart on save, the [fast path](/playground/fast-path/)) and **Panels** (the [panels' arrangement](#panels)). The **Project** sections edit the open project's [`runbun.json`](/guides/project-config/) as a form: **Entry & env**, **Files**, **Layout**, **Preview** and **Gallery card**. **Open runbun.json** opens the file itself.
+The gear in the header opens **Settings**, a full-window page with its sections in a sidebar. The **Playground** sections hold your own settings, kept in this browser for every project: **Editor** ([zen mode](#zen-mode), auto-save, format on save, whether the project's `runbun.json` shows in the file tree and the tabs; hidden, it still applies; and whether files a project hides show), **Running** (restart on save, the [fast path](/playground/fast-path/)) and **Panels** (the [panels' arrangement](#panels)). The **Project** sections edit the open project's [`runbun.json`](/guides/project-config/) as a form: **Entry & env**, **Files**, **Layout**, **Preview** and **Gallery card**. **Open runbun.json** opens the file itself.
+
+### Zen mode
+
+Zen mode is on by default. It keeps the header and the status bar to what you use while you work: the logo, the project, Run, and Local Bun, Share, Storage, Settings and the theme as icons above; the pane buttons, a dot for what the program is doing (its text in the tooltip; an error keeps it) and **Feedback**, **About** and **Privacy** as icons below. It leaves out:
+
+- the auto-save, restart-on-save and fast-path toggles, and the Debug button (they stay in Settings; the status bar's bug shows the debugger);
+- **Docs**, GitHub and the keyboard button (the command palette has **Open the documentation** and **Keyboard shortcuts**), Run's menu (the palette has **Install dependencies**), and the visit's name next to the logo;
+- the rest of the status bar: the port, the open file's problems, cursor and language, format on save and the Bun version. Problems still show in the editor.
+- the install and save state, except when they need you: dependencies missing or `bun.lock` out of date, or edits not being saved.
+
+Turn it off in **Settings → Editor**, or with **Zen mode** in the command palette (<kbd>Ctrl</kbd>/<kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd>).
 
 ## Keyboard shortcuts
 
@@ -185,7 +196,7 @@ They work in the preview page too, and in an embed, where showing or hiding a pa
 
 **Recording a new key**
 
-- Open the keyboard button in the header, click the pencil next to a command and press the new keys (<kbd>Esc</kbd> cancels, **Remove** unbinds it).
+- Open **Keyboard shortcuts** from the command palette (or the keyboard button in the header, with [zen mode](#zen-mode) off), click the pencil next to a command and press the new keys (<kbd>Esc</kbd> cancels, **Remove** unbinds it).
 - Changed commands are marked **custom** with a button to reset them, a key bound to two commands is flagged on both, and **Save** keeps the changes.
 - Keys the browser keeps for itself (<kbd>Cmd</kbd>+<kbd>W</kbd>, <kbd>Ctrl</kbd>+<kbd>T</kbd>) can't be recorded.
 
