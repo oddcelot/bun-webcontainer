@@ -192,7 +192,7 @@ export class RemoteRunner extends Runner {
     const abort = new AbortController();
     port.onmessage = ({ data }) => data?.type === "cancel" && abort.abort();
     try {
-      const res = await fetch(c.preview!.replace(/\/$/, "") + req.path, {
+      const res = await (this.local.fetch ?? fetch)(c.preview!.replace(/\/$/, "") + req.path, {
         method: req.method,
         headers: { [PACKED_REQUEST]: JSON.stringify(req.headers.filter(([k]) => !/^(host|origin|referer)$/i.test(k))) },
         body: req.body,
@@ -260,7 +260,7 @@ export class RemoteRunner extends Runner {
       if (c.test) c.output += m.data;
       this.line(c, m.fd, m.data);
     } else if (m.t === "phase" && m.phase === "approval") this.out("sys", "[local] allow this page in the runner's terminal");
-    else if (m.t === "phase" && m.phase === "install") this.out("sys", "[bun install] running with native Bun on this machine");
+    else if (m.t === "phase" && m.phase === "install") this.out("sys", `[bun install] running with native Bun ${this.local.where ?? "on this machine"}`);
     else if (m.t === "started") {
       c.preview = m.preview;
       // A test run is over when it exits; a program is started once it serves, or keeps running for a moment.

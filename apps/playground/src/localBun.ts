@@ -19,6 +19,12 @@ export interface LocalBun {
   on(fn: (m: ServerMessage) => void): () => void;
   /** Resolves when the connection drops (the runner was stopped). */
   closed: Promise<void>;
+  /** Where runs go, for the console and the header: "on this machine" (the default), or "in a Linux VM in this tab". */
+  where?: string;
+  /** The runner is the VM in this tab (vmBun.ts), not this machine: its code can't reach the machine, so no asking. */
+  vm?: boolean;
+  /** How previews reach the run's `preview` URL (vmBun.ts answers its own); the default is the page's fetch. */
+  fetch?: typeof fetch;
 }
 
 /** Once the socket is open, the runner says hello at once; a server that doesn't isn't the runner. */

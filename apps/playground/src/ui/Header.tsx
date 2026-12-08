@@ -35,14 +35,15 @@ function LocalBunToggle(props: { rt: NonNullable<App["runtime"]> }) {
   const [setup, setSetup] = createSignal(false);
   const native = () => {
     const i = rt.info();
+    if (rt.vm.on()) return i ? `Bun ${i.bun} ${i.where}` : "Bun in a Linux VM in this tab";
     return i ? `Bun ${i.bun} on this machine, sandbox ${i.sandbox}` : "Bun on this machine";
   };
   const tip = () => {
     switch (rt.local()) {
       case "connecting":
-        return "Connecting to the runner on this machine…";
+        return rt.vm.on() ? "Starting real Bun in a Linux VM in this tab…" : "Connecting to the runner on this machine…";
       case "lost":
-        return "The runner isn't reachable. Click to see how to start it.";
+        return rt.vm.on() ? "The VM stopped or didn't start (see the console). Reload to try again." : "The runner isn't reachable. Click to see how to start it.";
       case "none":
         return "Run with Bun on this machine. Click to set up.";
     }
@@ -57,11 +58,11 @@ function LocalBunToggle(props: { rt: NonNullable<App["runtime"]> }) {
         data-state={rt.local()}
         disabled={rt.local() === "connecting" || (rt.local() === "connected" && !rt.browserOk)}
         tip={tip()}
-        onClick={() => (rt.local() === "connected" ? void rt.switchTo(on() ? "browser" : "local") : setSetup(true))}
+        onClick={() => (rt.local() === "connected" ? void rt.switchTo(on() ? "browser" : "local") : !rt.vm.on() && setSetup(true))}
       >
         <i class={rt.local() === "lost" ? "i-lucide-unplug" : "i-lucide-cpu"} aria-hidden="true" />
         {/* Zen mode: the icon alone, the name for screen readers. */}
-        <span class={ws.zen() ? "sr-only" : undefined}>Local Bun</span>
+        <span class={ws.zen() ? "sr-only" : undefined}>{rt.vm.on() ? "VM Bun" : "Local Bun"}</span>
       </Tip>
       <LocalBunSetup open={setup()} onOpenChange={setSetup} lost={rt.local() === "lost"} browserOk={rt.browserOk} />
       {/* Someone else's project (a share link, a GitHub repo) runs natively only once the reader agrees (boot.ts). */}

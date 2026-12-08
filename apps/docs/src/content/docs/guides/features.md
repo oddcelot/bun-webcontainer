@@ -40,6 +40,12 @@ A Git view in place of the file tree, and a `git` command in the console, both r
 
 [Running code →](/playground/running-code/)
 
+### Real Bun in a VM (beta)
+
+Runs your project with the real Bun, on a Linux kernel compiled to WebAssembly, inside the tab: real child processes, native addons and Bun's exact behavior, and Safari can run code. Turn it on in Settings; its network reaches npm only.
+
+[Real Bun in a VM →](/guides/vm-bun/)
+
 ### Debugger
 
 Set breakpoints, step through code and evaluate expressions while the program is paused. A prototype, off unless the hosting file turns it on.

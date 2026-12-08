@@ -157,6 +157,13 @@ tasks:
     toolchains: ['node']
     options:
       cache: false
+  check-vm:
+    # "Real Bun in a VM" end to end (scripts/check-vm.ts): gallery projects opened with ?vm in headless Chrome run on
+    # the VM's Bun, and a server's preview answers through the playground's preview path. Needs the image (vm-image).
+    command: 'bun scripts/check-vm.ts'
+    toolchains: ['bun']
+    options:
+      cache: false
   check-examples-split:
     # The same with project code on its own origin (run.runbun.localhost), as runbun.dev runs it on run.runbun.dev:
     # what crosses from the editor's origin to the content origin (BroadcastChannel, shared memory, relayed ports).

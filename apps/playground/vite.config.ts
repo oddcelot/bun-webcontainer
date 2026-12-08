@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, createReadStream, existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,6 +9,7 @@ import UnoCSS from "unocss/vite";
 import { rolldown, type OutputBundle } from "rolldown";
 import { defaultClientConditions, defineConfig, runnerImport, type Plugin } from "vite";
 import { BUN_VERSION } from "./src/worker/bunVersion";
+import { DEFAULT_VM_IMAGE } from "./src/vmImage";
 import type { AuthEnv } from "./worker/auth";
 import { configure, runtimeHosting } from "./hosting/configure";
 import { loadHosting, type Hosting } from "./hosting/load";
@@ -487,12 +488,118 @@ function configSchema(): Plugin {
   };
 }
 
+/**
+ * The VM's guest images (src/vmBun.ts, built by `node unkernel/build-image.ts`): unkernel/dist/__unkernel/, each a
+ * manifest (runbun-<distro>.json) and 1 MiB parts (parts/<id>/<n>), which the service worker puts the VM's Range
+ * requests together from (sw.ts serveImage). Served as they are in dev; builds copy DEFAULT_VM_IMAGE's (or
+ * RUNBUN_VM_IMAGES', comma-separated) into dist/__unkernel/, if it was built (the VM can't start without it).
+ */
+function unkernelImages(): Plugin {
+  const dir = fileURLToPath(new URL("./unkernel/dist/__unkernel/", import.meta.url));
+  const names = (process.env.RUNBUN_VM_IMAGES ?? DEFAULT_VM_IMAGE).split(",").filter(Boolean);
+  let outDir = "";
+  return {
+    name: "unkernel-images",
+    configureServer(server) {
+      const prefix = `${server.config.base.replace(/\/?$/, "/")}__unkernel/`;
+      server.middlewares.use((req, res, next) => {
+        const path = req.url?.split("?")[0] ?? "";
+        if (!path.startsWith(prefix)) return next();
+        const rel = path.slice(prefix.length);
+        // `direct/runbun-<distro>.erofs`: the whole image with Range requests, not through the service worker's parts
+        // (vmBun.ts `?vmdirect`, to tell a problem of the parts apart).
+        const direct = /^direct\/(runbun-[a-z]+\.erofs)$/.exec(rel);
+        if (direct) {
+          const file = fileURLToPath(new URL(`./unkernel/dist/${direct[1]}`, import.meta.url));
+          if (!existsSync(file)) return void ((res.statusCode = 404), res.end());
+          const size = statSync(file).size;
+          const m = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range ?? "");
+          const start = m ? Number(m[1]) : 0;
+          const end = m && m[2] ? Math.min(Number(m[2]), size - 1) : size - 1;
+          res.statusCode = m ? 206 : 200;
+          res.setHeader("Accept-Ranges", "bytes");
+          res.setHeader("ETag", `"${size}"`);
+          res.setHeader("Content-Length", String(end - start + 1));
+          if (m) res.setHeader("Content-Range", `bytes ${start}-${end}/${size}`);
+          return void createReadStream(file, { start, end }).pipe(res);
+        }
+        const file = join(dir, rel);
+        if (!/^(runbun-[a-z]+\.json|parts\/[0-9a-f]+\/\d+)$/.test(rel) || !existsSync(file)) {
+          res.statusCode = 404;
+          return res.end(`no ${rel}: build the image with node unkernel/build-image.ts --distro <name> --lzma`);
+        }
+        res.setHeader("Content-Type", rel.endsWith(".json") ? "application/json" : "application/octet-stream");
+        res.setHeader("Cache-Control", rel.endsWith(".json") ? "no-cache" : "public, max-age=31536000, immutable");
+        createReadStream(file).pipe(res);
+      });
+    },
+    configResolved(config) {
+      outDir = resolve(config.root, config.build.outDir);
+    },
+    writeBundle() {
+      for (const name of names) {
+        const manifest = join(dir, `runbun-${name}.json`);
+        if (!existsSync(manifest)) {
+          this.warn(`no VM image ${name} (unkernel/dist/__unkernel/runbun-${name}.json): "Real Bun in a VM" can't start from this build. node unkernel/build-image.ts --distro ${name} --lzma`);
+          continue;
+        }
+        const { id } = JSON.parse(readFileSync(manifest, "utf8")) as { id: string };
+        cpSync(manifest, join(outDir, "__unkernel", `runbun-${name}.json`));
+        cpSync(join(dir, "parts", id), join(outDir, "__unkernel", "parts", id), { recursive: true });
+      }
+    },
+  };
+}
+
+/**
+ * For scripts that drive a browser no driver controls (scripts/check-vm.ts in Safari): with RUNBUN_PAGE_REPORT=1 the
+ * dev server adds a script to the pages that POSTs, every 2 s, the run's state and console (runState.ts) and the
+ * preview's page, and prints each as one `__page_report__ {json}` line. Off otherwise; never in builds.
+ */
+function pageReportDev(): Plugin {
+  const on = process.env.RUNBUN_PAGE_REPORT === "1";
+  const script = `
+// The page's errors and console warnings and debug lines, for the report.
+const logs = [];
+const keep = (kind, args) => typeof args[0] === "string" && args[0].startsWith("[vite]") ? 0 : (logs.length >= 300 && logs.shift(), logs.push(kind + " " + args.map((a) => (a instanceof Error ? a.stack || a.message : typeof a === "string" ? a : JSON.stringify(a))).join(" ").slice(0, 500)));
+for (const kind of ["error", "warn", "debug"]) { const f = console[kind]; console[kind] = (...a) => (keep(kind, a), f.apply(console, a)); }
+addEventListener("error", (e) => keep("onerror", [e.message]));
+addEventListener("unhandledrejection", (e) => keep("rejection", [e.reason]));
+const report = async () => {
+  const html = document.documentElement;
+  const lines = [...(document.getElementById("console-lines")?.children ?? [])].map((d) => d.textContent);
+  const base = [...document.querySelectorAll("iframe")].map((f) => /^(.*\\/__preview\\/@[^/]+\\/)/.exec(f.src)?.[1]).find(Boolean);
+  let preview;
+  if (base && html.dataset.runState === "running") preview = await fetch(base).then(async (r) => (r.ok ? r.text() : \`\${r.status} \${await r.text()}\`), (e) => String(e));
+  // The VM's processes and listening sockets (vmBun.ts exposes it in dev), while a run is going.
+  const vm = globalThis.__vm;
+  const ps = vm && html.dataset.runState === "running" ? await vm.exec("sh", ["-c", "ps -o pid,stat,time,args | grep -v ' \\\\['; for p in $(pgrep -f 'bun run'); do for t in /proc/$p/task/*; do echo \\"$(cat $t/comm) $(cut -d' ' -f3,14,15 $t/stat) sys=$(cut -d' ' -f1 $t/syscall)\\"; done; done"]).then((r) => r.stdout + r.stderr, (e) => String(e)) : undefined;
+  await fetch("/__page_report", { method: "POST", body: JSON.stringify({ href: location.href, ua: navigator.userAgent, state: html.dataset.runState, status: html.dataset.runStatus, lines, preview, ps, logs }) }).catch(() => {});
+};
+setInterval(report, 2000);`;
+  return {
+    name: "page-report-dev",
+    apply: () => on,
+    transformIndexHtml: () => [{ tag: "script", attrs: { type: "module" }, children: script, injectTo: "body" }],
+    configureServer(server) {
+      server.middlewares.use("/__page_report", (req, res) => {
+        let body = "";
+        req.on("data", (c) => (body += c));
+        req.on("end", () => {
+          process.stdout.write(`__page_report__ ${body.replaceAll("\n", " ")}\n`);
+          res.end("ok");
+        });
+      });
+    },
+  };
+}
+
 export default defineConfig(({ mode }) => ({
   define: {
     // @babel/types (under @solidjs/babel-plugin, the fast path's Solid 2 JSX) reads this as it loads; a page has no `process`.
     "process.env.BABEL_TYPES_8_BREAKING": "false",
   },
-  plugins: [examplesSubmodule(), configSchema(), UnoCSS(), solid({ exclude: ["examples/**", "fixtures/**"] }), hostPackageNames(), emnapiNotNode(), pgliteNotNode(), hostingModule(), docsLink(docsUrl(mode)), hostingHtmlDev(), embedRoutes(), originHeaders(), serviceWorker(), configureDist(), workerRoutesDev(), thirdPartyLicenses()],
+  plugins: [examplesSubmodule(), configSchema(), UnoCSS(), solid({ exclude: ["examples/**", "fixtures/**"] }), hostPackageNames(), emnapiNotNode(), pgliteNotNode(), hostingModule(), docsLink(docsUrl(mode)), hostingHtmlDev(), embedRoutes(), originHeaders(), serviceWorker(), configureDist(), workerRoutesDev(), unkernelImages(), pageReportDev(), thirdPartyLicenses()],
   build: {
     target: "esnext",
     rollupOptions: {
