@@ -10,7 +10,7 @@ The fast path is an experimental way to run a project that only needs a browser.
 <details>
 <summary>How to turn it on and what it does</summary>
 
-Turn on **Fast path** (the lightning icon next to Auto-save and Restart on save in the header; the setting is remembered), open the playground with `?fast` added to the URL (handy in a link; `?fast=false` turns it off), or give the project `"fastPath": true` in its [`runbun.json`](/guides/project-config/), and a browser-only project runs without `bun install` and without a worker. Each file is transpiled on its own, the project's packages load from [esm.sh](https://esm.sh) through an import map, and the page appears as soon as they arrive, usually a second or two sooner than the first run of a normal install. The console says `[fast] packages come from https://esm.sh`. Turning the toggle on or off applies from the next **Run**.
+Turn on **Fast path** (in **Settings → Running**, or the lightning icon in the header with [zen mode](/playground/editor/#zen-mode) off; the setting is remembered), open the playground with `?fast` added to the URL (handy in a link; `?fast=false` turns it off), or give the project `"fastPath": true` in its [`runbun.json`](/guides/project-config/), and a browser-only project runs without `bun install` and without a worker. Each file is transpiled on its own, the project's packages load from [esm.sh](https://esm.sh) through an import map, and the page appears as soon as they arrive, usually a second or two sooner than the first run of a normal install. The console says `[fast] packages come from https://esm.sh`. Turning the toggle on or off applies from the next **Run**.
 
 </details>
 
