@@ -2,7 +2,8 @@
  * The import-map fast path, opt-in with `?fast` in the page's URL: a browser-only project skips `bun install` and the
  * runtime worker. Each project file is transpiled on its own by the wasm transpiler, the specifiers of project files
  * become `vfs:/<path>` keys, every file becomes a `data:` URL, bare imports map to esm.sh, and the lot is one
- * `<script type="importmap">` in the preview document, set as the preview iframe's `srcdoc`.
+ * `<script type="importmap">` in the preview document. The preview iframe holds a small host document (HOST) that loads
+ * each build into a hidden frame and swaps it in once drawn, so a rebuild doesn't flash a blank page.
  *
  * The document runs in a sandboxed frame (opaque origin, scripts only), so project code never shares the editor's
  * origin, which is why the files are `data:` and not `blob:` URLs (a blob URL isn't readable from an opaque origin).
@@ -312,7 +313,7 @@ export async function buildFast(vfs: VFS): Promise<Fast> {
   }
   const map = `<script type="importmap">${JSON.stringify({ imports })}</script>`;
   // The storage stand-ins, the error reporter, the console forwarder and the map come before any script of the page.
-  const head = STORAGE + REPORT + CONSOLE + map;
+  const head = STORAGE + REPORT + CONSOLE + READY + map;
   const out = /<head[^>]*>/i.test(doc) ? doc.replace(/<head[^>]*>/i, (m) => m + head) : head + doc;
   return { html: out, modules: seen.size, packages: [...packages], solid: !!solid, ms: { transpile: Math.round(t1 - t0) } };
 }
@@ -321,6 +322,8 @@ export async function buildFast(vfs: VFS): Promise<Fast> {
 const TAG = "runbun-fast";
 /** Reports the page's uncaught errors and unhandled rejections to the editor, which logs them in the console. */
 const REPORT = `<script>for (const type of ["error", "unhandledrejection"]) addEventListener(type, (e) => { const err = e.error ?? e.reason; parent.postMessage({ tag: ${JSON.stringify(TAG)}, text: String((err && err.stack) || err || e.message) }, "*"); });</script>`;
+/** Tells the host document (HOST) the page has run its module scripts, so it can be swapped in already drawn. */
+const READY = `<script>addEventListener("DOMContentLoaded", () => parent.postMessage({ tag: ${JSON.stringify(TAG)}, ready: true }, "*"));</script>`;
 /**
  * localStorage and sessionStorage throw in an opaque origin: in-memory stand-ins with the whole Storage interface (and
  * `storage.key = value`, `in`, `Object.keys`), per run: a Run starts the page, and its storage, over.
@@ -411,7 +414,50 @@ const CONSOLE = `<script>(() => {
 })();</script>`;
 const SANDBOX = "allow-scripts allow-forms allow-modals allow-popups allow-downloads";
 
-let shown: { frame: HTMLIFrameElement; log: Log } | undefined;
+/**
+ * The preview frame's document on the fast path: two frames, one page each. A build loads into the hidden one, which
+ * takes the visible one's place once its module scripts ran (READY), or it loaded, or after 3 s, so a rebuild never
+ * shows a blank frame. It asks the editor for the page when it loads (`host`), and passes on the newest page's
+ * messages (console lines, errors) as its own.
+ */
+const HOST = `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;height:100%;overflow:hidden}iframe{position:absolute;inset:0;width:100%;height:100%;border:0}iframe[data-back]{visibility:hidden}</style></head><body><script>(() => {
+  const TAG = ${JSON.stringify(TAG)};
+  let front = null, back = null, timer = 0;
+  const show = (f) => {
+    if (f !== back) return;
+    clearTimeout(timer);
+    back = null;
+    f.removeAttribute("data-back");
+    if (front) front.remove();
+    front = f;
+  };
+  addEventListener("message", (e) => {
+    const d = e.data;
+    if (!d || d.tag !== TAG) return;
+    if (e.source === parent) {
+      if (typeof d.html !== "string") return;
+      if (back) back.remove();
+      clearTimeout(timer);
+      const f = document.createElement("iframe");
+      f.setAttribute("sandbox", ${JSON.stringify(SANDBOX)});
+      f.setAttribute("data-back", "");
+      f.title = "preview";
+      f.addEventListener("load", () => show(f));
+      f.srcdoc = d.html;
+      back = f;
+      timer = setTimeout(() => show(f), 3000);
+      document.body.append(f);
+      return;
+    }
+    const newest = back || front;
+    if (!newest || e.source !== newest.contentWindow) return;
+    if (d.ready) show(newest);
+    else parent.postMessage(d, "*");
+  });
+  parent.postMessage({ tag: TAG, host: true }, "*");
+})();</script></body></html>`;
+
+let shown: { frame: HTMLIFrameElement; log: Log; html: string } | undefined;
 type Log = (level: "sys" | "error" | "warn" | "log", text: string) => void;
 
 const FORWARDED = new Set(["log", "warn", "error"]);
@@ -437,9 +483,11 @@ function take(level: "warn" | "error" | "log", text: string) {
 }
 
 addEventListener("message", (e) => {
-  const d = e.data as { tag?: unknown; text?: unknown; lines?: unknown } | null;
+  const d = e.data as { tag?: unknown; text?: unknown; lines?: unknown; host?: unknown } | null;
   if (!shown || e.source !== shown.frame.contentWindow || d?.tag !== TAG) return;
-  if (typeof d.text === "string") take("error", trim(d.text));
+  // The host document loaded (the first build, or the frame reloaded): it gets the newest page.
+  if (d.host === true) shown.frame.contentWindow?.postMessage({ tag: TAG, html: shown.html }, "*");
+  else if (typeof d.text === "string") take("error", trim(d.text));
   else if (Array.isArray(d.lines)) {
     // The frame is the page's: take only well-formed lines, and no more than a run forwards in one message.
     for (const line of d.lines.slice(0, MAX_LINES + 1) as unknown[]) {
@@ -467,10 +515,15 @@ export async function runFast(vfs: VFS, frame: HTMLIFrameElement | undefined, lo
     return undefined;
   }
   log("sys", `[fast] packages come from ${CDN}: ${fast.packages.join(", ") || "none"}`);
-  shown = { frame, log };
+  shown = { frame, log, html: fast.html };
   taken = { lines: 0, chars: 0, capped: false };
-  frame.setAttribute("sandbox", SANDBOX);
-  frame.srcdoc = fast.html;
+  // The host document swaps the page in once it's drawn (HOST). Set up, it asks for the page itself; already there, it
+  // gets it now.
+  if (frame.getAttribute("srcdoc") === HOST) frame.contentWindow?.postMessage({ tag: TAG, html: fast.html }, "*");
+  else {
+    frame.setAttribute("sandbox", SANDBOX);
+    frame.srcdoc = HOST;
+  }
   log("sys", `[fast] ${fast.modules} modules transpiled${fast.solid ? " (JSX by Solid 2's compiler)" : ""}, preview set after ${Math.round(performance.now() - t)} ms`);
   return "Previewed through an import map";
 }
