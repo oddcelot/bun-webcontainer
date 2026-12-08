@@ -149,6 +149,14 @@ tasks:
       cache: false
       # The three share port 5199 and the examples' installs.
       mutex: 'check-examples'
+  vm-image:
+    # The guest images of "Real Bun in a VM" (src/vmBun.ts): Debian and Alpine with Bun, built inside unkernel under
+    # node, packed with Homebrew's erofs-utils (Brewfile), split into the parts the service worker serves
+    # (unkernel/build-image.ts, unkernel/README.md). After a Bun upgrade; builds copy the default one into dist/.
+    script: 'node unkernel/build-image.ts --distro debian --lzma && node unkernel/build-image.ts --lzma'
+    toolchains: ['node']
+    options:
+      cache: false
   check-examples-split:
     # The same with project code on its own origin (run.runbun.localhost), as runbun.dev runs it on run.runbun.dev:
     # what crosses from the editor's origin to the content origin (BroadcastChannel, shared memory, relayed ports).
