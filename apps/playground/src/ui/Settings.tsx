@@ -623,11 +623,20 @@ function ProjectPage(props: { section: Section; project: ProjectConfigState }) {
           <Switch label="Run once opened" checked={c().autorun ?? true} unset={c().autorun === undefined} onChange={(on) => set("autorun", on)} />
         </Row>
         <Row
-          label="Allow the fast path"
-          hint="Off: always install and start the dev server, even with the reader's fast path on."
-          reset={unset("fastPath", c().fastPath, "on, when the reader has it on")}
+          label="Fast path"
+          hint="Always: run without an install, packages from esm.sh, for a page that needs no server. Never: always install and start the program, such as a dev server."
+          reset={unset("fastPath", c().fastPath, "the reader's choice")}
         >
-          <Switch label="Allow the fast path" checked={c().fastPath ?? true} unset={c().fastPath === undefined} onChange={(on) => set("fastPath", on)} />
+          <Segmented
+            label="Fast path"
+            value={c().fastPath === undefined ? "" : c().fastPath ? "always" : "never"}
+            options={[
+              ["", "Reader's choice"],
+              ["always", "Always"],
+              ["never", "Never"],
+            ]}
+            onChange={(v) => set("fastPath", v === "" ? undefined : v === "always")}
+          />
         </Row>
         <InfoField
           id="settings-env"

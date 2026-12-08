@@ -16,10 +16,14 @@ import { loadTranspiler, transpile } from "./transpiler";
 let fastPref = () => false;
 /** The settings toggle's getter (workspace.ts), so this module stays free of UI state. */
 export const bindFastPref = (get: () => boolean) => void (fastPref = get);
-/** Whether the fast path is on: the "Fast path" toggle, or `?fast` in the page's URL (for links). */
-export const fastPathOn = (): boolean => {
+/**
+ * Whether the fast path is on: `?fast` in the page's URL (for links; `?fast=false` turns it off), else the "Fast path"
+ * toggle, else the project's own say (runbun.json's `"fastPath": true`). `false` there rules it out in {@link disqualified}.
+ */
+export const fastPathOn = (vfs: VFS): boolean => {
   const url = new URLSearchParams(location.search).get("fast");
-  return fastPref() || (url !== null && url !== "false");
+  if (url !== null) return url !== "false";
+  return fastPref() || readConfig((path) => vfs.readText(path)).fastPath === true;
 };
 
 const CDN = "https://esm.sh";
