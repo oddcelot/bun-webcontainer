@@ -162,6 +162,21 @@ On Cloudflare, a `wrangler.jsonc` next to `dist/` serves it as static assets, `_
 
 Then open your origin. A first visit downloads about 10 MB before the first project runs (the WebAssembly builds of Bun's toolchain and the project's packages); the service worker keeps them for the next visit.
 
+## Real Bun in a VM
+
+[Real Bun in a VM](/guides/vm-bun/) (the header's **Run in → VM**, beta) isn't in the archive: its guest image is about 105 MB. Without
+it, the playground doesn't offer VM. To add it, build the image from a checkout of the repository (node, and Homebrew's
+`erofs-utils` for `mkfs.erofs`), and copy it into the served folder:
+
+```sh
+cd apps/playground
+node unkernel/build-image.ts --distro debian --lzma   # unkernel/dist/__unkernel/: runbun-debian.json and parts/
+cp -R unkernel/dist/__unkernel <your dist>/
+```
+
+The playground's service worker reads the image from its 1 MiB parts, so the server needs no Range support. Mark
+`/__unkernel/parts/*` as immutable in your cache headers (`dist/_headers` does on Cloudflare and Netlify).
+
 ## A separate origin for project code
 
 By default, project code runs on the same origin as the editor. That is the simplest setup, and fine when you and people you trust run code there. Code that runs on the editor's origin can read the projects visitors saved in it, though, so a playground that opens other people's links should run project code on an origin of its own, as runbun.dev does on `run.runbun.dev`:

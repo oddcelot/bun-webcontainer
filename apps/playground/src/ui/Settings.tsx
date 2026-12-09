@@ -223,7 +223,7 @@ function RunningSettings() {
   const vm = app.runtime?.vm;
   return (
     <div class="settings-list">
-      <Show when={vm?.supported}>
+      <Show when={vm?.supported()}>
         <Row
           label="Real Bun in a VM"
           hint="Beta. Runs go to the real Bun, in a Linux VM in this tab (unkernel): processes, native APIs and Bun's exact behavior, after a first download of about 70 MB. Slower to start than the browser runtime; its network reaches npm only. The header's Run in switch moves runs between it and the browser."

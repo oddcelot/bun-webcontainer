@@ -101,7 +101,7 @@ function RunMode(props: { rt: NonNullable<App["runtime"]> }) {
       disabled: () => !rt.browserOk,
       state: () => (mode() === "fast" && rt.fastUsed() === false ? "fallback" : "ok"),
     },
-    { mode: "vm", label: "VM", icon: () => (vm() === "lost" || vm() === "none" ? "i-lucide-box-select" : "i-lucide-box"), show: () => rt.vm.supported, disabled: () => vm() === "connecting", state: vm },
+    { mode: "vm", label: "VM", icon: () => (vm() === "lost" || vm() === "none" ? "i-lucide-box-select" : "i-lucide-box"), show: () => rt.vm.supported(), disabled: () => vm() === "connecting", state: vm },
     { mode: "local", label: "Local", icon: () => (local() === "lost" ? "i-lucide-unplug" : "i-lucide-cpu"), show: () => HOSTING.localRunner, disabled: () => local() === "connecting", state: local },
   ];
 

@@ -38,11 +38,25 @@ import { DEFAULT_VM_IMAGE } from "./vmImage";
  * smaller; debian: glibc, for packages that ship prebuilt binaries for glibc only). The service worker answers its
  * ranges from the image's parts (sw.ts serveImage).
  */
-function image(): string {
+function imageName(): string {
   const name = new URLSearchParams(location.search).get("vmimage");
+  return name && /^[a-z]{1,16}$/.test(name) ? name : DEFAULT_VM_IMAGE;
+}
+function image(): string {
   // `?vmdirect`: the dev server's whole image, not the service worker's parts (vite.config.ts unkernelImages).
   const direct = new URLSearchParams(location.search).has("vmdirect") ? "direct/" : "";
-  return `${BASE}__unkernel/${direct}runbun-${name && /^[a-z]{1,16}$/.test(name) ? name : DEFAULT_VM_IMAGE}.erofs`;
+  return `${BASE}__unkernel/${direct}runbun-${imageName()}.erofs`;
+}
+
+/**
+ * Whether this host serves the VM's image: its manifest (unkernel/build-image.ts). A self-hosted copy leaves it out
+ * unless it adds it (hosting/README.md), and then the VM isn't offered.
+ */
+export function vmImageServed(): Promise<boolean> {
+  return fetch(`${BASE}__unkernel/runbun-${imageName()}.json`, { method: "HEAD", cache: "no-cache" }).then(
+    (r) => r.ok,
+    () => false,
+  );
 }
 /** sw.ts answers it with npm (serveNpm). */
 export const NPM_PATH = `${BASE}__npm`;

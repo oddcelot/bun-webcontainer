@@ -455,6 +455,9 @@ tasks:
       VITE_EDITOR_ORIGINS: ''
       DOCS_URL: ''
       CANARY: ''
+      # Without the VM's 105 MB image (vite.config.ts unkernelImages): the archive stays its size, and the VM isn't
+      # offered until a host adds it (hosting/README.md).
+      RUNBUN_VM_IMAGES: ''
     deps:
       - 'semver-wasm:build'
       - 'compress-wasm:build'

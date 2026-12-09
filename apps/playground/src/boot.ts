@@ -9,7 +9,7 @@ import type { ScriptRunner } from "./lifecycle";
 import { Runner, type TestResults } from "./runner";
 import { RemoteRunner } from "./remoteRunner";
 import { connectLocalBun, type LocalBun } from "./localBun";
-import { startVmBun, vmSupported, type VmBun } from "./vmBun";
+import { startVmBun, vmImageServed, vmSupported, type VmBun } from "./vmBun";
 import { fastPathOn, leaveFast, qualifies, runFast } from "./fastPath";
 import { setVfsOwner } from "./moduleServer";
 import { setPreviewOwner } from "./preview";
@@ -94,6 +94,9 @@ export function createPlayground({ watch, localUrl, git }: { watch?: () => boole
   const [localInfo, setLocalInfo] = createSignal<{ bun: string; sandbox: string; where: string }>();
   /** Whether runs may go to the VM (Settings, `?vm`); the VM itself is `local` once it booted. */
   const [vmEnabled, setVmEnabled] = createSignal(vmOn);
+  /** Whether the host serves the VM's image (a self-hosted copy may not): until it says, assume so. */
+  const [vmImage, setVmImage] = createSignal(true);
+  if (vmSupported() && !localUrl) void vmImageServed().then(setVmImage);
   /** Whether the last run in the browser with the fast path on used it (undefined: it was off, or ran elsewhere). */
   const [fastUsed, setFastUsed] = createSignal<boolean>();
   const vfs = new VFS();
@@ -751,7 +754,7 @@ export function createPlayground({ watch, localUrl, git }: { watch?: () => boole
       /** Native Bun's version, sandbox and where it runs, once connected. */
       info: localInfo,
       /** Real Bun in a Linux VM in this tab (vmBun.ts, beta): whether it's on, whether this browser can run it, the switch. */
-      vm: { on: vmEnabled, supported: vmSupported() && !localUrl, set: setVm },
+      vm: { on: vmEnabled, supported: () => vmSupported() && !localUrl && vmImage(), set: setVm },
       /** Whether the last run used the fast path it was asked for (false: the project doesn't qualify; the console says why). */
       fastUsed,
       /** Whether this browser can run the program itself. */
