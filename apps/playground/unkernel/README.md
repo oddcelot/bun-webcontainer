@@ -63,12 +63,14 @@ The probe, Alpine image, Elysia demo from page load to served requests:
 - **Chrome 158:** all 24 gallery projects run and serve their preview; small servers 5–13 s from page load, Astro
   about 55 s, Nuxt about 100 s.
 - **Firefox 162:** Elysia, Hono and the SQLite starter run, 11–17 s.
-- **Safari 27.2:** Hono, the HTTP and SQLite starters and the Node demo run. Elysia's server doesn't start (Bun's main
-  thread runnable but hardly scheduled, its other threads in futex waits) in our latest runs: with the JIT off
-  (`?vmjit=0`), the kernel on the page's thread (`?vmworker=0`), the image not through the service worker
-  (`?vmdirect`), and Alpine (`?vmimage=alpine`) alike. Earlier the same session it ran, and later the probe page hung
-  in Safari too, so Safari's own state after many VMs is a suspect; to recheck after restarting Safari. Safari is also
+- **Safari 27.2:** Elysia, Elysia 2, Hono, Vite, the HTTP and SQLite starters and the Node demo run, 8–13 s each
+  (twice, on fresh origins). After dozens of VM starts in one Safari session, Bun stopped making progress before it
+  listened (main thread runnable but hardly scheduled, its other threads in futex waits), whatever we changed (JIT off
+  with `?vmjit=0`, the kernel on the page's thread with `?vmworker=0`, the image straight from the dev server with
+  `?vmdirect`, Alpine), and the probe page hung too; after quitting and reopening Safari it ran again. Safari is also
   the only one of the three where the page isn't cross-origin isolated (no shared memory for unkernel's worker).
+- **Streams from the service worker in Safari:** after a few installs, tarballs passed through as a stream arrived cut
+  short (`Integrity check failed`); `serveNpm` and `serveImage` answer with the bytes whole.
 
 ## Pitfalls hit
 

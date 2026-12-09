@@ -449,7 +449,9 @@ async function serveNpm(url: URL): Promise<Response> {
     return new Response(`npm unreachable: ${e}`, { status: 502 });
   }
   const type = res.headers.get("content-type") ?? "";
-  if (tarball || !type.includes("json")) return res;
+  // A tarball's bytes whole, not its stream passed on: in Safari, after a few installs, some arrived cut short (bun
+  // install: "Integrity check failed").
+  if (tarball || !type.includes("json")) return new Response(await res.arrayBuffer(), { status: res.status, headers: { "content-type": type || "application/octet-stream" } });
   const text = (await res.text()).replaceAll(REGISTRY, "http://registry.npmjs.org/");
   return new Response(text, { status: res.status, headers: { "content-type": type } });
 }

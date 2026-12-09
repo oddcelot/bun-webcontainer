@@ -57,7 +57,7 @@ Programs in the VM reach npm and nothing else. `bun install`, `bunx` and auto-in
 | Browser | Status |
 |---|---|
 | Chrome / Edge 137+ | ✅ Works |
-| Safari 27+ (macOS) | 🟡 Partial: Hono, `Bun.serve` and SQLite projects run; an Elysia server sometimes doesn't start |
+| Safari 27+ (macOS) | ✅ Works |
 | Firefox 153+ | 🟡 Works, about five times slower |
 
 The VM needs WebAssembly JSPI. Without it, the setting isn't offered.
@@ -69,4 +69,5 @@ The VM needs WebAssembly JSPI. Without it, the setting isn't offered.
 - **Slow cold starts** for large tools, as the table shows.
 - **No IPv6** in the VM. The playground makes `node:net` servers that name no host listen on `0.0.0.0`, as Node does on such a machine.
 - **One CPU.**
+- **Safari after many VMs.** After dozens of VM starts in one Safari session, a program could stop making progress before it started its server. Quitting and reopening Safari fixed it.
 - **Native addons that download their binary when installed** (from GitHub, say) can't, as the VM reaches only npm.
