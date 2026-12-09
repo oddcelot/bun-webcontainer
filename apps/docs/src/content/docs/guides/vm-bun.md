@@ -34,7 +34,7 @@ Switching the setting off stops the VM. In Safari the page reloads when you swit
 
 ## What it downloads
 
-The first start downloads the kernel (13 MB) and reads Bun and the Linux system it runs on from a disk image as they are needed. Running an Elysia server read about 38 MB of the image. The service worker keeps what was read, so the next visit starts from the cache. A project's `node_modules` is not kept: each visit installs again.
+The first start downloads the kernel (13 MB) and reads Bun and the Linux system it runs on from a disk image, in 1 MB pieces, as they are needed. Running an Elysia server downloaded 54 MB of the image, so about 67 MB in all, and took 8 seconds until it served. The service worker keeps what was downloaded: the next visit fetched 1 MB and served in under 4 seconds. A project's `node_modules` is not kept: each visit installs again.
 
 ## Speed
 

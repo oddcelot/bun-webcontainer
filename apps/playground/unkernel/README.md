@@ -72,6 +72,12 @@ The probe, Alpine image, Elysia demo from page load to served requests:
 - **Streams from the service worker in Safari:** after a few installs, tarballs passed through as a stream arrived cut
   short (`Integrity check failed`); `serveNpm` and `serveImage` answer with the bytes whole.
 
+### canary.runbun.dev (2026-12-09, Chrome 158, headless)
+
+Elysia demo with `?vm`, from page load until running: first visit 8.3 s, with the kernel (12.8 MB) and 54 image
+parts (54 MiB) downloaded; repeat visit 3.6 s, one more part. `VM_URL=https://canary.runbun.dev bun
+scripts/check-vm.ts` passes there, previews on the content origin included.
+
 ## Pitfalls hit
 
 - **erofs compression.** unkernel's kernel traps on lz4 images (`z_erofs_load_lz4_config`). Alpine's `mkfs.erofs` has
