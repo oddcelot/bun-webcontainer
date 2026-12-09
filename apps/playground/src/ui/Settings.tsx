@@ -352,7 +352,7 @@ const SIZES: [Sized, string, string][] = [
 ];
 const REQUIRES: [Requirement, string, string][] = [
   ["cross-origin-isolation", "cross-origin isolation", "For projects that use SharedArrayBuffer or threads, like Vite and Rolldown. Where the page doesn't have it, the console warns when the project opens."],
-  ["local-bun", "Local Bun", "For projects that need Bun on your machine: child processes or native addons. With Local Bun off, the console warns when the project opens."],
+  ["local-bun", "Local Bun", "For projects that need Bun on your machine: child processes or native addons. Run in anything but Local, the console warns when the project opens."],
 ];
 
 /** A field whose label has an info button: its tooltip says what the field does, with examples. */

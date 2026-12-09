@@ -94,6 +94,8 @@ export function createPlayground({ watch, localUrl, git }: { watch?: () => boole
   const [localInfo, setLocalInfo] = createSignal<{ bun: string; sandbox: string; where: string }>();
   /** Whether runs may go to the VM (Settings, `?vm`); the VM itself is `local` once it booted. */
   const [vmEnabled, setVmEnabled] = createSignal(vmOn);
+  /** Whether the last run in the browser with the fast path on used it (undefined: it was off, or ran elsewhere). */
+  const [fastUsed, setFastUsed] = createSignal<boolean>();
   const vfs = new VFS();
   mirrorWorkspaces(vfs);
   attachStore(vfs);
@@ -214,8 +216,10 @@ export function createPlayground({ watch, localUrl, git }: { watch?: () => boole
       try {
         // `?fast`: a browser-only project runs through an import map, with no worker (fastPath.ts).
         const frame = previews.frames.get(previews.state.active);
-        if (fastPathOn(vfs) && !(runner instanceof RemoteRunner)) {
+        const fastOn = fastPathOn(vfs) && !(runner instanceof RemoteRunner);
+        if (fastOn) {
           const text = await runFast(vfs, frame, log);
+          setFastUsed(!!text);
           if (text) {
             fastBuilt = true;
             // The preview didn't need node_modules, the editor's types do: install after it, in the background.
@@ -226,6 +230,7 @@ export function createPlayground({ watch, localUrl, git }: { watch?: () => boole
             return { state: "idle", text };
           }
         }
+        if (!fastOn) setFastUsed(undefined);
         fastBuilt = false;
         leaveFast(frame);
         if (swap && !(runner instanceof RemoteRunner)) {
@@ -685,7 +690,7 @@ export function createPlayground({ watch, localUrl, git }: { watch?: () => boole
     if (!local || localState() !== "connected" || !browserOk) return;
     const kind = (from === undefined || local.vm) && localStorage.getItem(RUNTIME_KEY) !== "browser" ? "local" : "browser";
     await useRuntime(kind);
-    if (from !== undefined && !local.vm) log("sys", `[local] ${from} runs in the browser. Press Local Bun to use this machine.`);
+    if (from !== undefined && !local.vm) log("sys", `[local] ${from} runs in the browser. Choose Local in Run in to use this machine.`);
   }
 
   /** Brings up the service worker, semver and the runner (when the browser can run code) and the console's shell. */
@@ -708,7 +713,7 @@ export function createPlayground({ watch, localUrl, git }: { watch?: () => boole
       // The VM is a sandbox of its own: someone else's project may run there.
       const preferBrowser = ((from !== undefined && !vmOn) || localStorage.getItem(RUNTIME_KEY) === "browser") && browserOk;
       await useRuntime(local && !preferBrowser ? "local" : "browser");
-      if (local && !local.vm && from !== undefined && browserOk) log("sys", `[local] ${from} runs in the browser. Press Local Bun to use this machine.`);
+      if (local && !local.vm && from !== undefined && browserOk) log("sys", `[local] ${from} runs in the browser. Choose Local in Run in to use this machine.`);
       void later?.then(async () => {
         if (!local || preferBrowser) return;
         await session.started;
@@ -747,6 +752,8 @@ export function createPlayground({ watch, localUrl, git }: { watch?: () => boole
       info: localInfo,
       /** Real Bun in a Linux VM in this tab (vmBun.ts, beta): whether it's on, whether this browser can run it, the switch. */
       vm: { on: vmEnabled, supported: vmSupported() && !localUrl, set: setVm },
+      /** Whether the last run used the fast path it was asked for (false: the project doesn't qualify; the console says why). */
+      fastUsed,
       /** Whether this browser can run the program itself. */
       browserOk,
       switchTo: switchRuntime,

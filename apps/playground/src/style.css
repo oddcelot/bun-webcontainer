@@ -1111,22 +1111,29 @@ header { display: flex; gap: 8px; align-items: center; padding: 6px 10px 4px; }
 }
 header button:not(.select-trigger), #docs, #github, #clear, #request button { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
 /* By id: the share menu is in the header too, and its items mustn't take this height. */
-#example, #run, #run-more, #local-bun, #vm-bun, #debug, #autosave, #watch, #docs, #github, #share, #shortcuts, #settings, #storage, #theme { height: var(--control-height); }
+#example, #run, #run-more, #debug, #autosave, #watch, #docs, #github, #share, #shortcuts, #settings, #storage, #theme { height: var(--control-height); }
 /* Run and its menu (bun install): one control split in two. */
 #run-group { display: inline-flex; }
 #run { border-radius: 6px 0 0 6px; }
 #run-more { display: grid; place-items: center; margin-left: -1px; padding: 0 6px; border-radius: 0 6px 6px 0; }
-/* Local Bun: pressed, runs go to native Bun on this machine; off reads muted, as the save toggles do. */
-/* Without a runner it opens the setup dialog, so it reads as a plain button there, not as a toggle that's off. */
-/* VM Bun the same, for real Bun in a VM in the tab: while the VM is off (data-state="off") a click turns it on. */
-#local-bun, #vm-bun {
-  &[data-state="connected"][aria-pressed="false"],
-  &[data-state="connecting"] {
-    color: var(--muted);
-  }
+/*
+ * Run in: Browser · Fast · VM · Local (Header.tsx RunMode), the segmented control of @runbun/ui. Segments size to their
+ * content, not shared out evenly. A VM or runner still starting reads muted; Fast that this project can't use (it ran
+ * as Browser) mutes its icon.
+ */
+#run-mode {
+  flex: none;
 
-  &[data-state="connected"][aria-pressed="true"] > i {
-    color: var(--accent);
+  button {
+    flex: none;
+
+    &[data-state="connecting"] {
+      color: var(--muted);
+    }
+
+    &[data-state="fallback"] > i {
+      color: var(--muted);
+    }
   }
 }
 /* Debug: off reads muted, on shows the accent icon. */

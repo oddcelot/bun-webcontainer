@@ -23,12 +23,9 @@ It is in beta: slower to start than the in-browser runtime, and its network reac
 
 ## Turn it on
 
-Press **VM Bun** in the header, next to **Local Bun**. Or switch on **Real Bun in a VM** in **Settings → Running**, or open the playground with `?vm` in its address, `https://runbun.dev/?vm`. The VM starts, and runs move to it.
+Choose **VM** in the header's **Run in** switch (**Browser · Fast · VM · Local**). Or switch on **Real Bun in a VM** in **Settings → Running**, or open the playground with `?vm` in its address, `https://runbun.dev/?vm`. The VM starts, and runs move to it: Run, `bun install` and `bun test` go to Bun in the VM, the console says `[vm] running on Bun … in a Linux VM in this tab`, and the preview shows the program's server.
 
-**VM Bun** then switches where runs go, like [Local Bun](/guides/local-bun/) does:
-
-- **Pressed**: Run, `bun install` and `bun test` go to Bun in the VM. The console says `[vm] running on Bun … in a Linux VM in this tab`, and the preview shows the program's server.
-- **Not pressed**: runs stay in the playground's in-browser runtime.
+Choosing **Browser** or **Fast** moves runs back to the in-browser runtime and keeps the VM running, so going back to **VM** is quick. A running program starts again on the side you choose.
 
 Switching the setting off stops the VM. In Safari the page reloads when you switch it, since without the VM it can't run code at all.
 
