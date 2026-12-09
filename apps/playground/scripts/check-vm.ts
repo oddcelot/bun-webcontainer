@@ -4,6 +4,7 @@
 // through the playground's preview path. Needs the guest image: node unkernel/build-image.ts --lzma.
 //   bun scripts/check-vm.ts                        a few projects: Bun's server, sqlite, Node's APIs, a framework
 //   bun scripts/check-vm.ts starter-sqlite hono    only these
+//   VM_URL=https://canary.runbun.dev bun scripts/check-vm.ts ...   a deployed playground (headless Chrome)
 //   bun scripts/check-vm.ts --browser safari ...   in Safari (or firefox, safari-tp), opened with `open -a` (macOS):
 //                                                  the page reports back (vite.config.ts pageReportDev), as no driver
 //                                                  controls Safari without its permission. A window on the desktop;
@@ -16,6 +17,8 @@ import puppeteer from "puppeteer-core";
 
 const app = join(import.meta.dir, "..");
 const PORT = Number(process.env.EDITOR_PORT ?? 5198);
+/** VM_URL=https://canary.runbun.dev: a deployed playground instead of the dev server (Chrome only). */
+const ORIGIN = process.env.VM_URL?.replace(/\/$/, "") ?? `http://localhost:${PORT}`;
 /** A first start downloads the kernel and reads the image; an install fetches from npm. */
 const SETTLE_WITHIN = 180_000;
 const STEADY_FOR = 3_000;
@@ -40,7 +43,7 @@ for (const n of names)
     console.error(`no such project: ${n}`);
     process.exit(1);
   }
-if (!existsSync(join(app, "unkernel/dist/runbun-alpine.erofs"))) {
+if (!process.env.VM_URL && !existsSync(join(app, "unkernel/dist/__unkernel"))) {
   console.error("no guest image: node unkernel/build-image.ts --lzma");
   process.exit(1);
 }
@@ -59,7 +62,11 @@ interface Outcome {
   logs?: string[];
 }
 
-const vite = Bun.spawn(["bunx", "vite", "--port", String(PORT), "--strictPort"], {
+if (process.env.VM_URL && browserName !== "chrome") {
+  console.error("VM_URL: Chrome only (the other browsers report through the dev server)");
+  process.exit(1);
+}
+const vite = Bun.spawn(process.env.VM_URL ? ["true"] : ["bunx", "vite", "--port", String(PORT), "--strictPort"], {
   cwd: app,
   stdout: "pipe",
   stderr: "pipe",
@@ -93,7 +100,7 @@ void (async () => {
 const profile = mkdtempSync(join(tmpdir(), "check-vm-"));
 let failed = 0;
 try {
-  for (let i = 0; !(await fetch(`http://localhost:${PORT}/`).then((r) => r.ok, () => false)); i++) {
+  for (let i = 0; !(await fetch(`${ORIGIN}/`).then((r) => r.ok, () => false)); i++) {
     if (i > 150) throw new Error("the dev server didn't come up");
     await Bun.sleep(200);
   }
@@ -143,7 +150,7 @@ async function inChrome() {
       page.on("pageerror", (e) => crashes.push(e instanceof Error ? e.message : String(e)));
       if (process.env.DEBUG) page.on("console", (m) => console.error("  console:", m.text()));
       try {
-        await page.goto(`http://localhost:${PORT}/?vm&example=${name}${VM_IMAGE}`, { waitUntil: "domcontentloaded" });
+        await page.goto(`${ORIGIN}/?vm&example=${name}${VM_IMAGE}`, { waitUntil: "domcontentloaded" });
         const read = () =>
           page.evaluate(() => {
             const html = document.documentElement;
@@ -183,7 +190,7 @@ function inApp(appName: string) {
   return {
     async run(name: string): Promise<Outcome | null> {
       const run = crypto.randomUUID().slice(0, 8);
-      Bun.spawnSync(["open", "-a", appName, `http://localhost:${PORT}/?vm&example=${name}${VM_IMAGE}&run=${run}`]);
+      Bun.spawnSync(["open", "-a", appName, `${ORIGIN}/?vm&example=${name}${VM_IMAGE}&run=${run}`]);
       const read = async () => {
         const r = reports.get(run);
         return r && Date.now() - r.at < 5_000 ? r : null;
@@ -223,17 +230,16 @@ async function settle<T extends { state: string; status: string }>(read: () => P
 
 /**
  * The project's page through the preview's path (the service worker, the page, RemoteRunner, the VM): fetched in the
- * page from `/__preview/@<id>/`, the base the page's preview frames use, waiting up to 20 s for a 200 with text.
+ * preview's own frame from `/__preview/@<id>/`, waiting up to 20 s for a 200 with text.
  */
 async function previewText(page: import("puppeteer-core").Page): Promise<string | undefined> {
   const end = Date.now() + PREVIEW_WAIT;
   while (Date.now() < end) {
-    const base = page
-      .frames()
-      .map((f) => /^(.*\/__preview\/@[^/]+\/)/.exec(f.url())?.[1])
-      .find(Boolean);
-    if (base) {
-      const got = await page
+    // From the frame that has the preview's base: on a content origin (canary, runbun.dev) the editor page can't fetch it.
+    const frame = page.frames().find((f) => /\/__preview\/@[^/]+\//.test(f.url()));
+    const base = frame && /^(.*\/__preview\/@[^/]+\/)/.exec(frame.url())?.[1];
+    if (frame && base) {
+      const got = await frame
         .evaluate(async (url) => {
           const res = await fetch(url);
           return { status: res.status, text: await res.text() };
