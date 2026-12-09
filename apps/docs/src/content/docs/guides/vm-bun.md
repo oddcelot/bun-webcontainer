@@ -23,9 +23,9 @@ It is in beta: slower to start than the in-browser runtime, and its network reac
 
 ## Turn it on
 
-In **Settings → Running**, switch on **Real Bun in a VM**. Or open the playground with `?vm` in its address, `https://runbun.dev/?vm`.
+Press **VM Bun** in the header, next to **Local Bun**. Or switch on **Real Bun in a VM** in **Settings → Running**, or open the playground with `?vm` in its address, `https://runbun.dev/?vm`. The VM starts, and runs move to it.
 
-The header's **VM Bun** button then switches where runs go, like [Local Bun](/guides/local-bun/) does:
+**VM Bun** then switches where runs go, like [Local Bun](/guides/local-bun/) does:
 
 - **Pressed**: Run, `bun install` and `bun test` go to Bun in the VM. The console says `[vm] running on Bun … in a Linux VM in this tab`, and the preview shows the program's server.
 - **Not pressed**: runs stay in the playground's in-browser runtime.

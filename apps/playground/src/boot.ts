@@ -545,7 +545,7 @@ export function createPlayground({ watch, localUrl, git }: { watch?: () => boole
   /** Boots real Bun in a Linux VM in this tab (vmBun.ts) as the runner to switch to; says so in the console. */
   async function connectVm() {
     setLocalState("connecting");
-    log("sys", "[vm] starting real Bun in a Linux VM in this tab (beta). The first start downloads about 40 MB.");
+    log("sys", "[vm] starting real Bun in a Linux VM in this tab (beta). The first start downloads about 70 MB.");
     const started = performance.now();
     let vm: VmBun;
     try {

@@ -30,20 +30,21 @@ function LocalBunToggle(props: { rt: NonNullable<App["runtime"]> }) {
   // The same runtime object for as long as the <Show> around this renders it: read once.
   const rt = untrack(() => props.rt);
   const ws = useContext(AppContext).workspace;
-  const on = () => rt.current() === "local";
+  /** The runner on this machine: with the VM on, the runner slot is the VM's (VmBunToggle), so none here. */
+  const local = () => (rt.vm.on() ? "none" : rt.local());
+  const on = () => local() === "connected" && rt.current() === "local";
   /** The setup dialog, for a click with no runner connected. */
   const [setup, setSetup] = createSignal(false);
   const native = () => {
     const i = rt.info();
-    if (rt.vm.on()) return i ? `Bun ${i.bun} ${i.where}` : "Bun in a Linux VM in this tab";
     return i ? `Bun ${i.bun} on this machine, sandbox ${i.sandbox}` : "Bun on this machine";
   };
   const tip = () => {
-    switch (rt.local()) {
+    switch (local()) {
       case "connecting":
-        return rt.vm.on() ? "Starting real Bun in a Linux VM in this tab…" : "Connecting to the runner on this machine…";
+        return "Connecting to the runner on this machine…";
       case "lost":
-        return rt.vm.on() ? "The VM stopped or didn't start (see the console). Reload to try again." : "The runner isn't reachable. Click to see how to start it.";
+        return "The runner isn't reachable. Click to see how to start it.";
       case "none":
         return "Run with Bun on this machine. Click to set up.";
     }
@@ -55,16 +56,16 @@ function LocalBunToggle(props: { rt: NonNullable<App["runtime"]> }) {
       <Tip
         id="local-bun"
         aria-pressed={on() ? "true" : "false"}
-        data-state={rt.local()}
-        disabled={rt.local() === "connecting" || (rt.local() === "connected" && !rt.browserOk)}
+        data-state={local()}
+        disabled={local() === "connecting" || (local() === "connected" && !rt.browserOk)}
         tip={tip()}
-        onClick={() => (rt.local() === "connected" ? void rt.switchTo(on() ? "browser" : "local") : !rt.vm.on() && setSetup(true))}
+        onClick={() => (local() === "connected" ? void rt.switchTo(on() ? "browser" : "local") : setSetup(true))}
       >
-        <i class={rt.local() === "lost" ? "i-lucide-unplug" : "i-lucide-cpu"} aria-hidden="true" />
+        <i class={local() === "lost" ? "i-lucide-unplug" : "i-lucide-cpu"} aria-hidden="true" />
         {/* Zen mode: the icon alone, the name for screen readers. */}
-        <span class={ws.zen() ? "sr-only" : undefined}>{rt.vm.on() ? "VM Bun" : "Local Bun"}</span>
+        <span class={ws.zen() ? "sr-only" : undefined}>Local Bun</span>
       </Tip>
-      <LocalBunSetup open={setup()} onOpenChange={setSetup} lost={rt.local() === "lost"} browserOk={rt.browserOk} />
+      <LocalBunSetup open={setup()} onOpenChange={setSetup} lost={local() === "lost"} browserOk={rt.browserOk} />
       {/* Someone else's project (a share link, a GitHub repo) runs natively only once the reader agrees (boot.ts). */}
       <Dialog open={rt.asking() !== undefined} onOpenChange={(open) => !open && rt.answer(false)}>
         <DialogTitle>Run {rt.asking()} on this machine?</DialogTitle>
@@ -81,6 +82,53 @@ function LocalBunToggle(props: { rt: NonNullable<App["runtime"]> }) {
         </DialogActions>
       </Dialog>
     </>
+  );
+}
+
+/**
+ * Real Bun in a Linux VM in this tab (boot.ts, vmBun.ts; beta), next to Local Bun. Off: a click turns it on, which
+ * boots the VM and moves runs there (Settings has the same switch). On: pressed, runs go to the VM; not pressed, to
+ * the in-browser runtime. A VM that stopped or didn't start: a click reloads the page to start it again.
+ */
+function VmBunToggle(props: { rt: NonNullable<App["runtime"]> }) {
+  const rt = untrack(() => props.rt);
+  const ws = useContext(AppContext).workspace;
+  /** "off" while the VM isn't asked for; then the runner slot's state, which is the VM's. */
+  const state = () => (rt.vm.on() ? rt.local() : "off");
+  const on = () => state() === "connected" && rt.current() === "local";
+  const tip = () => {
+    switch (state()) {
+      case "off":
+        return "Run with the real Bun, in a Linux VM in this tab (beta). The first start downloads about 70 MB.";
+      case "connecting":
+        return "Starting the real Bun in a Linux VM in this tab…";
+      case "lost":
+      case "none":
+        return "The VM stopped or didn't start (see the console). Click to reload the page and start it again.";
+    }
+    const i = rt.info();
+    const bun = i ? `Bun ${i.bun} in a Linux VM` : "Bun in a Linux VM";
+    if (!rt.browserOk) return `Running on ${bun}. This browser can't run code without it.`;
+    return on() ? `Running on ${bun}. Click to run in the browser.` : `Running in the browser. Click to run on ${bun}.`;
+  };
+  const click = () => {
+    const s = state();
+    if (s === "off") void rt.vm.set(true);
+    else if (s === "connected") void rt.switchTo(on() ? "browser" : "local");
+    else if (s !== "connecting") location.reload();
+  };
+  return (
+    <Tip
+      id="vm-bun"
+      aria-pressed={on() ? "true" : "false"}
+      data-state={state()}
+      disabled={state() === "connecting" || (state() === "connected" && !rt.browserOk)}
+      tip={tip()}
+      onClick={click}
+    >
+      <i class={state() === "lost" || state() === "none" ? "i-lucide-box-select" : "i-lucide-box"} aria-hidden="true" />
+      <span class={ws.zen() ? "sr-only" : undefined}>VM Bun</span>
+    </Tip>
   );
 }
 
@@ -175,6 +223,8 @@ export function Header() {
         </Tip>
       </Show>
       <Show when={HOSTING.localRunner && app.runtime}>{(rt) => <LocalBunToggle rt={rt()} />}</Show>
+      {/* Not next to a runner on this machine (?connect=): the VM and it share the runner slot (boot.ts). */}
+      <Show when={app.runtime?.vm.supported && app.runtime}>{(rt) => <VmBunToggle rt={rt()} />}</Show>
       {/* What a save does: when edits save, and whether a save restarts the program. Icons only; the tooltips say which.
           Zen leaves them to Settings, as it does Docs, GitHub and the shortcuts (the command palette has those). */}
       <Show when={!ws.zen()}>
