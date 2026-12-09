@@ -19,10 +19,10 @@ You need [Bun](https://bun.sh) 1.3 or later installed, and on Linux [bubblewrap]
 bunx @runbun/connect --open
 ```
 
-This opens the playground at `http://127.0.0.1:7357/`, served by the runner. The header's **Local Bun** button, which on runbun.dev opens these steps, now switches where runs go:
+This opens the playground at `http://127.0.0.1:7357/`, served by the runner. The header's **Run in** switch has a **Local** segment, which on runbun.dev opens these steps. Now it moves runs:
 
-- **Pressed**: Run, `bun install` and `bun test` go to Bun on your machine. The console says which version and sandbox, and the output of the native program shows there. The preview works as before.
-- **Not pressed**: runs stay in the browser, as without the runner.
+- **Local**: Run, `bun install` and `bun test` go to Bun on your machine. The console says which version and sandbox, and the output of the native program shows there. The preview works as before.
+- **Browser** (or **Fast**): runs stay in the browser, as without the runner.
 
 `bun test -u` (`--update-snapshots`) works here too, with `@runbun/connect` 0.3.0 or newer: after the run, the runner sends back the `__snapshots__/*.snap` files it changed and the test files whose inline snapshots it rewrote, and the playground writes them into your project, so the editor shows them. A first run that writes new snapshots without `-u` is copied back the same way. Only those files come back: a file over 1 MiB (8 MiB in all), a link, a file that is not text and anything outside the project are left behind, since the program under test wrote them. With an older runner the console says to update it.
 
@@ -34,7 +34,7 @@ Projects saved on runbun.dev don't show up at `127.0.0.1:7357`: browsers keep ea
 
 ## From runbun.dev
 
-The runner also prints a `https://runbun.dev/?connect=…` link. It opens runbun.dev itself (with your saved projects) connected to the runner; pasting it into the **Local Bun** dialog on an open page does the same. The playground only connects to a runner on this machine (`127.0.0.1`, `localhost` or `[::1]`); a `?connect=` link to any other host is ignored, so a link can't make it send your project elsewhere.
+The runner also prints a `https://runbun.dev/?connect=…` link. It opens runbun.dev itself (with your saved projects) connected to the runner; pasting it into the dialog that **Local** opens on a page without a runner does the same. The playground only connects to a runner on this machine (`127.0.0.1`, `localhost` or `[::1]`); a `?connect=` link to any other host is ignored, so a link can't make it send your project elsewhere.
 
 - Chrome asks whether runbun.dev may access devices on your local network. Allow it; the console says when the playground is waiting for that.
 - Firefox connects without asking.
@@ -66,7 +66,7 @@ Allow this page to run code here until it reloads? Say no if you didn't just pre
 
 The answer holds until the page reloads. A web page can't answer in your terminal, so even code that tries to reach the runner by itself (a shared project's preview, say) needs your "y". The console says when the playground is waiting for it. Started without a terminal, the runner refuses every page; `--no-confirm` turns the question off.
 
-The playground asks too. A share link or a GitHub repo opens in the browser, whatever you chose before; pressing **Local Bun** then asks "Run … on this machine?" first. In Safari, which can't run it in the browser, Run asks instead.
+The playground asks too. A share link or a GitHub repo opens in the browser, whatever you chose before; choosing **Local** then asks "Run … on this machine?" first. In Safari, which can't run it in the browser, Run asks instead.
 
 A run is stopped, with every process it started, when it uses more than 2048 MB of memory or 64 processes. Change the limits with `--max-memory` and `--max-processes`. They are checked twice a second, so a program can briefly go past them.
 

@@ -13,14 +13,16 @@ sidebar:
 |---|---|---|
 | Chrome / Edge 133+ | ✅ Works | Chrome 156 |
 | Firefox 134+ | ✅ Works | Firefox 157 |
-| Safari (macOS) | 🟡 Edit only: no WebAssembly Memory64 yet | Safari 27.2 |
+| Safari (macOS) | 🟡 Edit only: no WebAssembly Memory64 yet. Runs code with [Real Bun in a VM](/guides/vm-bun/) (beta) | Safari 27.2 |
 | Safari Technology Preview | ✅ Works: it has Memory64 | Safari Technology Preview (WebKit 27.0) |
 | Any browser on iOS / iPadOS | 🟡 Edit only: all use Safari's engine | |
 | Chrome / Firefox on Android | ❔ Untested | |
 
 "Edit only" means you get the editor, examples and sharing, but can't run code. Safari Technology Preview already has Memory64 and runs code (the Elysia example installs and starts), so Safari should work once Memory64 ships there.
 
-On a Mac, Safari can run code today through [local Bun](/guides/local-bun/): `bunx @runbun/connect --open` serves the playground and runs projects with the Bun installed on your machine. Checked in Safari 27.2 with the Elysia example and its preview.
+Safari 27 runs code today with [Real Bun in a VM](/guides/vm-bun/) (beta): switch it on in Settings, or open the playground with `?vm`. The real Bun then runs in a Linux VM in the tab, which needs WebAssembly JSPI rather than Memory64. Checked in Safari 27.2 with the Elysia, Hono, Vite, Bun.serve and SQLite examples and their previews.
+
+On a Mac, Safari can also run code through [local Bun](/guides/local-bun/): `bunx @runbun/connect --open` serves the playground and runs projects with the Bun installed on your machine. Checked in Safari 27.2 with the Elysia example and its preview.
 
 ## What the browser needs
 

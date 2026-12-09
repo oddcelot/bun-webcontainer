@@ -38,4 +38,4 @@ From the playground, **Download as zip** saves the project; unzip it, then `bun 
 
 ## Both at once
 
-With Bun installed, the playground can run projects with it: `bunx @runbun/connect --open` adds a **Local Bun** button, and runs go to the real runtime on your machine, sandboxed, while you keep the playground's editor and preview. See [Run with local Bun](/guides/local-bun/).
+With Bun installed, the playground can run projects with it: `bunx @runbun/connect --open` adds a **Local** choice to the header's **Run in** switch, and runs go to the real runtime on your machine, sandboxed, while you keep the playground's editor and preview. See [Run with local Bun](/guides/local-bun/).

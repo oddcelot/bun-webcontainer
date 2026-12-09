@@ -1,4 +1,6 @@
-import { Show, createSignal, onSettled, untrack, useContext } from "solid-js";
+import { For, Show, createSignal, onSettled, untrack, useContext } from "solid-js";
+import { ToggleGroup } from "@kobalte/core/toggle-group";
+import "@runbun/ui/css/segmented.css";
 import { DOCS, REPO } from "../base";
 import { debugSession } from "../debugSession";
 import { chordKeys, keysFor } from "../keymap";
@@ -21,49 +23,102 @@ import { Dialog, DialogActions, DialogClose, DialogDescription, DialogTitle } fr
 
 const CANT_RUN = "This browser can't run code here";
 
+/** Where and how Run runs the project: the header's segmented switch (RunMode). */
+type Mode = "browser" | "fast" | "vm" | "local";
+
 /**
- * Where runs go, on the full playground. With a runner on this machine (`bunx @runbun/connect`): pressed, runs go to
- * native Bun there; not pressed, to the in-browser runtime; a running program starts again on the other side. Without
- * one (or once it stopped), a click opens LocalBunSetup: how to start it.
+ * Run in: Browser · Fast · VM · Local, on the full playground; a running program starts again in the mode chosen.
+ *   - Browser: the in-browser runtime. Fast: the same with the fast path (fastPath.ts), for browser-only projects; one
+ *     that doesn't qualify runs as Browser, and the segment says so.
+ *   - VM: real Bun in a Linux VM in this tab (vmBun.ts, beta); the first choice boots it. One that stopped: reload.
+ *   - Local: Bun on this machine (`bunx @runbun/connect`); without a runner, a click opens LocalBunSetup instead.
+ * The VM and a runner on this machine share the runner slot (boot.ts): VM only shows where no runner was asked for.
  */
-function LocalBunToggle(props: { rt: NonNullable<App["runtime"]> }) {
+function RunMode(props: { rt: NonNullable<App["runtime"]> }) {
   // The same runtime object for as long as the <Show> around this renders it: read once.
   const rt = untrack(() => props.rt);
   const ws = useContext(AppContext).workspace;
-  const on = () => rt.current() === "local";
-  /** The setup dialog, for a click with no runner connected. */
+  /** The setup dialog, for Local with no runner connected. */
   const [setup, setSetup] = createSignal(false);
-  const native = () => {
-    const i = rt.info();
-    return i ? `Bun ${i.bun} on this machine, sandbox ${i.sandbox}` : "Bun on this machine";
+  /** The VM's state: "off" until asked for, then the runner slot's. */
+  const vm = () => (rt.vm.on() ? rt.local() : "off");
+  /** The runner on this machine's state: none while the slot is the VM's. */
+  const local = () => (rt.vm.on() ? "none" : rt.local());
+  const mode = (): Mode => (rt.current() === "local" ? (rt.vm.on() ? "vm" : "local") : ws.fast() ? "fast" : "browser");
+  const bun = () => rt.info()?.bun;
+
+  function choose(next: Mode) {
+    if (next === mode()) return;
+    if (next === "browser" || next === "fast") {
+      ws.setFast(next === "fast");
+      if (rt.current() === "local") void rt.switchTo("browser");
+    } else if (next === "vm") {
+      const s = vm();
+      if (s === "off") void rt.vm.set(true);
+      else if (s === "connected") void rt.switchTo("local");
+      else if (s !== "connecting") location.reload();
+    } else if (local() === "connected") void rt.switchTo("local");
+    else setSetup(true);
+  }
+
+  const tips: Record<Mode, () => string> = {
+    browser: () => (rt.browserOk ? "Run in the browser: Bun's APIs in this page's JavaScript engine." : CANT_RUN),
+    fast: () => {
+      if (!rt.browserOk) return CANT_RUN;
+      const fell = mode() === "fast" && rt.fastUsed() === false;
+      return `${fell ? "This project can't use the fast path (the console says why), so it ran in the browser. " : ""}Fast path (experimental): browser-only projects run without an install, packages from esm.sh, no dev server. Applies on the next Run.`;
+    },
+    vm: () => {
+      switch (vm()) {
+        case "off":
+          return "Run with the real Bun, in a Linux VM in this tab (beta). The first start downloads about 70 MB.";
+        case "connecting":
+          return "Starting the real Bun in a Linux VM in this tab…";
+        case "connected":
+          return `The real Bun${bun() ? ` ${bun()}` : ""}, in a Linux VM in this tab (beta).`;
+      }
+      return "The VM stopped or didn't start (see the console). Click to reload the page and start it again.";
+    },
+    local: () => {
+      switch (local()) {
+        case "connecting":
+          return "Connecting to the runner on this machine…";
+        case "lost":
+          return "The runner isn't reachable. Click to see how to start it.";
+        case "none":
+          return "Run with Bun on this machine. Click to set up.";
+      }
+      return `Bun${bun() ? ` ${bun()}` : ""} on this machine, sandbox ${rt.info()?.sandbox ?? ""}.`;
+    },
   };
-  const tip = () => {
-    switch (rt.local()) {
-      case "connecting":
-        return "Connecting to the runner on this machine…";
-      case "lost":
-        return "The runner isn't reachable. Click to see how to start it.";
-      case "none":
-        return "Run with Bun on this machine. Click to set up.";
-    }
-    if (!rt.browserOk) return `Running on ${native()}. This browser can't run code.`;
-    return on() ? `Running on ${native()}. Click to run in the browser.` : `Running in the browser. Click to run on ${native()}.`;
-  };
+  const segments: { mode: Mode; label: string; icon: () => string; show: () => boolean; disabled: () => boolean; state?: () => string }[] = [
+    { mode: "browser", label: "Browser", icon: () => "i-lucide-globe", show: () => true, disabled: () => !rt.browserOk },
+    {
+      mode: "fast",
+      label: "Fast",
+      icon: () => (mode() === "fast" && rt.fastUsed() === false ? "i-lucide-zap-off" : "i-lucide-zap"),
+      show: () => true,
+      disabled: () => !rt.browserOk,
+      state: () => (mode() === "fast" && rt.fastUsed() === false ? "fallback" : "ok"),
+    },
+    { mode: "vm", label: "VM", icon: () => (vm() === "lost" || vm() === "none" ? "i-lucide-box-select" : "i-lucide-box"), show: () => rt.vm.supported(), disabled: () => vm() === "connecting", state: vm },
+    { mode: "local", label: "Local", icon: () => (local() === "lost" ? "i-lucide-unplug" : "i-lucide-cpu"), show: () => HOSTING.localRunner, disabled: () => local() === "connecting", state: local },
+  ];
+
   return (
     <>
-      <Tip
-        id="local-bun"
-        aria-pressed={on() ? "true" : "false"}
-        data-state={rt.local()}
-        disabled={rt.local() === "connecting" || (rt.local() === "connected" && !rt.browserOk)}
-        tip={tip()}
-        onClick={() => (rt.local() === "connected" ? void rt.switchTo(on() ? "browser" : "local") : setSetup(true))}
-      >
-        <i class={rt.local() === "lost" ? "i-lucide-unplug" : "i-lucide-cpu"} aria-hidden="true" />
-        {/* Zen mode: the icon alone, the name for screen readers. */}
-        <span class={ws.zen() ? "sr-only" : undefined}>Local Bun</span>
-      </Tip>
-      <LocalBunSetup open={setup()} onOpenChange={setSetup} lost={rt.local() === "lost"} browserOk={rt.browserOk} />
+      <ToggleGroup id="run-mode" class="segmented" aria-label="Run in" value={mode()} onChange={(v) => v && choose(v as Mode)}>
+        <For each={segments.filter((s) => s.show())}>
+          {(s) => (
+            <Tip as={ToggleGroup.Item} value={s.mode} disabled={s.disabled()} data-state={s.state?.()} tip={tips[s.mode]()}>
+              <i class={s.icon()} aria-hidden="true" />
+              {/* Zen mode: the icon alone, the name for screen readers. */}
+              <span class={ws.zen() ? "sr-only" : undefined}>{s.label}</span>
+            </Tip>
+          )}
+        </For>
+      </ToggleGroup>
+      <LocalBunSetup open={setup()} onOpenChange={setSetup} lost={local() === "lost"} browserOk={rt.browserOk} />
       {/* Someone else's project (a share link, a GitHub repo) runs natively only once the reader agrees (boot.ts). */}
       <Dialog open={rt.asking() !== undefined} onOpenChange={(open) => !open && rt.answer(false)}>
         <DialogTitle>Run {rt.asking()} on this machine?</DialogTitle>
@@ -173,7 +228,7 @@ export function Header() {
           <i class="i-lucide-bug" aria-hidden="true" /> Debug
         </Tip>
       </Show>
-      <Show when={HOSTING.localRunner && app.runtime}>{(rt) => <LocalBunToggle rt={rt()} />}</Show>
+      <Show when={app.runtime}>{(rt) => <RunMode rt={rt()} />}</Show>
       {/* What a save does: when edits save, and whether a save restarts the program. Icons only; the tooltips say which.
           Zen leaves them to Settings, as it does Docs, GitHub and the shortcuts (the command palette has those). */}
       <Show when={!ws.zen()}>
@@ -195,19 +250,6 @@ export function Header() {
             onClick={() => ws.setWatch(!ws.watch())}
           >
             <i class={ws.watch() ? "i-lucide-refresh-cw" : "i-lucide-refresh-cw-off"} aria-hidden="true" />
-          </Tip>
-          <Tip
-            id="fast"
-            aria-label="Fast path (experimental)"
-            aria-pressed={ws.fast() ? "true" : "false"}
-            tip={
-              ws.fast()
-                ? "Fast path (experimental): browser-only projects run without an install, packages from esm.sh. A dev server (Vite) doesn't start then, so no hot module replacement; a project's runbun.json can opt out. Applies on the next Run. Click to turn off."
-                : "Fast path (experimental): run browser-only projects without an install, loading packages from esm.sh. A dev server (Vite) doesn't start then, so no hot module replacement; a project's runbun.json can opt out. Applies on the next Run. Click to turn on."
-            }
-            onClick={() => ws.setFast(!ws.fast())}
-          >
-            <i class={ws.fast() ? "i-lucide-zap" : "i-lucide-zap-off"} aria-hidden="true" />
           </Tip>
         </span>
         <Tip as="a" id="docs" href={DOCS} target="_blank" rel="noopener" tip="Documentation (opens in a new tab)">

@@ -218,9 +218,20 @@ function EditorSettings() {
 
 /** How runs go: the reader's own. */
 function RunningSettings() {
-  const ws = useContext(AppContext).workspace;
+  const app = useContext(AppContext);
+  const ws = app.workspace;
+  const vm = app.runtime?.vm;
   return (
     <div class="settings-list">
+      <Show when={vm?.supported()}>
+        <Row
+          label="Real Bun in a VM"
+          hint="Beta. Runs go to the real Bun, in a Linux VM in this tab (unkernel): processes, native APIs and Bun's exact behavior, after a first download of about 70 MB. Slower to start than the browser runtime; its network reaches npm only. The header's Run in switch moves runs between it and the browser."
+          reset={pref(vm!.on(), false, (on) => void vm!.set(on))}
+        >
+          <Switch label="Real Bun in a VM" checked={vm!.on()} onChange={(on) => void vm!.set(on)} />
+        </Row>
+      </Show>
       <Row label="Restart on save" hint="Restart the program on every save (bun --watch). Off, only Run restarts it." reset={pref(ws.watch(), true, ws.setWatch)}>
         <Switch label="Restart on save" checked={ws.watch()} onChange={ws.setWatch} />
       </Row>
@@ -341,7 +352,7 @@ const SIZES: [Sized, string, string][] = [
 ];
 const REQUIRES: [Requirement, string, string][] = [
   ["cross-origin-isolation", "cross-origin isolation", "For projects that use SharedArrayBuffer or threads, like Vite and Rolldown. Where the page doesn't have it, the console warns when the project opens."],
-  ["local-bun", "Local Bun", "For projects that need Bun on your machine: child processes or native addons. With Local Bun off, the console warns when the project opens."],
+  ["local-bun", "Local Bun", "For projects that need Bun on your machine: child processes or native addons. Run in anything but Local, the console warns when the project opens."],
 ];
 
 /** A field whose label has an info button: its tooltip says what the field does, with examples. */

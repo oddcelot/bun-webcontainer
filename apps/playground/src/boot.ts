@@ -9,6 +9,7 @@ import type { ScriptRunner } from "./lifecycle";
 import { Runner, type TestResults } from "./runner";
 import { RemoteRunner } from "./remoteRunner";
 import { connectLocalBun, type LocalBun } from "./localBun";
+import { startVmBun, vmImageServed, vmSupported, type VmBun } from "./vmBun";
 import { fastPathOn, leaveFast, qualifies, runFast } from "./fastPath";
 import { setVfsOwner } from "./moduleServer";
 import { setPreviewOwner } from "./preview";
@@ -16,7 +17,7 @@ import { CONTENT_ORIGIN } from "./contentOrigin";
 import { connectHost, onHost, whenLost } from "./contentHost";
 import { loadSemver, type Semver } from "./semver";
 import { createShell } from "./shell";
-import { commandOf, entryOf, type Command } from "./scripts";
+import { commandOf, entryOf, isShellCommand, type Command } from "./scripts";
 import { checkSupport } from "./support";
 import { createPreviews } from "./ui/previews";
 import { createSession, type Status } from "./ui/session";
@@ -38,6 +39,14 @@ const bare = (path: string) => path.replace(/^\.?\//, "");
 export type LocalState = "none" | "connecting" | "connected" | "lost";
 /** Where the reader last chose to run: "browser" keeps runs in the browser even with a runner connected. */
 const RUNTIME_KEY = "runbun:runtime";
+/** "1": runs go to real Bun in a Linux VM in this tab (vmBun.ts, beta); `?vm` in the URL turns it on, `?vm=false` off. */
+const VM_KEY = "runbun:vm";
+/** Whether the reader turned the VM on (the URL first, then the stored choice). */
+function vmWanted(): boolean {
+  const url = new URLSearchParams(location.search).get("vm");
+  if (url !== null) return url !== "false" && url !== "0";
+  return localStorage.getItem(VM_KEY) === "1";
+}
 /** How long startup waits for the runner before running in the browser (see `start`). */
 const LOCAL_WAIT_MS = 1500;
 
@@ -49,7 +58,9 @@ export function createPlayground({ watch, localUrl, git }: { watch?: () => boole
    * False when a requirement is missing: the interface still loads, but nothing that runs code starts. With native
    * Bun on this machine (`localUrl`, see localBun.ts) the program runs there, so the browser needs no WebAssembly.
    */
-  const canRun = support.every((c) => c.ok || (!!localUrl && c.name.startsWith("WebAssembly")));
+  /** Real Bun in a VM in this tab (vmBun.ts): asked for, and possible here; never next to a runner on this machine. */
+  const vmOn = !localUrl && vmWanted() && vmSupported();
+  const canRun = support.every((c) => c.ok || ((!!localUrl || vmOn) && c.name.startsWith("WebAssembly")));
   const logListeners = new Set<(level: string, text: string, partial: boolean) => void>();
   // The shell (see `start`) needs the runner, which comes later.
   let exec: ReturnType<typeof createShell> | undefined;
@@ -79,8 +90,15 @@ export function createPlayground({ watch, localUrl, git }: { watch?: () => boole
   });
   // Where runs go: "local" (native Bun, via the runner) or "browser". `localState`: is there a runner to switch to.
   const [runtime, setRuntime] = createSignal<"local" | "browser">("browser");
-  const [localState, setLocalState] = createSignal<LocalState>(localUrl ? "connecting" : "none");
-  const [localInfo, setLocalInfo] = createSignal<{ bun: string; sandbox: string }>();
+  const [localState, setLocalState] = createSignal<LocalState>(localUrl || vmOn ? "connecting" : "none");
+  const [localInfo, setLocalInfo] = createSignal<{ bun: string; sandbox: string; where: string }>();
+  /** Whether runs may go to the VM (Settings, `?vm`); the VM itself is `local` once it booted. */
+  const [vmEnabled, setVmEnabled] = createSignal(vmOn);
+  /** Whether the host serves the VM's image (a self-hosted copy may not): until it says, assume so. */
+  const [vmImage, setVmImage] = createSignal(true);
+  if (vmSupported() && !localUrl) void vmImageServed().then(setVmImage);
+  /** Whether the last run in the browser with the fast path on used it (undefined: it was off, or ran elsewhere). */
+  const [fastUsed, setFastUsed] = createSignal<boolean>();
   const vfs = new VFS();
   mirrorWorkspaces(vfs);
   attachStore(vfs);
@@ -157,6 +175,22 @@ export function createPlayground({ watch, localUrl, git }: { watch?: () => boole
     return commandOf((path) => vfs.files.has(path), (path) => vfs.readText(path));
   }
 
+  /**
+   * What Run starts on a runner (RemoteRunner: native Bun on this machine or in the VM). A package's bin (`nuxt dev`)
+   * is found through node_modules/.bin, which is on the runner's side, not in the editor's files, and a script line is
+   * one the runner refuses: either way native Bun runs the package.json script itself, `bun run dev` (or `start`).
+   */
+  function runnerCommand(c: Command): Command {
+    if (!(runner instanceof RemoteRunner) || (!isShellCommand(c.entry, c.args) && vfs.files.has(c.entry))) return c;
+    try {
+      const scripts = (JSON.parse(vfs.readText("package.json") ?? "{}") as { scripts?: Record<string, string> }).scripts ?? {};
+      const script = ["dev", "start"].find((s) => typeof scripts[s] === "string");
+      return script ? { entry: script, args: [] } : c;
+    } catch {
+      return c;
+    }
+  }
+
   /** Files edited since the program last started (not the program's own writes): see clientOnly in watchScope.ts. */
   const changed = new Set<string>();
 
@@ -172,7 +206,7 @@ export function createPlayground({ watch, localUrl, git }: { watch?: () => boole
    * starts in the browser, and keeps going if that fails (Runner.swap); native Bun restarts it as a Run does.
    */
   async function startRun(entry?: string, args: string[] = [], swap = false) {
-    if (entry === undefined) ({ entry, args } = command());
+    if (entry === undefined) ({ entry, args } = runnerCommand(command()));
     if (!runner) return cantRun();
     if (runner instanceof RemoteRunner && !(await mayRunNative())) return;
     workspace.saveAll();
@@ -185,8 +219,10 @@ export function createPlayground({ watch, localUrl, git }: { watch?: () => boole
       try {
         // `?fast`: a browser-only project runs through an import map, with no worker (fastPath.ts).
         const frame = previews.frames.get(previews.state.active);
-        if (fastPathOn(vfs) && !(runner instanceof RemoteRunner)) {
+        const fastOn = fastPathOn(vfs) && !(runner instanceof RemoteRunner);
+        if (fastOn) {
           const text = await runFast(vfs, frame, log);
+          setFastUsed(!!text);
           if (text) {
             fastBuilt = true;
             // The preview didn't need node_modules, the editor's types do: install after it, in the background.
@@ -197,6 +233,7 @@ export function createPlayground({ watch, localUrl, git }: { watch?: () => boole
             return { state: "idle", text };
           }
         }
+        if (!fastOn) setFastUsed(undefined);
         fastBuilt = false;
         leaveFast(frame);
         if (swap && !(runner instanceof RemoteRunner)) {
@@ -501,7 +538,7 @@ export function createPlayground({ watch, localUrl, git }: { watch?: () => boole
       setLocalState("lost");
       return log("error", `[local] can't reach the local runner. Start it with bunx @runbun/connect and allow access. ${fallback}`);
     }
-    setLocalInfo({ bun: local.bun, sandbox: local.sandbox });
+    setLocalInfo({ bun: local.bun, sandbox: local.sandbox, where: "on this machine" });
     setLocalState("connected");
     void local.closed.then(async () => {
       setLocalState("lost");
@@ -511,6 +548,56 @@ export function createPlayground({ watch, localUrl, git }: { watch?: () => boole
       log("error", "[local] the local runner disconnected");
       await useRuntime("browser");
     });
+  }
+
+  /** Boots real Bun in a Linux VM in this tab (vmBun.ts) as the runner to switch to; says so in the console. */
+  async function connectVm() {
+    setLocalState("connecting");
+    log("sys", "[vm] starting real Bun in a Linux VM in this tab (beta). The first start downloads about 70 MB.");
+    const started = performance.now();
+    let vm: VmBun;
+    try {
+      vm = await startVmBun((line) => console.debug(line));
+    } catch (e) {
+      setLocalState("lost");
+      const fallback = browserOk ? " Runs stay in the browser." : "";
+      return log("error", `[vm] couldn't start: ${e instanceof Error ? e.message : e}.${fallback}`);
+    }
+    local = vm;
+    setLocalInfo({ bun: vm.bun, sandbox: vm.sandbox, where: vm.where! });
+    setLocalState("connected");
+    log("sys", `[vm] Bun ${vm.bun} is up (${((performance.now() - started) / 1000).toFixed(1)} s)`);
+    void vm.closed.then(async () => {
+      if (local !== vm) return;
+      setLocalState("lost");
+      if (runtime() !== "local") return;
+      log("error", "[vm] the VM stopped. Reload the page to start it again.");
+      if (browserOk) await useRuntime("browser");
+    });
+  }
+
+  /**
+   * Settings' switch: runs go to real Bun in the VM, or back to the browser. Where the browser can't run code itself
+   * the page reloads, as what can run is decided at startup.
+   */
+  async function setVm(on: boolean) {
+    localStorage.setItem(VM_KEY, on ? "1" : "0");
+    if (localUrl || on === vmEnabled()) return;
+    if (!browserOk || (on && !vmSupported())) return location.reload();
+    setVmEnabled(on);
+    await session.started;
+    if (on) {
+      if (!local) await connectVm();
+      if (local) await switchRuntime("local");
+      return;
+    }
+    const vm = local as VmBun | undefined;
+    await switchRuntime("browser");
+    local = undefined;
+    setLocalState("none");
+    setLocalInfo(undefined);
+    remoteRunner = undefined;
+    await vm?.stop();
   }
 
   /**
@@ -553,8 +640,9 @@ export function createPlayground({ watch, localUrl, git }: { watch?: () => boole
       await previous.stop();
     }
     // Without a runner for this page, the browser is the only runtime: nothing to say.
-    if (kind === "local") log("sys", `[local] running on Bun ${local!.bun} on this machine, sandbox ${local!.sandbox}`);
-    else if (localUrl) log("sys", "[browser] running in the browser");
+    if (kind === "local" && local!.vm) log("sys", `[vm] running on Bun ${local!.bun} ${local!.where}`);
+    else if (kind === "local") log("sys", `[local] running on Bun ${local!.bun} on this machine, sandbox ${local!.sandbox}`);
+    else if (localUrl || vmEnabled()) log("sys", "[browser] running in the browser");
   }
 
   /**
@@ -565,7 +653,8 @@ export function createPlayground({ watch, localUrl, git }: { watch?: () => boole
   const [asking, setAsking] = createSignal<string>();
   let answer: ((ok: boolean) => void) | undefined;
   async function mayRunNative(): Promise<boolean> {
-    if (untrustedFrom === undefined) return true;
+    // The VM is this tab's sandbox: its code reaches neither this machine nor the network beyond npm.
+    if (untrustedFrom === undefined || local?.vm) return true;
     answer?.(false);
     const ok = await new Promise<boolean>((r) => {
       answer = r;
@@ -602,9 +691,9 @@ export function createPlayground({ watch, localUrl, git }: { watch?: () => boole
     untrustedFrom = from;
     answer?.(false);
     if (!local || localState() !== "connected" || !browserOk) return;
-    const kind = from === undefined && localStorage.getItem(RUNTIME_KEY) !== "browser" ? "local" : "browser";
+    const kind = (from === undefined || local.vm) && localStorage.getItem(RUNTIME_KEY) !== "browser" ? "local" : "browser";
     await useRuntime(kind);
-    if (from !== undefined) log("sys", `[local] ${from} runs in the browser. Press Local Bun to use this machine.`);
+    if (from !== undefined && !local.vm) log("sys", `[local] ${from} runs in the browser. Choose Local in Run in to use this machine.`);
   }
 
   /** Brings up the service worker, semver and the runner (when the browser can run code) and the console's shell. */
@@ -615,17 +704,19 @@ export function createPlayground({ watch, localUrl, git }: { watch?: () => boole
       // first run goes. One still waiting on the browser's permission prompt doesn't hold the page up where the
       // browser can run code itself: the project opens and runs there, and moves to the runner once it connects.
       let later: Promise<void> | undefined;
-      if (localUrl) {
-        const connecting = connectLocal(localUrl);
+      if (localUrl || vmOn) {
+        const connecting = localUrl ? connectLocal(localUrl) : connectVm();
         const answered = await Promise.race([connecting.then(() => true), new Promise<false>((r) => setTimeout(() => r(false), LOCAL_WAIT_MS))]);
-        if (answered || !browserOk) await connecting;
+        // The VM, once asked for, is where runs go: not a first run in the browser that moves over a moment later.
+        if (answered || !browserOk || vmOn) await connecting;
         else later = connecting;
       }
       untrustedFrom = from;
       // Someone else's project stays in the browser (where it can't reach this machine) until the reader moves it.
-      const preferBrowser = (from !== undefined || localStorage.getItem(RUNTIME_KEY) === "browser") && browserOk;
+      // The VM is a sandbox of its own: someone else's project may run there.
+      const preferBrowser = ((from !== undefined && !vmOn) || localStorage.getItem(RUNTIME_KEY) === "browser") && browserOk;
       await useRuntime(local && !preferBrowser ? "local" : "browser");
-      if (local && from !== undefined && browserOk) log("sys", `[local] ${from} runs in the browser. Press Local Bun to use this machine.`);
+      if (local && !local.vm && from !== undefined && browserOk) log("sys", `[local] ${from} runs in the browser. Choose Local in Run in to use this machine.`);
       void later?.then(async () => {
         if (!local || preferBrowser) return;
         await session.started;
@@ -660,8 +751,12 @@ export function createPlayground({ watch, localUrl, git }: { watch?: () => boole
     runtime: {
       current: runtime,
       local: localState,
-      /** Native Bun's version and sandbox, once connected. */
+      /** Native Bun's version, sandbox and where it runs, once connected. */
       info: localInfo,
+      /** Real Bun in a Linux VM in this tab (vmBun.ts, beta): whether it's on, whether this browser can run it, the switch. */
+      vm: { on: vmEnabled, supported: () => vmSupported() && !localUrl && vmImage(), set: setVm },
+      /** Whether the last run used the fast path it was asked for (false: the project doesn't qualify; the console says why). */
+      fastUsed,
       /** Whether this browser can run the program itself. */
       browserOk,
       switchTo: switchRuntime,

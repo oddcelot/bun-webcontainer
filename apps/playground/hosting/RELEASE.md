@@ -76,6 +76,21 @@ and the git proxy that `git clone` and GitHub dependencies in `bun install` go t
 Cloudflare Worker, not part of this archive, so the playground leaves them out: Share offers the full link, and git
 and GitHub dependencies say they need a proxy. Opening a public GitHub repository (`?repo=owner/name`) still works.
 
+## 4. Real Bun in a VM (optional)
+
+Real Bun in a VM (the header's **Run in → VM**, beta) isn't in the archive: its guest image is about 105 MB. Without
+it, the playground doesn't offer VM. To add it, build the image from a checkout of the repository (node, and Homebrew's
+`erofs-utils` for `mkfs.erofs`), and copy it into the served folder:
+
+```sh
+cd apps/playground
+node unkernel/build-image.ts --distro debian --lzma   # unkernel/dist/__unkernel/: runbun-debian.json and parts/
+cp -R unkernel/dist/__unkernel <your dist>/
+```
+
+The playground's service worker reads the image from its 1 MiB parts, so the server needs no Range support. Mark
+`/__unkernel/parts/*` as immutable in your cache headers (`dist/_headers` does on Cloudflare and Netlify).
+
 ## License
 
 [FSL-1.1-MIT](LICENSE.md), also in `dist/`; keep it there. A copy for yourself, your team or an open source project is

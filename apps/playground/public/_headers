@@ -10,6 +10,11 @@
 /assets/*
   Cache-Control: public, max-age=31536000, immutable
 
+# The VM's guest image in parts (vite.config.ts unkernelImages): under a folder named by the image's hash, so they never
+# change. Its manifests (/__unkernel/runbun-*.json) are revalidated, as everything else is.
+/__unkernel/parts/*
+  Cache-Control: public, max-age=31536000, immutable
+
 # The embed (runbun.dev/embed, framed by other sites) and the <bun-playground> element they load as a module script.
 /embed
   Cross-Origin-Resource-Policy: cross-origin

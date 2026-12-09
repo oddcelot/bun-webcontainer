@@ -75,6 +75,7 @@ moon run playground:fmt-examples                       # the gallery's projects 
 moon run playground:check-examples                     # each of them installs and runs in the playground (headless Chrome)
 moon run playground:check-examples-split playground:check-examples-preview  # the same on a content origin, and from a production build
 moon run playground:check-release-archive              # the self-hosting archive (hosting/README.md): unpacked, configured by node, run
+moon run playground:vm-image playground:check-vm       # "Real Bun in a VM" (beta, src/vmBun.ts): its guest images (unkernel/), then projects on it (headless Chrome)
 moon run playground:test-lockfile                      # the bun.lock an install writes = native bun install's (needs npm)
 moon run playground:test-sqlite                         # bun:sqlite (SQLite's wasm build) vs native Bun: errors, safeIntegers, as(), deserialize (headless Chrome)
 moon run playground:test-processes                     # child processes (Bun.spawn, child_process, Bun.$) vs native Bun (headless Chrome)

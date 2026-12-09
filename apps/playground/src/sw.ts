@@ -45,6 +45,8 @@ interface WsRequest {
 const BASE = new URL("./", self.location.href).pathname;
 const VFS = `${BASE}__vfs/`;
 const PREVIEW = `${BASE}__preview`;
+/** npm for the VM's guest (vmBun.ts): its plain-HTTP requests to registry.npmjs.org arrive here (serveNpm). */
+const NPM = `${BASE}__npm/`;
 /**
  * A blank page in any directory under a preview's base, whose document.cookie is what the browser holds for that
  * directory (previewCookies.ts reads it).
@@ -427,6 +429,134 @@ function strangerToPreview(req: Request, url: URL): boolean {
   }
 }
 
+/** npm's registry, whose answers allow any origin (CORS). */
+const REGISTRY = "https://registry.npmjs.org/";
+/** What Bun asks a manifest for: the abbreviated form, much smaller (the VM's route passes no request headers on). */
+const MANIFEST_ACCEPT = "application/vnd.npm.install-v1+json; q=1.0, application/json; q=0.8, */*";
+
+/**
+ * `/__npm/<path>`: npm's `<path>` over HTTPS, for the VM's guest (vmBun.ts), which reaches no network but plain HTTP to
+ * registry.npmjs.org, which unkernel answers with a fetch() from here. Bun downloads tarballs from the URLs a manifest
+ * names, so a manifest's https://registry.npmjs.org/ URLs are made http:// to come back this way too.
+ */
+async function serveNpm(url: URL): Promise<Response> {
+  const path = url.pathname.slice(NPM.length);
+  const tarball = path.includes("/-/");
+  let res: Response;
+  try {
+    res = await fetch(REGISTRY + path + url.search, tarball ? undefined : { headers: { accept: MANIFEST_ACCEPT } });
+  } catch (e) {
+    return new Response(`npm unreachable: ${e}`, { status: 502 });
+  }
+  const type = res.headers.get("content-type") ?? "";
+  // A tarball's bytes whole, not its stream passed on: in Safari, after a few installs, some arrived cut short (bun
+  // install: "Integrity check failed").
+  if (tarball || !type.includes("json")) return new Response(await res.arrayBuffer(), { status: res.status, headers: { "content-type": type || "application/octet-stream" } });
+  const text = (await res.text()).replaceAll(REGISTRY, "http://registry.npmjs.org/");
+  return new Response(text, { status: res.status, headers: { "content-type": type } });
+}
+
+/** The VM's guest images (vmBun.ts): `runbun-<distro>.erofs` and the manifests and parts it is made of. */
+const UNKERNEL = `${BASE}__unkernel/`;
+/** Cache Storage for an image's parts, by its id: a visit after the first reads it from here. */
+const IMAGE_CACHE = "runbun-vm-";
+interface ImageManifest {
+  id: string;
+  size: number;
+  part: number;
+  parts: number;
+}
+const manifests = new Map<string, Promise<ImageManifest>>();
+
+/** An image's manifest (unkernel/build-image.ts), once per worker; a new image drops the cached parts of the old. */
+function imageManifest(name: string): Promise<ImageManifest> {
+  let m = manifests.get(name);
+  if (!m) {
+    m = fetch(`${UNKERNEL}${name}.json`, { cache: "no-cache" }).then(async (r) => {
+      if (!r.ok) throw new Error(`${name}.json: HTTP ${r.status}`);
+      const manifest = (await r.json()) as ImageManifest;
+      for (const key of await caches.keys())
+        if (key.startsWith(IMAGE_CACHE) && key !== IMAGE_CACHE + manifest.id && !(await otherImageUses(key))) await caches.delete(key);
+      return manifest;
+    });
+    m.catch(() => manifests.delete(name));
+    manifests.set(name, m);
+  }
+  return m;
+}
+/** Whether a cache of image parts belongs to another image this worker has opened (`?vmimage=`). */
+async function otherImageUses(key: string): Promise<boolean> {
+  for (const m of manifests.values()) if (IMAGE_CACHE + (await m.catch(() => undefined))?.id === key) return true;
+  return false;
+}
+
+/** Parts being fetched: ranges next to each other often span the same one. */
+const partsInFlight = new Map<string, Promise<Uint8Array>>();
+
+/**
+ * Part `i` of an image: from Cache Storage, else fetched and kept. Its bytes are read before they are cached: in Safari,
+ * caching a clone of the response while its body waited unread stalled the read, and the VM's disk with it.
+ */
+function imagePart(m: ImageManifest, i: number): Promise<Uint8Array> {
+  const url = `${UNKERNEL}parts/${m.id}/${i}`;
+  let p = partsInFlight.get(url);
+  if (!p) {
+    p = (async () => {
+      const cache = await caches.open(IMAGE_CACHE + m.id);
+      const hit = await cache.match(url);
+      if (hit) return new Uint8Array(await hit.arrayBuffer());
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`image part ${i}: HTTP ${res.status}`);
+      const bytes = new Uint8Array(await res.arrayBuffer());
+      void cache.put(url, new Response(bytes, { headers: { "content-type": "application/octet-stream" } })).catch(() => {});
+      return bytes;
+    })().finally(() => partsInFlight.delete(url));
+    partsInFlight.set(url, p);
+  }
+  return p;
+}
+
+/**
+ * `/__unkernel/runbun-<distro>.erofs` with a Range: the VM reads its image lazily (unkernel's HttpBase wants a 206 with
+ * the exact Content-Range, and the same ETag throughout), put together from the parts it spans.
+ */
+async function serveImage(req: Request, url: URL): Promise<Response> {
+  const name = url.pathname.slice(UNKERNEL.length, -".erofs".length);
+  let m: ImageManifest;
+  try {
+    m = await imageManifest(name);
+  } catch (e) {
+    return new Response(String(e), { status: 404 });
+  }
+  const range = /^bytes=(\d+)-(\d*)$/.exec(req.headers.get("range") ?? "");
+  const start = range ? Number(range[1]) : 0;
+  const end = range && range[2] ? Math.min(Number(range[2]), m.size - 1) : m.size - 1;
+  const head = { "accept-ranges": "bytes", etag: `"${m.id}"`, "content-type": "application/octet-stream" };
+  if (start > end) return new Response(null, { status: 416, headers: { ...head, "content-range": `bytes */${m.size}` } });
+  const first = Math.floor(start / m.part);
+  const last = Math.floor(end / m.part);
+  // The bytes whole, not a stream: the VM asks for at most 4 MiB at a time, and in Safari a stream answered from here
+  // stalled some of its reads for good.
+  let parts: Uint8Array[];
+  try {
+    parts = await Promise.all(Array.from({ length: last - first + 1 }, (_, k) => imagePart(m, first + k)));
+  } catch (e) {
+    return new Response(String(e), { status: 502 });
+  }
+  const body = new Uint8Array(end - start + 1);
+  let at = 0;
+  for (let i = first; i <= last; i++) {
+    const bytes = parts[i - first]!;
+    const piece = bytes.subarray(i === first ? start - i * m.part : 0, i === last ? end - i * m.part + 1 : bytes.length);
+    body.set(piece, at);
+    at += piece.length;
+  }
+  return new Response(body, {
+    status: range ? 206 : 200,
+    headers: { ...head, "content-length": String(end - start + 1), ...(range && { "content-range": `bytes ${start}-${end}/${m.size}` }) },
+  });
+}
+
 const forbidden = () =>
   new Response(`<!doctype html><meta charset="utf-8"><title>Blocked</title><p>This preview can only be opened from the playground. <a href="${BASE}">Open the playground</a>.</p>`, {
     status: 403,
@@ -437,6 +567,9 @@ self.addEventListener("fetch", (e) => {
   const url = new URL(e.request.url);
   if (url.origin !== self.location.origin) return;
   if (url.pathname.startsWith(VFS)) e.respondWith(serveModule(url, e.clientId));
+  else if (url.pathname.startsWith(NPM) && e.request.method === "GET") e.respondWith(serveNpm(url));
+  else if (url.pathname.startsWith(UNKERNEL) && !url.pathname.startsWith(`${UNKERNEL}direct/`) && url.pathname.endsWith(".erofs") && e.request.method === "GET")
+    e.respondWith(serveImage(e.request, url));
   // A link, form or redirect in the preview frame that leaves `/__preview` (`<a href="/entries/2">`): same server.
   // Not the pages other sites frame.
   else if (e.request.mode === "navigate" && e.request.destination === "iframe" && !url.pathname.startsWith(PREVIEW) && !FRAMED.test(url.pathname))

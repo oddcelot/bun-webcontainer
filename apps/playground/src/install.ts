@@ -245,7 +245,7 @@ export async function bunInstall(vfs: VFS, semver: Semver, log: Log, { run, igno
     if (ok) await runRootScripts(scripts, vfs, "after", log);
     if (blocked) log("log", blockedMessage(blocked));
   } else if (!ignoreScripts && scriptedPackages(vfs, lock).length) log("error", "lifecycle scripts skipped: this browser can't run code");
-  if (pkg) for (const name of nativeOnly(vfs, pkg)) log("warn", `${name} ships native binaries only, which can't load in the browser: code that loads it fails here. Local Bun runs it with Bun on this machine.`);
+  if (pkg) for (const name of nativeOnly(vfs, pkg)) log("warn", `${name} ships native binaries only, which can't load in the browser: code that loads it fails here. Run in VM (real Bun in a Linux VM in this tab) or Local (Bun on this machine) runs it.`);
   return total;
 }
 

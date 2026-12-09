@@ -80,7 +80,7 @@ The playground runs your code in the browser, so a reproduction that works with 
 - **What a child can run:** `bun`, `node`, a `package.json` script, or an installed package's bin by its name (`execFile("storybook", […])`). Not `git` or other programs.
 - **Native dependencies:** packages that ship only native binaries (esbuild, better-sqlite3) can't load. `bun install` warns about the project's own; a napi-rs package with a `-wasm32-wasi` binding works.
 - **APIs:** check the [compatibility pages](/compatibility/). An API marked Partial, Stub or Missing behaves differently than in Bun.
-- **When it can't run here,** the reader can press **Local Bun** to run the same link with Bun on their machine ([Local Bun](/guides/local-bun/)). Say so next to the link.
+- **When it can't run here,** the reader can choose **Local** in the header's **Run in** switch to run the same link with Bun on their machine ([Local Bun](/guides/local-bun/)). Say so next to the link.
 
 ## The link format
 

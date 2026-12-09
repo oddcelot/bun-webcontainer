@@ -139,23 +139,23 @@ export class RemoteRunner extends Runner {
     // Besides these, it takes -t, --timeout, --bail, --rerun-each, --todo and --only, if it says so.
     const coverage = args.filter(isCoverageFlag);
     if (coverage.length && !this.local.features.includes(FEATURE_COVERAGE)) {
-      this.out("error", `[local] bun test ${coverage.join(" ")}: this runner can't count coverage (update @runbun/connect, or switch Local Bun off for it).`);
+      this.out("error", `[local] bun test ${coverage.join(" ")}: this runner can't count coverage (update @runbun/connect, or choose Browser in Run in for it).`);
       return { failed: 1 };
     }
     const other = args.filter((a) => !isCoverageFlag(a) && !UPDATE_FLAGS.includes(a) && !testFlag(a));
     if (other.length) {
-      this.out("error", `[local] bun test ${other.join(" ")}: Local Bun doesn't take it; switch Local Bun off for it.`);
+      this.out("error", `[local] bun test ${other.join(" ")}: this runner doesn't take it; choose Browser in Run in for it.`);
       return { failed: 1 };
     }
     const passed = args.filter((a) => testFlag(a));
     if (passed.length && !this.local.features.includes(FEATURE_TESTFLAGS)) {
-      this.out("error", `[local] bun test ${passed.join(" ")}: this runner can't pass them on (update @runbun/connect, or switch Local Bun off for it).`);
+      this.out("error", `[local] bun test ${passed.join(" ")}: this runner can't pass them on (update @runbun/connect, or choose Browser in Run in for it).`);
       return { failed: 1 };
     }
     const update = args.filter((a) => !isCoverageFlag(a) && !testFlag(a));
     if (update.length && !(update.every((a) => UPDATE_FLAGS.includes(a)) && this.local.features.includes(FEATURE_SNAPSHOTS))) {
       const old = UPDATE_FLAGS.includes(update[0]!) ? " with this runner (update @runbun/connect to update them here)" : "";
-      this.out("error", `[local] bun test ${update.join(" ")}: snapshots update only in the browser${old}; switch Local Bun off to update them.`);
+      this.out("error", `[local] bun test ${update.join(" ")}: snapshots update only in the browser${old}; choose Browser in Run in to update them.`);
       return { failed: 1 };
     }
     await this.start("", files, args);
@@ -192,7 +192,7 @@ export class RemoteRunner extends Runner {
     const abort = new AbortController();
     port.onmessage = ({ data }) => data?.type === "cancel" && abort.abort();
     try {
-      const res = await fetch(c.preview!.replace(/\/$/, "") + req.path, {
+      const res = await (this.local.fetch ?? fetch)(c.preview!.replace(/\/$/, "") + req.path, {
         method: req.method,
         headers: { [PACKED_REQUEST]: JSON.stringify(req.headers.filter(([k]) => !/^(host|origin|referer)$/i.test(k))) },
         body: req.body,
@@ -260,7 +260,7 @@ export class RemoteRunner extends Runner {
       if (c.test) c.output += m.data;
       this.line(c, m.fd, m.data);
     } else if (m.t === "phase" && m.phase === "approval") this.out("sys", "[local] allow this page in the runner's terminal");
-    else if (m.t === "phase" && m.phase === "install") this.out("sys", "[bun install] running with native Bun on this machine");
+    else if (m.t === "phase" && m.phase === "install") this.out("sys", `[bun install] running with native Bun ${this.local.where ?? "on this machine"}`);
     else if (m.t === "started") {
       c.preview = m.preview;
       // A test run is over when it exits; a program is started once it serves, or keeps running for a moment.

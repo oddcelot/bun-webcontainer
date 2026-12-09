@@ -302,7 +302,7 @@ function applyConfig(): ProjectConfig {
   for (const need of config.requires ?? []) {
     if (need === "cross-origin-isolation" && !crossOriginIsolated)
       log("warn", "[config] this project needs cross-origin isolation, which this page doesn't have. Open it on runbun.dev.");
-    if (need === "local-bun" && pg.runtime.current() !== "local") log("warn", "[config] this project needs Bun on this machine. Press Local Bun.");
+    if (need === "local-bun" && pg.runtime.current() !== "local") log("warn", "[config] this project needs Bun on this machine. Choose Local in Run in, or VM for Bun in a Linux VM in this tab.");
   }
   return config;
 }
