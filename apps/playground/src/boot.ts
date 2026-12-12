@@ -16,6 +16,7 @@ import { setPreviewOwner } from "./preview";
 import { CONTENT_ORIGIN } from "./contentOrigin";
 import { connectHost, onHost, whenLost } from "./contentHost";
 import { loadSemver, type Semver } from "./semver";
+import { registerWorker } from "./swRegister";
 import { createShell } from "./shell";
 import { commandOf, entryOf, isShellCommand, type Command } from "./scripts";
 import { checkSupport } from "./support";
@@ -47,21 +48,6 @@ function vmWanted(): boolean {
   if (url !== null) return url !== "false" && url !== "0";
   return localStorage.getItem(VM_KEY) === "1";
 }
-/** SHA-256 of the sw.js the controlling worker was installed from, as this page last saw it (see `setupServiceWorker`). */
-const SW_KEY = "runbun:sw";
-
-/** The current sw.js's SHA-256 (hex), fetched past the HTTP cache (a revalidation); undefined if it can't be read. */
-async function swScriptHash(url: string): Promise<string | undefined> {
-  try {
-    const res = await fetch(url, { cache: "no-cache" });
-    if (!res.ok) return;
-    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", await res.arrayBuffer()));
-    return [...digest].map((b) => b.toString(16).padStart(2, "0")).join("");
-  } catch {
-    return;
-  }
-}
-
 /** How long startup waits for the runner before running in the browser (see `start`). */
 const LOCAL_WAIT_MS = 1500;
 
@@ -139,29 +125,12 @@ export function createPlayground({ watch, localUrl, git }: { watch?: () => boole
   const cantRun = () => log("error", "this browser can't run code. See the banner above the editor.");
 
   async function setupServiceWorker() {
-    const sw = navigator.serviceWorker;
-    const returning = !!sw.controller;
-    // Listening from the start: a first visit's worker claims this page as it activates, which can come before ready
-    // resolves; a listener added after that waited out the timeout below (3 s) on some cold starts.
-    const controlled = new Promise<void>((r) => sw.addEventListener("controllerchange", () => r(), { once: true }));
-    const script = `${BASE}sw.js`;
-    const reg = await sw.register(script, { scope: BASE });
-    // A worker from an earlier visit may be an older deploy's, whose cache would serve this page the old wasm under the
-    // same names: a newer one has to take over first. reg.update() finds out, but early in a browser session it waits
-    // behind the browser's own check (2-3 s, every visit). sw.js read directly is a revalidation: when it is what this
-    // worker was installed from, there is nothing to wait for. A first visit has just fetched the current one.
-    const hash = returning ? await swScriptHash(script) : undefined;
-    if (returning && (!hash || hash !== localStorage.getItem(SW_KEY))) await reg.update().catch(() => {});
-    const updating = reg.installing ?? reg.waiting;
-    await sw.ready;
-    if (!sw.controller || updating) await Promise.race([controlled, new Promise((r) => setTimeout(r, 3000))]);
-    // The worker in control is the current sw.js's (none newer waiting): later visits may skip the update check.
-    if (sw.controller && !reg.installing && !reg.waiting) void (hash ? Promise.resolve(hash) : swScriptHash(script)).then((h) => h && localStorage.setItem(SW_KEY, h));
-    if (!navigator.serviceWorker.controller) return log("error", "reload the page normally to start the service worker");
+    const controller = await registerWorker(BASE);
+    if (!controller) return log("error", "reload the page normally to start the service worker");
     // Which client this page is to the worker: module URLs carry it, so the worker asks this page for its files.
     const ch = new MessageChannel();
     const answer = new Promise<string>((r) => (ch.port1.onmessage = (e) => r(e.data)));
-    navigator.serviceWorker.controller.postMessage({ type: "whoami" }, [ch.port2]);
+    controller.postMessage({ type: "whoami" }, [ch.port2]);
     const id = await Promise.race([answer, new Promise<undefined>((r) => setTimeout(r, 3000))]);
     if (CONTENT_ORIGIN) {
       // Project code runs on the content origin: its module and preview URLs name the host frame, which answers there.
@@ -185,7 +154,7 @@ export function createPlayground({ watch, localUrl, git }: { watch?: () => boole
     }
     // What loaded before the worker took over (a first visit) goes into its cache too, for the next visit and offline.
     const urls = [location.href, ...performance.getEntriesByType("resource").map((e) => e.name)];
-    navigator.serviceWorker.controller.postMessage({ type: "adopt-shell", urls });
+    controller.postMessage({ type: "adopt-shell", urls });
   }
 
   /** The file to open first (see `entryOf`). */

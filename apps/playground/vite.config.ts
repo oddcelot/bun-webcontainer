@@ -267,11 +267,11 @@ function swDefines(): Record<string, string> {
 }
 
 /**
- * The service worker (src/sw.ts) at `<base>sw.js`, the URL boot.ts registers: one classic script (an IIFE, no imports,
- * no hash in the name), so installs from before it was TypeScript update in place. Bundled by rolldown on its own,
- * apart from the app's graph: `vite build` emits it into the output dir (dist/sw.js), and the dev server answers
- * `/sw.js` with a fresh bundle per request (the browser re-checks the worker script on every page load). It finds
- * its base from its own URL, so any `--base` works.
+ * The service worker (src/sw.ts) at `<base>sw.js`, the URL src/swRegister.ts registers (with `?v=<its hash>`): one
+ * classic script (an IIFE, no imports, no hash in the name), so installs from before it was TypeScript update in place.
+ * Bundled by rolldown on its own, apart from the app's graph: `vite build` emits it into the output dir (dist/sw.js),
+ * and the dev server answers `/sw.js` with a fresh bundle per request. It finds its base from its own URL, so any
+ * `--base` works.
  *
  * Builds put the shell manifest in front of it: every file the build ships (public/ included), path → SHA-256, which
  * sw.ts caches by. Each deploy changes sw.js, so browsers install the new worker; dev has no manifest.

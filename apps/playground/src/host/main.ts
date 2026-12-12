@@ -3,6 +3,7 @@
 // WebSockets) to the editor over a MessagePort, which answers them with the handlers it has always had. Nothing the
 // editor holds (OPFS, IndexedDB, cookies) is on this origin. Protocol: contentProtocol.ts.
 import { BASE } from "../base";
+import { registerWorker } from "../swRegister";
 import { PreviewCookies } from "../previewCookies";
 import { EDITOR_ORIGINS } from "../contentOrigin";
 import { answerStore, serveLazyRead, type LazyRead } from "../pkgStore";
@@ -22,11 +23,7 @@ let started = false;
 
 /** Registers the same sw.js as the editor (the `content` query marks this origin, see sw.ts) and returns this frame's client id. */
 async function whoami(): Promise<string> {
-  const reg = await navigator.serviceWorker.register(`${BASE}sw.js?content`, { scope: BASE });
-  await reg.update().catch(() => {});
-  await navigator.serviceWorker.ready;
-  if (!navigator.serviceWorker.controller) await Promise.race([new Promise((r) => navigator.serviceWorker.addEventListener("controllerchange", r, { once: true })), new Promise((r) => setTimeout(r, 3000))]);
-  const sw = navigator.serviceWorker.controller;
+  const sw = await registerWorker(BASE, "content");
   if (!sw) throw new Error("service worker is not controlling the host frame");
   const ch = new MessageChannel();
   const answer = new Promise<string>((r) => (ch.port1.onmessage = (e) => r(e.data)));
