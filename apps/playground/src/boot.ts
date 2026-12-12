@@ -16,6 +16,7 @@ import { setPreviewOwner } from "./preview";
 import { CONTENT_ORIGIN } from "./contentOrigin";
 import { connectHost, onHost, whenLost } from "./contentHost";
 import { loadSemver, type Semver } from "./semver";
+import { registerWorker } from "./swRegister";
 import { createShell } from "./shell";
 import { commandOf, entryOf, isShellCommand, type Command } from "./scripts";
 import { checkSupport } from "./support";
@@ -124,21 +125,12 @@ export function createPlayground({ watch, localUrl, git }: { watch?: () => boole
   const cantRun = () => log("error", "this browser can't run code. See the banner above the editor.");
 
   async function setupServiceWorker() {
-    const reg = await navigator.serviceWorker.register(`${BASE}sw.js`, { scope: BASE });
-    await reg.update().catch(() => {});
-    const updating = reg.installing ?? reg.waiting;
-    await navigator.serviceWorker.ready;
-    if (!navigator.serviceWorker.controller || updating) {
-      await Promise.race([
-        new Promise((r) => navigator.serviceWorker.addEventListener("controllerchange", r, { once: true })),
-        new Promise((r) => setTimeout(r, 3000)),
-      ]);
-    }
-    if (!navigator.serviceWorker.controller) return log("error", "reload the page normally to start the service worker");
+    const controller = await registerWorker(BASE);
+    if (!controller) return log("error", "reload the page normally to start the service worker");
     // Which client this page is to the worker: module URLs carry it, so the worker asks this page for its files.
     const ch = new MessageChannel();
     const answer = new Promise<string>((r) => (ch.port1.onmessage = (e) => r(e.data)));
-    navigator.serviceWorker.controller.postMessage({ type: "whoami" }, [ch.port2]);
+    controller.postMessage({ type: "whoami" }, [ch.port2]);
     const id = await Promise.race([answer, new Promise<undefined>((r) => setTimeout(r, 3000))]);
     if (CONTENT_ORIGIN) {
       // Project code runs on the content origin: its module and preview URLs name the host frame, which answers there.
@@ -162,7 +154,7 @@ export function createPlayground({ watch, localUrl, git }: { watch?: () => boole
     }
     // What loaded before the worker took over (a first visit) goes into its cache too, for the next visit and offline.
     const urls = [location.href, ...performance.getEntriesByType("resource").map((e) => e.name)];
-    navigator.serviceWorker.controller.postMessage({ type: "adopt-shell", urls });
+    controller.postMessage({ type: "adopt-shell", urls });
   }
 
   /** The file to open first (see `entryOf`). */
