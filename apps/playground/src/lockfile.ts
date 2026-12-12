@@ -258,9 +258,10 @@ export async function pristineFiles(vfs: Pick<VFS, "files" | "readBytes" | "read
  * (nested keys go to nested `node_modules`), each tarball checked against its integrity hash.
  * npm packages, tarball URLs, GitHub tarballs, other git repositories (cloned at the commit, gitClone.ts), `file:`
  * folders or tarballs, and workspaces and `link:` folders (copied to node_modules); git entries git.wasm can't clone
- * are reported and skipped. A package bun.lock's `patchedDependencies` names gets its patch applied.
+ * are reported and skipped. A package bun.lock's `patchedDependencies` names gets its patch applied. `onProgress` is
+ * called as each of the lockfile's packages is done (installed, skipped or failed), with how many of how many.
  */
-export async function installFromBunLock(vfs: VFS, lockText: string, log: Log): Promise<number> {
+export async function installFromBunLock(vfs: VFS, lockText: string, log: Log, onProgress?: (done: number, total: number) => void): Promise<number> {
   const lock = parseBunLock(lockText);
   if (lock.lockfileVersion > 3) log("error", `bun.lock: lockfileVersion ${lock.lockfileVersion} isn't supported yet`);
 
@@ -287,8 +288,10 @@ export async function installFromBunLock(vfs: VFS, lockText: string, log: Log): 
   for (const e of Object.values(lock.packages)) addOpt((e[2] as { optionalDependencies?: Record<string, string> } | undefined)?.optionalDependencies);
 
   let installed = 0;
+  const entries = Object.entries(lock.packages);
+  let settled = 0;
   await Promise.all(
-    Object.entries(lock.packages).map(async ([key, entry]) => {
+    entries.map(async ([key, entry]) => {
       const id = typeof entry[0] === "string" ? parseIdent(entry[0]) : null;
       if (!id) return log("error", `skip ${key}: unreadable entry`);
       const meta = entry.find((e) => !!e && typeof e === "object" && !Array.isArray(e)) as Parameters<typeof platformRestricted>[0];
@@ -345,7 +348,7 @@ export async function installFromBunLock(vfs: VFS, lockText: string, log: Log): 
       } catch (e) {
         log("error", `install ${key}: ${e instanceof Error ? e.message : e}`);
       }
-    }),
+    }).map((p) => p.finally(() => onProgress?.(++settled, entries.length))),
   );
   return installed;
 }

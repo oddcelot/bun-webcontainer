@@ -492,6 +492,8 @@ async function otherImageUses(key: string): Promise<boolean> {
 
 /** Parts being fetched: ranges next to each other often span the same one. */
 const partsInFlight = new Map<string, Promise<Uint8Array>>();
+/** Each part fetched from the network, `{ bytes }`: a page starting the VM counts them (vmBun.ts VM_DOWNLOADS). */
+const vmDownloads = new BroadcastChannel("runbun-vm-downloads");
 
 /**
  * Part `i` of an image: from Cache Storage, else fetched and kept. Its bytes are read before they are cached: in Safari,
@@ -508,6 +510,7 @@ function imagePart(m: ImageManifest, i: number): Promise<Uint8Array> {
       const res = await fetch(url);
       if (!res.ok) throw new Error(`image part ${i}: HTTP ${res.status}`);
       const bytes = new Uint8Array(await res.arrayBuffer());
+      vmDownloads.postMessage({ bytes: bytes.length });
       void cache.put(url, new Response(bytes, { headers: { "content-type": "application/octet-stream" } })).catch(() => {});
       return bytes;
     })().finally(() => partsInFlight.delete(url));

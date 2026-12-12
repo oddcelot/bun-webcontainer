@@ -82,7 +82,7 @@ The editor is where you write the project's files, with a file tree, tabs and a 
 
   </details>
 - Resizable panes
-- **Run status** (installing, running, exited) shows as a pill in the status bar, beside the server's port. An embed shows it as a toast over the panes, or in its bar with the [`status`](/reference/embed-api/) option.
+- **Run status** (installing, running, exited) shows as a pill in the status bar, beside the server's port. While something takes a while, it says how far along it is: opening a project (a GitHub repo's files, a clone's download), an install (`Installing · 45 of 210 packages`), starting the [VM](/guides/vm-bun/) (loading and booting the kernel, starting Bun, how much it has downloaded). An embed shows it as a toast over the panes, or in its bar with the [`status`](/reference/embed-api/) option.
 - <details>
   <summary><strong>Status bar</strong> along the bottom: pane buttons, what the program is doing and its port, the open file's errors and cursor, format on save, install state and save state. [Zen mode](#zen-mode), the default, keeps only the pane buttons, a dot for what the program is doing (with its text while something is in progress), and Feedback, About and Privacy as icons.</summary>
 

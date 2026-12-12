@@ -116,12 +116,60 @@ function relPath(path: string): string | undefined {
   return parts.join("/");
 }
 
+/** The image parts the service worker fetches from the network, `{ bytes }` each (sw.ts imagePart). */
+const VM_DOWNLOADS = "runbun-vm-downloads";
+
+/** "4.2 MB", "54 MB". */
+const mb = (n: number) => `${(n / 1024 / 1024).toFixed(n < 10 * 1024 * 1024 ? 1 : 0)} MB`;
+
 /**
- * Boots the VM and resolves once Bun answers in it. `log` gets the host's lines (boot, the image's downloads).
- * Rejects if the browser can't run it or the kernel doesn't boot.
+ * What starting the VM is at, for the status: loading the kernel (its download, a first start's 13 MB), compiling it,
+ * booting Linux, starting Bun, with the disk image downloaded so far (a first start reads about 54 MB of it, in 1 MB
+ * parts, as the boot and Bun need them; a later one finds them cached). Call `close` once started.
  */
-export async function startVmBun(log: (line: string) => void): Promise<VmBun> {
+function startProgress(report: (detail: string) => void) {
+  let stage = "loading";
+  let image = 0;
+  const show = () => report(image ? `${stage} · ${mb(image)} downloaded` : stage);
+  const downloads = new BroadcastChannel(VM_DOWNLOADS);
+  downloads.onmessage = (e: MessageEvent<{ bytes?: unknown }>) => {
+    if (typeof e.data?.bytes !== "number") return;
+    image += e.data.bytes;
+    show();
+  };
+  show();
+  return {
+    kernel(p: import("unkernel/web").BootProgress) {
+      if (p.stage === "download") stage = p.total ? `loading the kernel · ${mb(p.loaded)} of ${mb(p.total)}` : "loading the kernel";
+      else if (p.stage === "compile" || p.stage === "compiled") stage = "compiling the kernel";
+      else if (p.stage === "memory" || p.stage === "instantiate" || p.stage === "start") stage = "booting Linux";
+      else return;
+      show();
+    },
+    stage(next: string) {
+      stage = next;
+      show();
+    },
+    close: () => downloads.close(),
+  };
+}
+
+/**
+ * Boots the VM and resolves once Bun answers in it. `log` gets the host's lines (boot, the image's downloads);
+ * `progress` what it is at (startProgress), for the status. Rejects if the browser can't run it or the kernel
+ * doesn't boot.
+ */
+export async function startVmBun(log: (line: string) => void, progress: (detail: string) => void = () => {}): Promise<VmBun> {
   if (!vmSupported()) throw new Error("this browser can't run the VM (it needs WebAssembly JSPI)");
+  const at = startProgress(progress);
+  try {
+    return await bootVm(log, at);
+  } finally {
+    at.close();
+  }
+}
+
+async function bootVm(log: (line: string) => void, at: ReturnType<typeof startProgress>): Promise<VmBun> {
   const { createKernel, MemoryFs } = await import("unkernel/web");
   const inbox: MemFs = new MemoryFs();
   const vm = (await createKernel({
@@ -136,11 +184,13 @@ export async function startVmBun(log: (line: string) => void): Promise<VmBun> {
     // `?vmjit=0`: unkernel interprets every guest instruction (its JIT tier off), to tell a JIT problem apart.
     jit: new URLSearchParams(location.search).get("vmjit") !== "0",
     log: (msg: string) => log(`[vm] ${msg}`),
+    onProgress: (p) => at.kernel(p),
   })) as unknown as Kernel;
 
   // For scripts and the devtools console on the dev server (scripts/check-vm.ts DEBUG): its stats, exec().
   if (import.meta.env.DEV) Object.assign(globalThis, { __vm: vm });
   const baseEnv = { BUN_CONFIG_REGISTRY: `http://${NPM_HOST}/`, NO_COLOR: "1" };
+  at.stage("starting Bun");
   const version = await vm.exec("bun", ["--version"], { env: baseEnv, timeout: 120_000 });
   if (version.exitCode !== 0) {
     void vm.stop();
