@@ -31,6 +31,9 @@ const HOVER_CSS = `
     font-size: 13px !important;
     line-height: 19px !important;
   }
+  /* The editor makes ::selection transparent in its shadow root (it paints the code's selection itself), which left
+     text selected in this hover without a background: the theme's selection color, as in the code. */
+  [data-marker-popover] ::selection { background-color: var(--diffs-editor-selection-bg, Highlight) !important; }
   [data-marker-message] { display: flex; gap: 8px; align-items: flex-start; }
   [data-marker-message] + [data-marker-message] { margin-top: 6px; padding-top: 6px; border-top: 1px solid color-mix(in lab, var(--diffs-fg) 12%, transparent); }
   .hover-icon { flex: none; display: flex; height: 19px; align-items: center; color: var(--diffs-marker-bg); }
