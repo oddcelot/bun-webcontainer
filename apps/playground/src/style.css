@@ -2397,6 +2397,11 @@ html[data-booting] #app > header > * { visibility: hidden; animation: boot-fallb
 #status { min-width: 7.5em; display: inline-flex; align-items: center; gap: 6px; padding: 0 9px 0 4px; border: 1px solid var(--control-border); border-radius: 999px; color: var(--muted); white-space: nowrap; --dot: var(--muted); }
 /* In a narrow header the text gives way ("…", full text in the tooltip); the dot keeps its size. */
 #status .text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* What an activity is at (45 of 210 packages): quieter than its text, digits that don't shift as they count. */
+#status .detail {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
 #status::before { content: ""; flex-shrink: 0; width: 8px; height: 8px; border-radius: 50%; background: var(--dot); }
 /* As a toast (ui/Status.tsx): over the panes' bottom-right corner, above the expanded preview (20), fading (and sliding) out once hidden. Before the states so theirs win. */
 #status.toast { position: absolute; right: 12px; bottom: 12px; z-index: 21; max-width: calc(100% - 24px); height: 26px; font-size: 12px; background: var(--panel); box-shadow: 0 6px 18px rgba(0, 0, 0, 0.3); transition: opacity 0.2s, transform 0.2s, visibility 0.2s; }

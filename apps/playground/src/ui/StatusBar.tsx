@@ -94,13 +94,14 @@ export function StatusBar(props: { treeShown: boolean; toggleFiles(): void; togg
         </Tip>
       </Show>
       {/* The program's status (Installing, Running index.ts, Exited with code 1), announced as it changes. */}
-      {/* Zen mode: just the dot, the text in its tooltip (and still read out); an error keeps its text. */}
+      {/* Zen mode: just the dot, the text in its tooltip (and still read out); an error, and whatever is in progress
+          (an install, the VM starting, a project opening), keep their text. */}
       <Tip
         as={StatusPill}
         role="status"
-        status={app.session.status()}
-        tip={ws.zen() ? app.session.status().text : undefined}
-        data-compact={ws.zen() && app.session.status().state !== "error" ? "" : undefined}
+        status={app.session.display()}
+        tip={ws.zen() ? app.session.display().text : undefined}
+        data-compact={ws.zen() && app.session.display().state !== "error" && app.session.display().state !== "busy" ? "" : undefined}
       />
       {/* Zen mode (the default) keeps the pane buttons and the program's status: no port, file details, links, and the
           install and save state only when something needs doing. */}
