@@ -43,6 +43,8 @@ const toBase64 = (bytes: Uint8Array) => {
  * (cookies, redirects, pending responses), with the last hop a fetch to the runner instead of a message to a worker.
  */
 export class RemoteRunner extends Runner {
+  /** The step the runner says the current job is at: waiting for its terminal to allow this page, installing, running. */
+  onPhase?: (phase: "approval" | "install" | "run") => void;
   private current?: Current;
   /** One project per tab: the runner keeps its directory (and node_modules) between runs. */
   private project = `pg-${crypto.randomUUID().slice(0, 8)}`;
@@ -259,9 +261,11 @@ export class RemoteRunner extends Runner {
     if (m.t === "out") {
       if (c.test) c.output += m.data;
       this.line(c, m.fd, m.data);
-    } else if (m.t === "phase" && m.phase === "approval") this.out("sys", "[local] allow this page in the runner's terminal");
-    else if (m.t === "phase" && m.phase === "install") this.out("sys", `[bun install] running with native Bun ${this.local.where ?? "on this machine"}`);
-    else if (m.t === "started") {
+    } else if (m.t === "phase") {
+      if (m.phase === "approval") this.out("sys", "[local] allow this page in the runner's terminal");
+      else if (m.phase === "install") this.out("sys", `[bun install] running with native Bun ${this.local.where ?? "on this machine"}`);
+      this.onPhase?.(m.phase);
+    } else if (m.t === "started") {
       c.preview = m.preview;
       // A test run is over when it exits; a program is started once it serves, or keeps running for a moment.
       if (!c.test)

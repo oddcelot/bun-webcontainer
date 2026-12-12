@@ -8,6 +8,7 @@ import { createPlayground } from "./boot";
 import { VFS } from "@runbun/vfs";
 import { findLocalBun } from "./localBun";
 import { mountUI } from "./ui/mount";
+import type { Activity } from "./ui/session";
 import { showGallery } from "./ui/ProjectPicker";
 import { attach, discard, heldProjects, listProjects, mirror, readDir, restore, shareProjectId, type StopSaving } from "./persist";
 import { clearPkgCache } from "./pkgCache";
@@ -63,6 +64,14 @@ function sourceOf(url: URL) {
   };
 }
 type Source = ReturnType<typeof sourceOf>;
+
+/** What the status calls the project `src` names while it opens. */
+function projectLabel({ exampleName, repo, gitRemote, share }: Source): string {
+  if (share) return "the shared project";
+  if (gitRemote) return gitName(gitRemote);
+  if (repo) return repoQuery(repo);
+  return exampleName ? (examples[exampleName] ?? exampleName) : "the demo";
+}
 /** Which project a URL opens, to tell whether Back or Forward lands on another one. */
 const keyOf = (url: URL) => {
   const { exampleName, repoParam, gitParam, share } = sourceOf(url);
@@ -94,8 +103,9 @@ type Loaded = { id: string | null; save: boolean; fresh: boolean; from?: string;
  * Loads the project `url` names into the empty `into` (its saved files, else its source). `from` names where it came
  * from when it's someone else's code (a share link, a GitHub repo). What Share and the Changes tab learn about it waits
  * in `settle` until the files are in the playground's VFS (`startSaving`): the last project shows until then.
+ * `shown`: the status's "Opening …", which a repo's or a clone's progress goes into.
  */
-async function loadProject(url: URL, into: VFS): Promise<Loaded> {
+async function loadProject(url: URL, into: VFS, shown?: Activity): Promise<Loaded> {
   const src = sourceOf(url);
   const { exampleName, repoParam, repo, gitParam, gitRemote, share } = src;
   if (repoParam && !repo) log("error", `[github] not a GitHub repo: ${repoParam}`);
@@ -135,10 +145,10 @@ async function loadProject(url: URL, into: VFS): Promise<Loaded> {
   }
   if (!shared && !restored) {
     // While these files stay unchanged, Share links to where they came from instead of packing them.
-    if (gitRemote && (await cloneInto(into, gitRemote))) {
+    if (gitRemote && (await cloneInto(into, gitRemote, shown))) {
       settle.push(() => rememberSource(vfs, `?git=${encodeURIComponent(gitRemote)}`, `${gitName(gitRemote)} (Git)`));
       loaded = true;
-    } else if (!gitParam && repo && (await loadRepo(into, repo, log))) {
+    } else if (!gitParam && repo && (await loadRepo(into, repo, log, (done, total) => shown?.detail(`${done} of ${total} files`)))) {
       settle.push(() => rememberSource(vfs, `?repo=${repoQuery(repo)}`, `${repoQuery(repo)} on GitHub`));
       loaded = true;
     } else if (!gitParam && !repo && exampleName && (await loadExample(into, exampleName))) {
@@ -177,8 +187,14 @@ async function startSaving({ id, save, fresh, settle }: Loaded) {
   projectId = id;
 }
 
-const first = await loadProject(new URL(location.href), vfs);
-await startSaving(first);
+const opening = session.activity(`Opening ${projectLabel(sourceOf(new URL(location.href)))}…`);
+let first: Loaded;
+try {
+  first = await loadProject(new URL(location.href), vfs, opening);
+  await startSaving(first);
+} finally {
+  opening.done();
+}
 let from = first.from;
 let openKey = keyOf(new URL(location.href));
 firstLoaded();
@@ -187,11 +203,10 @@ firstLoaded();
  * Clones `remote` (an https URL, git/remoteUrl.ts) into the empty `into`, with the last commits of its default branch,
  * through the git worker and proxy. False (logged) when it fails.
  */
-async function cloneInto(into: VFS, remote: string): Promise<boolean> {
+async function cloneInto(into: VFS, remote: string, shown?: Activity): Promise<boolean> {
   log("sys", `[git] cloning ${gitName(remote)}…`);
   try {
-    const name = gitName(remote);
-    const show = (what: string) => session.setStatus({ state: "busy", text: `Cloning ${name} · ${what}` });
+    const show = (what: string) => shown?.detail(`cloning · ${what}`);
     show("connecting");
     const r = await git(into, ["clone", "--depth", String(CLONE_DEPTH), remote], {
       colors: false,
@@ -243,12 +258,14 @@ let switching = Promise.resolve();
  */
 function switchTo(url: URL) {
   openKey = keyOf(url);
+  // At once, over the last project's status: a switch can wait for one before it, and for startup.
+  const shown = session.activity(`Opening ${projectLabel(sourceOf(url))}…`);
   switching = switching
     .then(async () => {
       await session.started;
       clearConsole();
       const next = new VFS();
-      const loaded = await loadProject(url, next);
+      const loaded = await loadProject(url, next, shown);
       // Not in the middle of an install or a run starting: either would write into, or run, the next project.
       while (session.busy.run || session.busy.install) await new Promise((r) => setTimeout(r, 100));
       workspace.saveAll();
@@ -266,9 +283,12 @@ function switchTo(url: URL) {
       await startSaving(loaded);
       from = loaded.from;
       await pg.opened(from);
+      // Opened: what comes next (the install, the run) says so itself.
+      shown.done();
       await begin(config);
     })
-    .catch((e) => log("error", `[open] ${e}`));
+    .catch((e) => log("error", `[open] ${e}`))
+    .finally(() => shown.done());
   return switching;
 }
 

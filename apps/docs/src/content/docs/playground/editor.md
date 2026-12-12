@@ -82,9 +82,9 @@ The editor is where you write the project's files, with a file tree, tabs and a 
 
   </details>
 - Resizable panes
-- **Run status** (installing, running, exited) shows as a pill in the status bar, beside the server's port. An embed shows it as a toast over the panes, or in its bar with the [`status`](/reference/embed-api/) option.
+- **Run status** (installing, running, exited) shows as a pill in the status bar, beside the server's port. While something takes a while, it says how far along it is: opening a project (a GitHub repo's files, a clone's download), an install (`Installing · 45 of 210 packages`), starting the [VM](/guides/vm-bun/) (loading and booting the kernel, starting Bun, how much it has downloaded). An embed shows it as a toast over the panes, or in its bar with the [`status`](/reference/embed-api/) option.
 - <details>
-  <summary><strong>Status bar</strong> along the bottom: pane buttons, what the program is doing and its port, the open file's errors and cursor, format on save, install state and save state. [Zen mode](#zen-mode), the default, keeps only the pane buttons, a dot for what the program is doing, and Feedback, About and Privacy as icons.</summary>
+  <summary><strong>Status bar</strong> along the bottom: pane buttons, what the program is doing and its port, the open file's errors and cursor, format on save, install state and save state. [Zen mode](#zen-mode), the default, keeps only the pane buttons, a dot for what the program is doing (with its text while something is in progress), and Feedback, About and Privacy as icons.</summary>
 
   **Panes and the program**
 
@@ -152,7 +152,7 @@ The gear in the header opens **Settings**, a full-window page with its sections 
 
 ### Zen mode
 
-Zen mode is on by default. It keeps the header and the status bar to what you use while you work: the logo, the project, Run, and Local Bun, Share, Storage, Settings and the theme as icons above; the pane buttons, a dot for what the program is doing (its text in the tooltip; an error keeps it) and **Feedback**, **About** and **Privacy** as icons below. It leaves out:
+Zen mode is on by default. It keeps the header and the status bar to what you use while you work: the logo, the project, Run, and Local Bun, Share, Storage, Settings and the theme as icons above; the pane buttons, a dot for what the program is doing (its text in the tooltip; an error, and whatever is in progress, keep it) and **Feedback**, **About** and **Privacy** as icons below. It leaves out:
 
 - the auto-save, restart-on-save and fast-path toggles, and the Debug button (they stay in Settings; the status bar's bug shows the debugger);
 - **Docs**, GitHub and the keyboard button (the command palette has **Open the documentation** and **Keyboard shortcuts**), Run's menu (the palette has **Install dependencies**), and the visit's name next to the logo;

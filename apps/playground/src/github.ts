@@ -57,8 +57,9 @@ export async function repoFile(r: Repo, path: string): Promise<string | Uint8Arr
 /**
  * Loads a public GitHub repo (or a directory of it) into the VFS: one API call lists the tree, files come from
  * raw.githubusercontent.com. Both send CORS headers; codeload's tarballs don't. node_modules and .git are skipped.
+ * `onProgress`: the files fetched so far, of how many.
  */
-export async function loadRepo(vfs: VFS, r: Repo, log: Log): Promise<boolean> {
+export async function loadRepo(vfs: VFS, r: Repo, log: Log, onProgress?: (done: number, total: number) => void): Promise<boolean> {
   const name = label(r);
   const list = await listRepo(r);
   if (typeof list === "string") {
@@ -67,9 +68,15 @@ export async function loadRepo(vfs: VFS, r: Repo, log: Log): Promise<boolean> {
   }
   if (list.truncated) log("error", `[github] ${name}: GitHub cut the file list short, so some files are missing`);
   const prefix = r.dir ? `${r.dir}/` : "";
-  const files = await Promise.all(list.paths.map(async (path) => [path.slice(prefix.length), await repoFile(r, path)] as const)).catch(
-    (e) => void log("error", `[github] ${name}: ${e instanceof Error ? e.message : e}`),
-  );
+  let done = 0;
+  onProgress?.(0, list.paths.length);
+  const files = await Promise.all(
+    list.paths.map(async (path) => {
+      const data = await repoFile(r, path);
+      onProgress?.(++done, list.paths.length);
+      return [path.slice(prefix.length), data] as const;
+    }),
+  ).catch((e) => void log("error", `[github] ${name}: ${e instanceof Error ? e.message : e}`));
   if (!files) return false;
   vfs.clear();
   for (const [path, data] of files) vfs.write(path, data);

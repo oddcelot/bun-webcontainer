@@ -251,7 +251,7 @@ export function EmbedApp() {
           />
         </Tiling>
         <Show when={e.options.status === "toast"}>
-          <StatusToast status={app.session.status()} />
+          <StatusToast status={app.session.display()} />
         </Show>
       </div>
     </div>
@@ -308,7 +308,7 @@ function BarEnd() {
   return (
     <div class="controls end">
       <Show when={e.options.status === "bar"}>
-        <StatusPill status={s.status()} />
+        <StatusPill status={s.display()} />
       </Show>
       <Show when={e.mode() === "result"}>
         <button type="button" onClick={() => e.setMode("preview")}>

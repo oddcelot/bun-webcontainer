@@ -21,7 +21,7 @@ import { createShell } from "./shell";
 import { commandOf, entryOf, isShellCommand, type Command } from "./scripts";
 import { checkSupport } from "./support";
 import { createPreviews } from "./ui/previews";
-import { createSession, type Status } from "./ui/session";
+import { createSession, type Activity, type Status } from "./ui/session";
 import { createGit } from "./git/store";
 import { createWorkspace } from "./ui/workspace";
 import { VFS } from "@runbun/vfs";
@@ -111,6 +111,12 @@ export function createPlayground({ watch, localUrl, git }: { watch?: () => boole
   let remoteRunner: RemoteRunner | undefined;
   let local: LocalBun | undefined;
   let semver: Semver | undefined;
+  /** The step a runner on this machine or in the VM said the current job is at (RemoteRunner onPhase), in the status. */
+  let remotePhase: Activity | undefined;
+  const endRemotePhase = () => {
+    remotePhase?.done();
+    remotePhase = undefined;
+  };
 
   function log(level: string, text: string, partial = false) {
     terminal.log(level, text, partial);
@@ -245,6 +251,8 @@ export function createPlayground({ watch, localUrl, git }: { watch?: () => boole
       } catch (e) {
         log("error", String(e));
         return { state: "error", text: "Failed to start" };
+      } finally {
+        endRemotePhase();
       }
     });
   }
@@ -258,7 +266,11 @@ export function createPlayground({ watch, localUrl, git }: { watch?: () => boole
       const remote = runner;
       await session.task("install", "Installing…", async () => {
         log("sys", "[bun install]");
-        await remote.install();
+        try {
+          await remote.install();
+        } finally {
+          endRemotePhase();
+        }
       });
       return;
     }
@@ -269,14 +281,17 @@ export function createPlayground({ watch, localUrl, git }: { watch?: () => boole
     // A running server keeps running through an install, so the status goes back to what it was.
     await session.task("install", "Installing…", async () => {
       log("sys", "[bun install]");
+      const shown = session.activity("Installing…");
       try {
         // Lifecycle scripts run in workers of their own, next to a program that may be running.
         const local = runner;
         const run: ScriptRunner | undefined = local ? (script, cwd, env, out, timeout) => local.exec(script, cwd, env, out, timeout) : undefined;
-        const n = await bunInstall(vfs, semver!, log, { ...options, run });
+        const n = await bunInstall(vfs, semver!, log, { ...options, run, progress: (detail) => shown.detail(detail) });
         log("sys", `[bun install] ${n} packages installed`);
       } catch (e) {
         log("error", String(e));
+      } finally {
+        shown.done();
       }
     });
   }
@@ -309,6 +324,7 @@ export function createPlayground({ watch, localUrl, git }: { watch?: () => boole
         });
       } finally {
         testing = false;
+        endRemotePhase();
       }
       if (wasRunning && !stoppedTest) await startRun(lastEntry, lastArgs);
     } finally {
@@ -548,12 +564,18 @@ export function createPlayground({ watch, localUrl, git }: { watch?: () => boole
     log("sys", "[vm] starting real Bun in a Linux VM in this tab (beta). The first start downloads about 70 MB.");
     const started = performance.now();
     let vm: VmBun;
+    const shown = session.activity("Starting the VM…");
     try {
-      vm = await startVmBun((line) => console.debug(line));
+      vm = await startVmBun(
+        (line) => console.debug(line),
+        (detail) => shown.detail(detail),
+      );
     } catch (e) {
       setLocalState("lost");
       const fallback = browserOk ? " Runs stay in the browser." : "";
       return log("error", `[vm] couldn't start: ${e instanceof Error ? e.message : e}.${fallback}`);
+    } finally {
+      shown.done();
     }
     local = vm;
     setLocalInfo({ bun: vm.bun, sandbox: vm.sandbox, where: vm.where! });
@@ -617,6 +639,13 @@ export function createPlayground({ watch, localUrl, git }: { watch?: () => boole
       session.setStatus({ state: "running", text: `Running ${lastEntry}` });
     };
     runner.onStdinWait = (on) => terminal.reading(on);
+    // Native Bun installs before it runs: the status says so, and that the runner's terminal is asked first.
+    if (runner instanceof RemoteRunner)
+      runner.onPhase = (phase) => {
+        endRemotePhase();
+        if (phase === "install") remotePhase = session.activity("Installing…");
+        else if (phase === "approval") remotePhase = session.activity("Waiting for the runner's terminal…");
+      };
     if (runner instanceof Runner) runner.onStdinRaw = (on) => terminal.rawMode(on);
     runner.onPorts = (ports, shown) => {
       const had = session.previewPort();

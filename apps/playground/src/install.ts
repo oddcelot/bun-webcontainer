@@ -27,10 +27,16 @@ export function unlistedWasiBinding(optional: Record<string, string> | undefined
   return native ? [native.replace(/-(?:darwin|linux|win32)-.*$/, "-wasm32-wasi"), optional![native]] : undefined;
 }
 
-function resolveHost(vfs: VFS, semver: Semver): ResolveHost {
+/** `onPackage`: called as each package's metadata comes in while resolving (how many so far). */
+function resolveHost(vfs: VFS, semver: Semver, onPackage?: (n: number) => void): ResolveHost {
+  let fetched = 0;
   return {
     semver,
-    packument: async (name, range) => (await fetchPackument(name, range)) as Packument,
+    packument: async (name, range) => {
+      const doc = (await fetchPackument(name, range)) as Packument;
+      onPackage?.(++fetched);
+      return doc;
+    },
     async tarball(url) {
       const bytes = await fetchTarball(url);
       for (const { name, data } of untar(await gunzip(bytes))) {
@@ -188,8 +194,11 @@ function installedPaths(lock: ReturnType<typeof parseBunLock>): Set<string> {
  * trusted, whose scripts run although they are installed already.
  */
 export type InstallFlags = { ignoreScripts?: boolean; trusted?: string[] };
-/** `run`: how lifecycle scripts run (a worker each, runner.ts `exec`); without one (this browser can't run code) they are skipped. */
-export type InstallOptions = InstallFlags & { run?: ScriptRunner };
+/**
+ * `run`: how lifecycle scripts run (a worker each, runner.ts `exec`); without one (this browser can't run code) they are
+ * skipped. `progress`: what the install is at, for the status (`45 of 210 packages`).
+ */
+export type InstallOptions = InstallFlags & { run?: ScriptRunner; progress?: (detail: string) => void };
 
 /**
  * `bun install`. With a bun.lock that matches package.json, what it lists. Without one, or with one package.json has
@@ -197,7 +206,7 @@ export type InstallOptions = InstallFlags & { run?: ScriptRunner };
  * the bun.lock Bun would (native `bun install` takes it as is), and installs from that. Then the lifecycle scripts
  * (lifecycle.ts) through `run`, unless `ignoreScripts`.
  */
-export async function bunInstall(vfs: VFS, semver: Semver, log: Log, { run, ignoreScripts, trusted = [] }: InstallOptions = {}): Promise<number> {
+export async function bunInstall(vfs: VFS, semver: Semver, log: Log, { run, ignoreScripts, trusted = [], progress }: InstallOptions = {}): Promise<number> {
   // The registries and credentials of the project's .npmrc, for every fetch below.
   const npmrc = parseNpmrc(vfs.readText(".npmrc"));
   for (const w of npmrc.warnings) log("error", w);
@@ -215,7 +224,9 @@ export async function bunInstall(vfs: VFS, semver: Semver, log: Log, { run, igno
     log("log", stale.length ? `package.json changed ${stale.join(", ")}. Updating bun.lock` : "Resolving dependencies");
     const lockedRoot = old?.workspaces?.[""] as Record<string, Record<string, string> | undefined> | undefined;
     const lockedRanges = { ...lockedRoot?.devDependencies, ...lockedRoot?.optionalDependencies, ...lockedRoot?.dependencies };
-    const resolved = await resolveProject(pkg, resolveHost(vfs, semver), old ? lockedPackages(old.packages) : [], lockedRanges);
+    progress?.("resolving");
+    const host = resolveHost(vfs, semver, (n) => progress?.(`resolving · ${n} package${n === 1 ? "" : "s"}`));
+    const resolved = await resolveProject(pkg, host, old ? lockedPackages(old.packages) : [], lockedRanges);
     for (const p of resolved.problems) log("error", p);
     lock = writeBunLock(resolved);
     // A bun.lock without some of the dependencies would be wrong for native Bun too.
@@ -237,10 +248,11 @@ export async function bunInstall(vfs: VFS, semver: Semver, log: Log, { run, igno
   // A dependency's scripts run when it is installed, not again for one that already was.
   const placed = installedPaths(parseBunLock(lock));
   const before = new Set([...placed].filter((dir) => vfs.files.has(`${dir}/package.json`)));
-  const n = await installFromBunLock(vfs, lock, log);
+  const n = await installFromBunLock(vfs, lock, log, (done, of) => progress?.(`${done} of ${of} packages`));
   const total = n + (await installWasiBindings(vfs, lock, semver, log, placed));
   if (complete) for (const dir of pruneNodeModules(vfs, placed)) log("log", `- ${dir.replace(/^node_modules\//, "").replaceAll("/node_modules/", "/")}`);
   if (scripts) {
+    progress?.("lifecycle scripts");
     const { ok, blocked } = await runDependencyScripts(scripts, vfs, lock, new Set([...placed].filter((dir) => !before.has(dir) || trusted.includes(dir.split("node_modules/").pop()!))), log);
     if (ok) await runRootScripts(scripts, vfs, "after", log);
     if (blocked) log("log", blockedMessage(blocked));
