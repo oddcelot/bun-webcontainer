@@ -1,0 +1,50 @@
+diff --git a/dist/create-list-state/CMY_HpUr.js b/dist/create-list-state/CMY_HpUr.js
+index 5753cf5c87591a6e756e1566095468b0b0bfbfd2..28014c00788dc4bc48fdb4240b2b14823028a7df 100644
+--- a/dist/create-list-state/CMY_HpUr.js
++++ b/dist/create-list-state/CMY_HpUr.js
+@@ -479,13 +479,14 @@ function createListState(props) {
+ 		getSectionChildren: () => access(props.getSectionChildren),
+ 		factory
+ 	}, [() => props.filter]);
+-	const selectionManager = new SelectionManager(collection, selectionState);
+-	createEffect(() => {
+-		const focusedKey = selectionState.focusedKey();
+-		return focusedKey != null && !collection().getItem(focusedKey);
+-	}, (shouldReset) => {
+-		if (shouldReset) selectionState.setFocusedKey(void 0);
++	// runbun patch: a focused key whose item is gone reads as none. Clearing it from an effect that reads it was a
++	// write to its own source (Solid 2's EFFECT_WRITES_OWN_SOURCE), seen each time a menu closed.
++	const storedFocusedKey = selectionState.focusedKey;
++	selectionState.focusedKey = createMemo(() => {
++		const focusedKey = storedFocusedKey();
++		return focusedKey != null && !collection().getItem(focusedKey) ? void 0 : focusedKey;
+ 	});
++	const selectionManager = new SelectionManager(collection, selectionState);
+ 	return {
+ 		collection,
+ 		selectionManager: () => selectionManager
+diff --git a/dist/create-list-state/ZoQzWjVA.jsx b/dist/create-list-state/ZoQzWjVA.jsx
+index 37d36e2d94b2d6db69f05d08d078f8995c8742f2..e91fe1657d87e09e6a78a6f38bfd91c85fd3b2c2 100644
+--- a/dist/create-list-state/ZoQzWjVA.jsx
++++ b/dist/create-list-state/ZoQzWjVA.jsx
+@@ -479,13 +479,14 @@ function createListState(props) {
+ 		getSectionChildren: () => access(props.getSectionChildren),
+ 		factory
+ 	}, [() => props.filter]);
+-	const selectionManager = new SelectionManager(collection, selectionState);
+-	createEffect(() => {
+-		const focusedKey = selectionState.focusedKey();
+-		return focusedKey != null && !collection().getItem(focusedKey);
+-	}, (shouldReset) => {
+-		if (shouldReset) selectionState.setFocusedKey(void 0);
++	// runbun patch: a focused key whose item is gone reads as none. Clearing it from an effect that reads it was a
++	// write to its own source (Solid 2's EFFECT_WRITES_OWN_SOURCE), seen each time a menu closed.
++	const storedFocusedKey = selectionState.focusedKey;
++	selectionState.focusedKey = createMemo(() => {
++		const focusedKey = storedFocusedKey();
++		return focusedKey != null && !collection().getItem(focusedKey) ? void 0 : focusedKey;
+ 	});
++	const selectionManager = new SelectionManager(collection, selectionState);
+ 	return {
+ 		collection,
+ 		selectionManager: () => selectionManager
