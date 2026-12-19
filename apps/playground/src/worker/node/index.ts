@@ -14,7 +14,7 @@ import http, { https } from "./http";
 import net from "./net";
 import sqlite from "./sqlite";
 import nodeSqlite from "./nodeSqlite";
-import test from "./test";
+import test, { vitestModule } from "./test";
 import nodeTest from "./nodeTest";
 import ws from "./ws";
 import { BUN_PACKAGE_ALIASES, bunPackages } from "./bunPackages";
@@ -119,6 +119,9 @@ export const builtins: Record<string, object> = {
   "bun:sqlite": sqlite,
   test: nodeTest,
   "bun:test": test,
+  // Bun 1.5's own, installed or not: `vitest` behaves as Vitest where it and Jest differ; `@jest/globals` is bun:test.
+  vitest: vitestModule,
+  "@jest/globals": test,
   ws,
   ...bunPackages,
   worker_threads,
@@ -128,7 +131,7 @@ export const builtins: Record<string, object> = {
 export const NODE_PREFIXED = ["sqlite", "test"];
 
 /** npm packages Bun serves from its own modules, installed or not (bunPackages.ts): their keys in `builtins`. */
-const BUN_PACKAGES = new Set(["ws", ...Object.keys(bunPackages)]);
+const BUN_PACKAGES = new Set(["ws", "vitest", "@jest/globals", ...Object.keys(bunPackages)]);
 
 /**
  * The key in `builtins` of specifier `spec` (`fs`, `node:fs`, `bun:sqlite`, `node:sqlite`, and the packages Bun has

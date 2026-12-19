@@ -1,7 +1,7 @@
 import { charDiff, isUtf8Cont } from "./charDiff";
 import { fakeTimers, real, resetFakeTimers } from "./fakeTimers";
 import { dedent, serialize, SnapshotFile, withMatchers, type SnapshotCounts, type SnapshotIO } from "./snapshot";
-import { formatLog } from "../inspect";
+import { bunInspect, formatLog } from "../inspect";
 import { inspect, isDeepStrictEqual } from "./util";
 import type { TestOptions } from "../../testArgs";
 
@@ -10,9 +10,9 @@ import type { TestOptions } from "../../testArgs";
 
 type Fn = (done?: (err?: unknown) => void) => unknown;
 /** `body`: whether it was given a function (a `test.todo` without one doesn't run with `--todo`). */
-type Case = { kind: "case"; name: string; fn: Fn; body: boolean; mode: Mode; timeout: number; failing: boolean };
-/** What `test.skip.failing` and friends have said so far: the mode, and `.failing`. `.concurrent` and `.serial` change nothing here (tests run in turn). */
-type Flags = { mode: Mode; failing: boolean };
+type Case = { kind: "case"; name: string; fn: Fn; body: boolean; mode: Mode; timeout: number; failing: boolean; vitest: boolean };
+/** What `test.skip.failing` and friends have said so far: the mode, and `.failing`; `vitest`: the function is `"vitest"`'s (test.ts vitestModule). `.concurrent` and `.serial` change nothing here (tests run in turn). */
+type Flags = { mode: Mode; failing: boolean; vitest: boolean };
 type Suite = { kind: "suite"; name: string; parent?: Suite; items: (Suite | Case)[]; mode: Mode; hooks: Record<Hook, Fn[]> };
 type Mode = "run" | "skip" | "todo" | "only";
 type Hook = "beforeAll" | "beforeEach" | "afterEach" | "afterAll";
@@ -49,6 +49,10 @@ function pretty(v: unknown, ind = "", seen: unknown[] = [], forDiff = false): st
   if (typeof v !== "object" || v === null) return typeof v === "function" ? `[Function: ${v.name || "(anonymous)"}]` : String(v);
   if (v instanceof Asym) return v.label;
   if (seen.includes(v)) return "[Circular]";
+  // Bun prints these three by what `toJSON()` gives (URLSearchParams) or as empty (Headers, URL).
+  if (v instanceof URLSearchParams) return JSON.stringify(paramsJSON(v));
+  if (v instanceof Headers) return "Headers {}";
+  if (v instanceof URL) return "URL {}";
   const proto = Object.getPrototypeOf(v);
   const isArr = Array.isArray(v);
   if (!isArr && proto !== Object.prototype && proto !== null) return inspect(v, { depth: 2 });
@@ -298,6 +302,16 @@ class Asym {
   ) {}
 }
 
+/** Bun's `URLSearchParams#toJSON()`: each name once, its values an array if it has several. */
+function paramsJSON(p: URLSearchParams): Record<string, string | string[]> {
+  const out: Record<string, string | string[]> = {};
+  for (const k of new Set(p.keys())) {
+    const all = p.getAll(k);
+    out[k] = all.length > 1 ? all : all[0];
+  }
+  return out;
+}
+
 function equals(a: unknown, b: unknown, strict = false): boolean {
   if (a instanceof Asym) return a.test(b);
   if (b instanceof Asym) return b.test(a);
@@ -306,6 +320,10 @@ function equals(a: unknown, b: unknown, strict = false): boolean {
   if (strict && Object.getPrototypeOf(a) !== Object.getPrototypeOf(b)) return false;
   if (Array.isArray(a) !== Array.isArray(b)) return false;
   if (a instanceof Date || a instanceof RegExp || a instanceof Map || a instanceof Set || ArrayBuffer.isView(a)) return isDeepStrictEqual(a, b, false);
+  // As Bun compares them: by their entries (a name's values in order, names in any order), or by `href`.
+  if (a instanceof URLSearchParams || b instanceof URLSearchParams) return a instanceof URLSearchParams && b instanceof URLSearchParams && equals(paramsJSON(a), paramsJSON(b), strict);
+  if (a instanceof Headers || b instanceof Headers) return a instanceof Headers && b instanceof Headers && equals(Object.fromEntries(a), Object.fromEntries(b), strict);
+  if (a instanceof URL || b instanceof URL) return a instanceof URL && b instanceof URL && a.href === b.href;
   if (a instanceof Error && b instanceof Error && (a.message !== b.message || a.name !== b.name)) return false;
   const keys = (o: object) => Object.keys(o).filter((k) => strict || (o as Record<string, unknown>)[k] !== undefined);
   const ka = keys(a);
@@ -313,6 +331,9 @@ function equals(a: unknown, b: unknown, strict = false): boolean {
   if (ka.length !== kb.length) return false;
   return ka.every((k) => k in b && equals((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k], strict));
 }
+
+/** `expect.arrayContaining`: `v` is an array with an equal of each of `a`. */
+const containsAll = (v: unknown, a: unknown[]) => Array.isArray(v) && a.every((x) => v.some((y) => equals(y, x)));
 
 /** `toMatchObject`: every property of `sub` is in `obj` (recursively), arrays element by element. */
 function subset(obj: unknown, sub: unknown): boolean {
@@ -324,8 +345,13 @@ function subset(obj: unknown, sub: unknown): boolean {
 
 // ---- matchers ----
 
-type Result = { pass: boolean; expected?: unknown; received?: unknown; label?: string; rlabel?: string; diff?: boolean; noArg?: boolean; custom?: { args?: string; message: string } };
-type Ctx = { mode?: "resolves" | "rejects"; not?: boolean };
+/**
+ * What a matcher found. `message` (with `args`, the signature's arguments): the whole text after the signature, as
+ * the matchers whose report Bun words itself print it; else it is built from `expected`/`received` and `label`.
+ */
+type Result = { pass: boolean; expected?: unknown; received?: unknown; label?: string; rlabel?: string; diff?: boolean; noArg?: boolean; custom?: { args?: string; message: string }; args?: string; message?: string };
+/** `name`: the matcher's own name (`toThrow` for `toThrowError`), as its signature prints it. */
+type Ctx = { mode?: "resolves" | "rejects"; not?: boolean; name?: string };
 const num = (v: unknown, name: string) => {
   if (typeof v !== "number" && typeof v !== "bigint") throw new TypeError(`expect(received).${name}(): received value must be a number or bigint`);
   return v;
@@ -333,12 +359,107 @@ const num = (v: unknown, name: string) => {
 const isObject = (v: unknown) => typeof v === "object" && v !== null;
 const lenOf = (v: unknown) => (v as { length?: number } | null)?.length;
 
-type Call = { args: unknown[] };
-const callsOf = (v: unknown): Call[] => {
-  const m = (v as { mock?: { calls: unknown[][] } } | null)?.mock;
-  if (!m) throw new TypeError("expect(received): received value must be a mock or spy function");
-  return m.calls.map((args) => ({ args }));
+/** A value in a matcher's message, as Bun's console prints it (`[ 1, "a" ]`, objects over lines). */
+const show = (v: unknown) => bunInspect(v);
+/** The signature of the matcher `ctx` runs, with `args` between the parentheses. */
+const sigOf = (ctx: Ctx, args: string) => `expect(received)${ctx.not ? ".not" : ""}.${ctx.name}(${args})`;
+
+type MockState = { calls: unknown[][]; results: { type: string; value: unknown }[]; settledResults: { type: string; value: unknown }[]; invocationCallOrder: number[] };
+const isMock = (v: unknown): v is { mock: MockState } => typeof v === "function" && isObject((v as { mock?: unknown }).mock);
+/** A mock's state; Bun's errors for anything else (`with`: the matchers that take arguments word theirs as a matcher error). */
+function mockOf(v: unknown, ctx: Ctx, args = ""): MockState {
+  if (isMock(v)) return v.mock;
+  if (!args) throw new ExpectError(`Expected value must be a mock function: ${show(v)}`);
+  throw new ExpectError(`${sigOf(ctx, args)}\n\nMatcher error: received value must be a mock function\nReceived: ${show(v)}`);
+}
+const callsOf = (v: unknown, ctx: Ctx = { name: "toHaveBeenCalled" }) => mockOf(v, ctx).calls;
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+/** Bun's list of each call's arguments (or each value), numbered, when no single one compares. */
+const callList = (expected: unknown, values: unknown[]) => `    Expected: ${show(expected)}\n    Received:\n${values.map((v, i) => `              ${i + 1}: ${show(v)}`).join("\n")}\n`;
+
+/** `toHaveBeenCalledWith` and the matchers like it: arguments `a` against the calls of `r`. */
+function calledWith(kind: "any" | "last" | "nth" | "once") {
+  const args = kind === "nth" ? "n, ...expected" : "...expected";
+  return (r: unknown, ...rest: unknown[]) =>
+    (ctx: Ctx): Result => {
+      const calls = mockOf(r, ctx, args).calls;
+      const n = kind === "nth" ? Number(rest[0]) : 0;
+      const a = kind === "nth" ? rest.slice(1) : rest;
+      const pick = kind === "last" ? calls.at(-1) : kind === "nth" ? calls[n - 1] : calls[0];
+      const pass = kind === "any" ? calls.some((c) => equals(c, a)) : kind === "once" ? calls.length === 1 && equals(calls[0], a) : pick !== undefined && equals(pick, a);
+      let message: string;
+      if (ctx.not) {
+        const what = { any: "Expected mock function not to have been called with", last: "Expected last call not to be with", nth: `Expected call #${n} not to be with`, once: "Expected mock function not to have been called exactly once with" }[kind];
+        message = `${what}: ${show(a)}\nBut it was.`;
+      } else if (kind === "nth" && pick === undefined) message = `The mock function was called ${plural(calls.length, "time")}, but call ${n} was requested.`;
+      else if (!calls.length) message = `Expected: ${show(a)}\nBut it was not called.`;
+      else if (kind === "any" && calls.length > 1) message = `${callList(a, calls)}\n    Number of calls: ${calls.length}\n`;
+      else if (kind === "once" && calls.length > 1) message = `${callList(a, calls)}\n    Expected number of calls: 1\n    Received number of calls: ${calls.length}\n`;
+      else message = `${kind === "nth" ? `Call #${n}:\n` : ""}${diff(a, pick)}\n`;
+      return { pass, args, message };
+    };
+}
+
+/** `toHaveBeenCalledBefore` / `toHaveBeenCalledAfter`: by the first calls' places among all mocks' calls. */
+function calledOrder(before: boolean) {
+  return (r: unknown, e: unknown) =>
+    (ctx: Ctx): Result => {
+      const mr = mockOf(r, ctx, "expected");
+      if (!isMock(e)) throw new ExpectError(`${sigOf(ctx, "expected")}\n\nMatcher error: expected value must be a mock function\nExpected: ${show(e)}`);
+      const fr = mr.invocationCallOrder[0];
+      const fe = e.mock.invocationCallOrder[0];
+      const pass = fr !== undefined && fe !== undefined && (before ? fr < fe : fr > fe);
+      const at = (i: number | undefined) => (i === undefined ? "(no calls)" : `invocation ${i}`);
+      const message = `Expected the first call of received ${ctx.not ? "not " : ""}to be ${before ? "before" : "after"} the first call of expected\n\nFirst call of received: ${at(fr)}\nFirst call of expected: ${at(fe)}\n`;
+      return { pass, args: "expected", message };
+    };
+}
+
+/** The values a mock's calls resolved to (or returned, not being promises), and how many calls it had. */
+const resolvedOf = (r: unknown, ctx: Ctx, args: string) => {
+  const m = mockOf(r, ctx, args);
+  return { settled: m.settledResults, values: m.settledResults.filter((s) => s.type === "fulfilled").map((s) => s.value), calls: m.calls.length };
 };
+
+/** `toHaveResolved` / `toHaveResolvedTimes`: the count, its comparison lined up as Bun does. */
+function resolvedCount(r: unknown, ctx: Ctx, op: string, want: number | undefined) {
+  const { values, calls } = resolvedOf(r, ctx, want === undefined ? "" : "expected");
+  const pass = want === undefined ? values.length >= 1 : values.length === want;
+  const shown = ctx.not ? (want === undefined ? "< 1" : `!= ${want}`) : op;
+  const pad = " ".repeat(shown.indexOf(" ") + 1);
+  const message = `Expected number of resolved calls: ${shown}\nReceived number of resolved calls: ${pad}${values.length}\nReceived number of calls:          ${pad}${calls}\n`;
+  return { pass, args: want === undefined ? "" : "expected", message };
+}
+
+/** The type names `toBeTypeOf` takes. */
+const TYPES = ["function", "object", "bigint", "boolean", "number", "string", "symbol", "undefined"];
+
+/** `toThrow`: what was expected of the error (by `e`), against `err` (or the function's return value if it didn't throw). */
+function thrownResult(e: unknown, threw: boolean, err: unknown, ctx: Ctx, returned: string): Result {
+  const msg = isObject(err) && "message" in (err as object) ? String((err as Error).message) : String(err);
+  const kind = e === undefined ? "any" : typeof e === "string" ? "substring" : e instanceof RegExp ? "pattern" : typeof e === "function" ? "constructor" : "message";
+  const expectedMessage = kind === "message" ? String((e as { message?: unknown })?.message) : "";
+  const pass =
+    threw &&
+    (kind === "any" ||
+      (kind === "substring" ? msg.includes(e as string) : kind === "pattern" ? (e as RegExp).test(msg) : kind === "constructor" ? err instanceof (e as Function) : msg === expectedMessage));
+  const not = ctx.not ? "not " : "";
+  const head =
+    kind === "substring" ? `Expected substring: ${not}${show(e)}` : kind === "pattern" ? `Expected pattern: ${not}${show(e)}` : kind === "constructor" ? `Expected constructor: ${not}${(e as Function).name}` : `Expected message: ${not}${show(expectedMessage)}`;
+  const args = kind === "any" ? "" : "expected";
+  let message: string;
+  if (ctx.not) {
+    if (kind === "any") message = err instanceof Error ? `Error name: ${show(err.name)}\nError message: ${show(err.message)}\n` : `Thrown value: ${show(err)}\n`;
+    else if (kind === "message") message = `${head}\n`;
+    else message = `${head}${kind === "constructor" ? "\n" : ""}\nReceived message: ${show(msg)}\n`;
+  } else if (!threw) message = `${kind === "any" ? "" : `${head}\n\n`}Received function did not throw\nReceived value: ${returned}\n`;
+  else if (kind === "constructor") message = `${head}\nReceived constructor: ${(err as { constructor?: { name?: string } })?.constructor?.name}\n\nReceived message: ${show(msg)}\n`;
+  else message = `${head}\nReceived message: ${show(msg)}\n`;
+  return { pass, args, message };
+}
+
+const isThenable = (v: unknown): v is PromiseLike<unknown> => (typeof v === "object" || typeof v === "function") && v !== null && typeof (v as { then?: unknown }).then === "function";
 
 const matchers: Record<string, (r: any, ...a: any[]) => Result | ((ctx: Ctx) => Result | Promise<Result>)> = {
   // Two values that aren't objects print as Bun's diff does (`Expected:`/`Received:`, or lines for multi-line strings).
@@ -372,34 +493,119 @@ const matchers: Record<string, (r: any, ...a: any[]) => Result | ((ctx: Ctx) => 
   },
   toMatch: (r, e) => ({ pass: typeof r === "string" && (e instanceof RegExp ? e.test(r) : r.includes(e)), expected: e, received: r, label: "Expected to match" }),
   toMatchObject: (r, e) => ({ pass: subset(r, e), expected: e, received: r, diff: isObject(e) }),
+  // A function that returns a promise (an async one) throws when the promise rejects: the matcher's promise settles
+  // then (Bun 1.5), and the test waits for it even if nothing awaits it.
   toThrow: (r, e) => (ctx) => {
-    let threw = false;
-    let err: unknown;
-    if (ctx.mode === "rejects") (threw = true), (err = r);
-    else {
-      if (typeof r !== "function") throw new TypeError("expect(received).toThrow(): received value must be a function");
-      try {
-        r();
-      } catch (x) {
-        (threw = true), (err = x);
-      }
+    if (ctx.mode === "rejects") return thrownResult(e, true, r, ctx, "");
+    if (typeof r !== "function") throw new ExpectError("Expected value must be a function");
+    let returned: unknown;
+    try {
+      returned = r();
+    } catch (x) {
+      return thrownResult(e, true, x, ctx, "");
     }
-    const msg = (err as Error | undefined)?.message ?? String(err);
-    const ok =
-      threw &&
-      (e === undefined ||
-        (typeof e === "string" ? msg.includes(e) : e instanceof RegExp ? e.test(msg) : typeof e === "function" ? err instanceof e : e instanceof Error ? msg === e.message : equals(err, e)));
-    return { pass: ok, expected: e, received: threw ? err : "function did not throw", label: e === undefined ? "Expected to throw" : "Expected to throw" };
+    if (isThenable(returned))
+      return Promise.resolve(returned).then(
+        () => thrownResult(e, false, undefined, ctx, "Promise { <resolved> }"),
+        (x) => thrownResult(e, true, x, ctx, ""),
+      );
+    return thrownResult(e, false, undefined, ctx, show(returned));
   },
-  toHaveBeenCalled: (r) => ({ pass: callsOf(r).length > 0, received: callsOf(r).length, label: "Expected number of calls >= 1\nReceived number of calls" }),
-  toHaveBeenCalledTimes: (r, e) => ({ pass: callsOf(r).length === e, expected: e, received: callsOf(r).length, label: "Expected number of calls", rlabel: "Received number of calls" }),
-  toHaveBeenCalledWith: (r, ...a) => ({ pass: callsOf(r).some((c) => equals(c.args, a)), expected: a, received: callsOf(r).map((c) => c.args), diff: false }),
-  toHaveBeenLastCalledWith: (r, ...a) => ({ pass: equals(callsOf(r).at(-1)?.args, a), expected: a, received: callsOf(r).at(-1)?.args }),
-  toHaveBeenNthCalledWith: (r, n, ...a) => ({ pass: equals(callsOf(r)[n - 1]?.args, a), expected: a, received: callsOf(r)[n - 1]?.args }),
+  toHaveBeenCalled: (r) => (ctx) => {
+    const n = callsOf(r, ctx).length;
+    return { pass: n > 0, args: "", message: `Expected number of calls: ${ctx.not ? "0" : ">= 1"}\nReceived number of calls: ${n}\n` };
+  },
+  toHaveBeenCalledTimes: (r, e) => (ctx) => {
+    const n = callsOf(r, ctx).length;
+    return { pass: n === e, args: "expected", message: `Expected number of calls: ${ctx.not ? "not " : ""}${e}\nReceived number of calls: ${n}\n` };
+  },
+  toHaveBeenCalledWith: calledWith("any"),
+  toHaveBeenLastCalledWith: calledWith("last"),
+  toHaveBeenNthCalledWith: calledWith("nth"),
+  toHaveBeenCalledExactlyOnceWith: calledWith("once"),
+  toHaveBeenCalledBefore: calledOrder(true),
+  toHaveBeenCalledAfter: calledOrder(false),
+  toBeTypeOf: (r, t) => (ctx) => {
+    if (!TYPES.includes(t)) throw new TypeError(`toBeTypeOf() requires a valid type string argument ('${TYPES.join("', '")}')`);
+    const type = r === null ? "object" : typeof r;
+    return { pass: type === t, args: "", message: `Expected type: ${ctx.not ? "not " : ""}${show(t)}\nReceived type: ${show(type)}\nReceived value: ${show(r)}\n` };
+  },
+  toBePositive: (r) => ({ pass: typeof r === "number" && r > 0, args: "", message: `Received: ${show(r)}\n` }),
+  toBeNegative: (r) => ({ pass: typeof r === "number" && r < 0, args: "", message: `Received: ${show(r)}\n` }),
+  toHaveResolved: (r) => (ctx) => resolvedCount(r, ctx, ">= 1", undefined),
+  toHaveResolvedTimes: (r, n) => (ctx) => resolvedCount(r, ctx, `== ${n}`, n),
+  toHaveResolvedWith: (r, e) => (ctx) => {
+    const { settled, values, calls } = resolvedOf(r, ctx, "expected");
+    const pass = values.some((v) => equals(v, e));
+    let message: string;
+    if (ctx.not) message = `Expected mock function not to have resolved with: ${show(e)}\n`;
+    else if (!calls) message = `Expected: ${show(e)}\nBut it was not called.`;
+    else if (calls === 1 && values.length === 1) message = `Expected: ${show(e)}\nReceived: ${show(values[0])}`;
+    else {
+      // Every call, a rejected one with its error.
+      const each = settled.map((s, i) => `              ${i + 1}: ${s.type === "rejected" ? `function call rejected with: ${failure(s.value)}` : show(s.value)}`);
+      message = `    Expected: ${show(e)}\n    Received:\n${each.join("\n")}\n\n    Number of resolved calls: ${values.length}\n    Number of calls:          ${calls}\n`;
+    }
+    return { pass, args: "expected", message };
+  },
+  toHaveLastResolvedWith: (r, e) => (ctx) => {
+    const { settled } = resolvedOf(r, ctx, "expected");
+    const last = settled.at(-1);
+    const pass = last?.type === "fulfilled" && equals(last.value, e);
+    let message: string;
+    if (ctx.not) message = `The last call was expected not to resolve with: ${show(e)}\nBut it did.\n`;
+    else if (!last) message = "The mock function was not called.";
+    else message = `The last call:\nExpected: ${show(e)}\nReceived: ${show(last.value)}`;
+    return { pass, args: "expected", message };
+  },
+  toHaveNthResolvedWith: (r, n, e) => (ctx) => {
+    const { settled } = resolvedOf(r, ctx, "n, expected");
+    const call = settled[n - 1];
+    const pass = call?.type === "fulfilled" && equals(call.value, e);
+    let message: string;
+    if (ctx.not) message = `Call ${n} was expected not to resolve with: ${show(e)}\nBut it did.\n`;
+    else if (!call) message = `The mock function was called ${plural(settled.length, "time")}, but call ${n} was requested.\n`;
+    else if (call.type === "rejected") message = `Call ${n} rejected with: ${failure(call.value)}\n`;
+    else message = `Call ${n}:\nExpected: ${show(e)}\nReceived: ${show(call.value)}`;
+    return { pass, args: "n, expected", message };
+  },
 };
 matchers.toBeTrue = (r) => ({ pass: r === true, expected: true, received: r });
 matchers.toBeFalse = (r) => ({ pass: r === false, expected: false, received: r });
-matchers.toHaveBeenCalledOnce = (r) => matchers.toHaveBeenCalledTimes(r, 1);
+matchers.toHaveBeenCalledOnce = (r) => (ctx) => {
+  const n = callsOf(r, ctx).length;
+  return { pass: n === 1, args: "expected", message: `Expected number of calls: ${ctx.not ? "not " : ""}1\nReceived number of calls: ${n}\n` };
+};
+/** jest-extended's object matchers: own keys (`toContainAllKeys`: exactly those) and own values, compared as `toEqual` does. */
+const keysOf = (v: unknown) => (isObject(v) ? Object.keys(v as object) : []);
+const valuesOf = (v: unknown) => (isObject(v) ? Object.values(v as object) : []);
+const hasKey = (r: unknown, k: unknown) => isObject(r) && Object.hasOwn(r as object, k as PropertyKey);
+const hasValue = (r: unknown, v: unknown) => valuesOf(r).some((x) => equals(x, v));
+const containing = (what: string, pass: boolean, e: unknown, received: unknown) => (ctx: Ctx): Result => ({
+  pass,
+  args: "expected",
+  message: `Expected to ${ctx.not ? "not " : ""}${what}: ${show(e)}\nReceived: ${show(received)}\n`,
+});
+Object.assign(matchers, {
+  toContainKey: (r: unknown, k: unknown) => containing("contain", hasKey(r, k), k, r),
+  toContainKeys: (r: unknown, ks: unknown[]) => containing("contain", [...ks].every((k) => hasKey(r, k)), ks, r),
+  toContainAllKeys: (r: unknown, ks: unknown[]) => containing("contain all keys", keysOf(r).length === ks.length && ks.every((k) => hasKey(r, k)), ks, keysOf(r)),
+  toContainAnyKeys: (r: unknown, ks: unknown[]) => containing("contain", [...ks].some((k) => hasKey(r, k)), ks, r),
+  toContainValue: (r: unknown, v: unknown) => containing("contain", hasValue(r, v), v, r),
+  toContainValues: (r: unknown, vs: unknown[]) => containing("contain", [...vs].every((v) => hasValue(r, v)), vs, r),
+  toContainAllValues: (r: unknown, vs: unknown[]) =>
+    containing("contain all values", valuesOf(r).length === vs.length && vs.every((v) => hasValue(r, v)) && valuesOf(r).every((x) => vs.some((v) => equals(x, v))), vs, r),
+  toContainAnyValues: (r: unknown, vs: unknown[]) => containing("contain any of the following values", [...vs].some((v) => hasValue(r, v)), vs, r),
+});
+/** Other names of matchers, which print the matcher's own name in their signature. */
+const ALIASES: Record<string, string> = {
+  toThrowError: "toThrow",
+  toBeCalled: "toHaveBeenCalled",
+  toBeCalledTimes: "toHaveBeenCalledTimes",
+  toBeCalledWith: "toHaveBeenCalledWith",
+  lastCalledWith: "toHaveBeenLastCalledWith",
+  nthCalledWith: "toHaveBeenNthCalledWith",
+};
 const returnsOf = (v: unknown) => {
   callsOf(v);
   return (v as { mock: { results: { type: string; value: unknown }[] } }).mock.results.filter((x) => x.type === "return").map((x) => x.value);
@@ -499,16 +705,25 @@ matchers.toMatchInlineSnapshot = snapshotMatcher("toMatchInlineSnapshot");
 /** `bun test --update-snapshots`: new values replace the snapshots that differ. */
 let update = false;
 
+/** Matcher promises nothing awaited yet, of the test running now: it waits for them before it ends (Bun 1.5). */
+let pendingChecks: Promise<unknown>[] = [];
+
 function check(name: string, recv: unknown, args: unknown[], not: boolean, ctx: Ctx): void | Promise<void> {
   expectCalls++;
   testAssertions++;
+  name = ALIASES[name] ?? name;
   const res = matchers[name](recv, ...args);
-  const out = typeof res === "function" ? res({ ...ctx, not }) : res;
-  return out instanceof Promise ? out.then((r) => verdict(name, args, not, ctx, r)) : verdict(name, args, not, ctx, out);
+  const out = typeof res === "function" ? res({ ...ctx, not, name }) : res;
+  if (!(out instanceof Promise)) return verdict(name, args, not, ctx, out);
+  const settled = out.then((r) => verdict(name, args, not, ctx, r));
+  // Handled here, so one nobody awaits isn't an unhandled rejection: the test reports it.
+  if (!ctx.mode) pendingChecks.push(settled.then(() => undefined, (e: unknown) => ({ failed: e })));
+  return settled;
 }
 
 function verdict(name: string, args: unknown[], not: boolean, ctx: Ctx, res: Result) {
   if (res.pass !== not) return;
+  if (res.message !== undefined) throw new ExpectError(`${sigOf({ not, name }, res.args ?? "")}\n\n${res.message}`);
   // A matcher of expect.extend fails with its message alone (Bun 1.5); the built-in ones with their signature first.
   if (res.custom) throw new ExpectError(res.custom.args === undefined ? res.custom.message : `expect(received).${name}(${res.custom.args})\n\n${res.custom.message}`);
   const sig = `expect(${ctx.mode ? `received).${ctx.mode}` : "received)"}${not ? ".not" : ""}.${name}(${args.length ? "expected" : ""})`;
@@ -537,7 +752,7 @@ function makeExpect(actual: unknown, not = false, mode?: Ctx["mode"]): object {
         if (name === "not") return makeExpect(actual, !not, mode);
         if (name === "resolves" || name === "rejects") return makeExpect(actual, not, name);
         if (name === "then") return undefined;
-        if (!(name in matchers)) throw new TypeError(`expect(...).${name} is not supported here`);
+        if (!(name in matchers) && !(name in ALIASES)) throw new TypeError(`expect(...).${name} is not supported here`);
         return (...args: unknown[]) => {
           if (!mode) return check(name, actual, args, not, {});
           return Promise.resolve(actual).then(
@@ -613,36 +828,75 @@ const expect = Object.assign((actual: unknown) => makeExpect(actual) as Record<s
   assertions: (n: number) => void (expectedAssertions = n),
   hasAssertions: () => void (needAssertions = true),
   objectContaining: (o: object) => new Asym("ObjectContaining", (v) => subset(v, o)),
-  arrayContaining: (a: unknown[]) => new Asym("ArrayContaining", (v) => Array.isArray(v) && a.every((x) => v.some((y) => equals(y, x)))),
+  arrayContaining: (a: unknown[]) => new Asym("ArrayContaining", (v) => containsAll(v, a)),
   stringContaining: (s: string) => new Asym(`StringContaining ${JSON.stringify(s)}`, (v) => typeof v === "string" && v.includes(s)),
-  stringMatching: (re: RegExp) => new Asym(`StringMatching ${re}`, (v) => typeof v === "string" && re.test(v)),
+  // A string is a pattern too (`new RegExp`), printed as the string.
+  stringMatching: (re: RegExp | string) => new Asym(`StringMatching ${typeof re === "string" ? JSON.stringify(re) : re}`, (v) => typeof v === "string" && new RegExp(re).test(v)),
+  /** `expect.not.objectContaining(…)` and the like: what the matcher doesn't match. */
+  not: {
+    objectContaining: (o: object) => new Asym("ObjectNotContaining", (v) => !subset(v, o)),
+    arrayContaining: (a: unknown[]) => new Asym("ArrayNotContaining", (v) => !containsAll(v, a)),
+    stringContaining: (s: string) => new Asym(`StringNotContaining ${JSON.stringify(s)}`, (v) => typeof v === "string" && !v.includes(s)),
+    stringMatching: (re: RegExp | string) => new Asym(`StringNotMatching ${typeof re === "string" ? JSON.stringify(re) : re}`, (v) => typeof v === "string" && !new RegExp(re).test(v)),
+  },
 });
+
+/** `expectTypeOf(…)`: only the type checker looks at it; every member and call is the same no-op. */
+const typeAssertion: object = new Proxy(function () {}, { get: (_, k) => (k === "then" ? undefined : typeAssertion), apply: () => typeAssertion });
+const expectTypeOf = (_?: unknown) => typeAssertion;
 
 // ---- mocks ----
 
+type Settled = { type: "incomplete" | "fulfilled" | "rejected"; value: unknown };
 type MockFn = ((...args: any[]) => any) & {
-  mock: { calls: unknown[][]; results: { type: "return" | "throw"; value: unknown }[]; instances: unknown[]; lastCall?: unknown[] };
+  mock: {
+    calls: unknown[][];
+    results: { type: "return" | "throw"; value: unknown }[];
+    /** What each call's promise settled to (a value that isn't one: fulfilled at once), as Vitest has it. */
+    settledResults: Settled[];
+    instances: unknown[];
+    /** Each call's place among all mocks' calls, from 1. */
+    invocationCallOrder: number[];
+    lastCall?: unknown[];
+  };
   [k: string]: any;
 };
+
+/** Every mock and spy made, for `clearAllMocks` & co. and Vitest's clearing before each test. */
+const allMocks = new Set<MockFn>();
+const allSpies = new Set<MockFn>();
+let invocations = 0;
+const freshState = (): MockFn["mock"] => ({ calls: [], results: [], settledResults: [], instances: [], invocationCallOrder: [] });
 
 function mock<T extends (...args: any[]) => any>(impl?: T): MockFn {
   let current: Function | undefined = impl;
   const once: Function[] = [];
   const fn = function (this: unknown, ...args: unknown[]) {
-    fn.mock.calls.push(args);
-    fn.mock.instances.push(this);
-    fn.mock.lastCall = args;
+    const state = fn.mock;
+    state.calls.push(args);
+    state.instances.push(this);
+    state.invocationCallOrder.push(++invocations);
+    state.lastCall = args;
+    const settled: Settled = { type: "incomplete", value: undefined };
+    state.settledResults.push(settled);
     try {
       const value = (once.shift() ?? current)?.apply(this, args);
-      fn.mock.results.push({ type: "return", value });
+      state.results.push({ type: "return", value });
+      if (isThenable(value))
+        value.then(
+          (v) => Object.assign(settled, { type: "fulfilled", value: v }),
+          (e) => Object.assign(settled, { type: "rejected", value: e }),
+        );
+      else Object.assign(settled, { type: "fulfilled", value });
       return value;
     } catch (e) {
-      fn.mock.results.push({ type: "throw", value: e });
+      state.results.push({ type: "throw", value: e });
       throw e;
     }
   } as MockFn;
-  fn.mock = { calls: [], results: [], instances: [] };
-  const clear = () => ((fn.mock = { calls: [], results: [], instances: [] }), fn);
+  fn.mock = freshState();
+  allMocks.add(fn);
+  const clear = () => ((fn.mock = freshState()), fn);
   Object.assign(fn, {
     mockClear: clear,
     mockReset: () => (clear(), (current = undefined), (once.length = 0), fn),
@@ -665,10 +919,20 @@ function spyOn<T extends object>(obj: T, key: keyof T & string): MockFn {
     return orig.apply(this, a);
   });
   const restore = spy.mockRestore;
-  spy.mockRestore = () => ((obj[key] = orig as T[keyof T & string]), restore());
+  spy.mockRestore = () => (allSpies.delete(spy), (obj[key] = orig as T[keyof T & string]), restore());
   obj[key] = spy as unknown as T[keyof T & string];
+  allSpies.add(spy);
   return spy;
 }
+
+/** `jest.clearAllMocks()` and the like, over every mock made (`restoreAllMocks`: the spies put back). */
+const clearAllMocks = () => void allMocks.forEach((m) => m.mockClear());
+const mockHelpers = {
+  clearAllMocks,
+  resetAllMocks: () => void allMocks.forEach((m) => m.mockReset()),
+  restoreAllMocks: () => void [...allSpies].forEach((m) => m.mockRestore()),
+  isMockFunction: (v: unknown) => typeof v === "function" && allMocks.has(v as MockFn),
+};
 /** The path of the project file whose code is running (the first frame the stacks don't hide), for resolving a relative specifier. */
 function callerPath(): string {
   for (const line of (new Error().stack ?? "").split("\n")) {
@@ -683,22 +947,27 @@ mock.module = (spec: string, factory: () => object) => {
   if (!g.__mockModule) throw new Error("mock.module() is not supported here");
   g.__mockModule(spec, callerPath(), factory());
 };
-const jest = { fn: mock, spyOn, mock: mock.module, ...fakeTimers };
-const vi = { fn: mock, spyOn, mock: mock.module, ...fakeTimers };
+const jest = { fn: mock, spyOn, mock: mock.module, ...mockHelpers, ...fakeTimers };
+const vi = { fn: mock, spyOn, mock: mock.module, ...mockHelpers, ...fakeTimers };
 
 // ---- registration ----
+
+/** A value in a title (`%o`, `%p`, `%s` of what isn't a string): Bun's console format on one line, an error as `[Error: message]`. */
+const oneLine = (v: unknown) => (v instanceof Error ? `[${v.name}: ${v.message}]` : bunInspect(v, { compact: true }));
 
 /** `%s %d %i %f %j %o %p %#` and `$prop` in `.each` titles. */
 function title(t: string, row: unknown, idx: number): string {
   const args = Array.isArray(row) ? [...row] : [row];
-  let out = t.replace(/%([sdifjop#%])/g, (m, c: string) => (c === "%" ? "%" : c === "#" ? String(idx) : m === "%%" ? "%" : args.length ? (c === "s" ? String(args.shift()) : c === "d" || c === "i" || c === "f" ? String(Number(args.shift())) : pretty(args.shift())) : m));
+  const value = (c: string, v: unknown) =>
+    c === "s" && typeof v === "string" ? v : c === "d" || c === "i" || c === "f" ? String(Number(v)) : c === "j" ? JSON.stringify(v) : oneLine(v);
+  let out = t.replace(/%([sdifjop#%])/g, (m, c: string) => (c === "%" ? "%" : c === "#" ? String(idx) : m === "%%" ? "%" : args.length ? value(c, args.shift()) : m));
   if (row && typeof row === "object" && !Array.isArray(row)) out = out.replace(/\$(\w+)/g, (m, k: string) => (k in row ? String((row as Record<string, unknown>)[k]) : m));
   return out;
 }
 
 function defineTest(name: string, fn: Fn | undefined, flags: Flags, opts?: number | { timeout?: number }) {
   const timeout = typeof opts === "number" ? opts : (opts?.timeout ?? defaultTimeout);
-  current.items.push({ kind: "case", name, fn: fn ?? (() => {}), body: !!fn, mode: fn || flags.mode === "todo" ? flags.mode : "todo", timeout, failing: flags.failing });
+  current.items.push({ kind: "case", name, fn: fn ?? (() => {}), body: !!fn, mode: fn || flags.mode === "todo" ? flags.mode : "todo", timeout, failing: flags.failing, vitest: flags.vitest });
 }
 
 function defineSuite(name: string, fn: () => void, flags: Flags) {
@@ -717,7 +986,7 @@ function defineSuite(name: string, fn: () => void, flags: Flags) {
  * `test`/`describe` with `.skip`, `.only`, `.todo`, `.failing`, `.concurrent`, `.serial` (each chaining into the others),
  * `.each`, `.if`, `.skipIf`, `.todoIf`.
  */
-function api<A extends unknown[]>(define: (name: string, fn: any, flags: Flags, ...rest: A) => void) {
+function api<A extends unknown[]>(define: (name: string, fn: any, flags: Flags, ...rest: A) => void, vitest = false) {
   const make = (flags: Flags): any => {
     const mode = (m: Mode) => make({ ...flags, mode: m });
     const call = (name: string, fn: any, ...rest: A) => define(name, fn, flags, ...rest);
@@ -729,6 +998,8 @@ function api<A extends unknown[]>(define: (name: string, fn: any, flags: Flags, 
       only: lazy(() => mode("only")),
       todo: lazy(() => mode("todo")),
       failing: lazy(() => make({ ...flags, failing: true })),
+      // Vitest's name for it.
+      ...(vitest && { fails: lazy(() => make({ ...flags, failing: true })) }),
       concurrent: lazy(() => make(flags)),
       serial: lazy(() => make(flags)),
       each: { value: each },
@@ -737,7 +1008,7 @@ function api<A extends unknown[]>(define: (name: string, fn: any, flags: Flags, 
       todoIf: { value: (c: boolean) => (c ? mode("todo") : make(flags)) },
     });
   };
-  return make({ mode: "run", failing: false });
+  return make({ mode: "run", failing: false, vitest });
 }
 
 type Api = {
@@ -748,7 +1019,47 @@ type Api = {
 };
 const test: Api = api(defineTest);
 const describe: Api = api(defineSuite);
-const hook = (h: Hook) => (fn: Fn) => void current.hooks[h].push(fn);
+/** The hooks `"vitest"` registered: called with the test's context (not `done`), and a function one returns tears down. */
+const vitestHooks = new WeakSet<Fn>();
+const hook = (h: Hook, vitest = false) => (fn: Fn) => {
+  if (vitest) vitestHooks.add(fn);
+  current.hooks[h].push(fn);
+};
+
+/** Callbacks for the end of the test running now: `onTestFinished` (always), `onTestFailed` (when it failed). */
+let finishing: { fn: Fn; failedOnly: boolean }[] | undefined;
+const onTest = (failedOnly: boolean) => (fn: Fn) => {
+  if (!finishing) throw new Error(`${failedOnly ? "onTestFailed" : "onTestFinished"}() can only be called inside a test`);
+  finishing.push({ fn, failedOnly });
+};
+const onTestFinished = onTest(false);
+
+/** What `ctx.skip()` throws: the test ends, skipped. */
+const SKIP = Symbol("skip");
+
+/** The first argument of a `"vitest"` test (and its hooks): Vitest's test context. */
+class TestContext {
+  readonly signal = new AbortController().signal;
+  readonly expect = expect;
+  readonly task: { name: string; fullName: string; mode: string; type: string; meta: object };
+  constructor(name: string, fullName: string) {
+    this.task = { name, fullName, mode: "run", type: "test", meta: {} };
+  }
+  skip(condition?: unknown, _note?: string) {
+    if (arguments.length && typeof condition === "boolean" && !condition) return;
+    runningMark = "skip";
+    throw SKIP;
+  }
+  onTestFinished(fn: Fn) {
+    onTest(false)(fn);
+  }
+  onTestFailed(fn: Fn) {
+    onTest(true)(fn);
+  }
+  annotate() {
+    return Promise.resolve();
+  }
+}
 
 // ---- running ----
 
@@ -782,9 +1093,18 @@ let failCurrent: ((err: unknown) => void) | undefined;
  */
 export function failRunning(err: unknown): boolean {
   if (!failCurrent) return false;
+  // A `.failing` test is judged by what it throws itself (Bun 1.5): one uncaught meanwhile is reported on its own.
+  if (failCurrent === failingBody) {
+    unhandledErrors++;
+    report.error(`\n# Unhandled error between tests\n-------------------------------\n${failure(err)}\n-------------------------------\n`);
+    return true;
+  }
   failCurrent(err ?? new Error("thrown undefined"));
   return true;
 }
+/** The `finish` of the `.failing` test's body running now, and the errors reported apart from any test so far. */
+let failingBody: ((err?: unknown) => void) | undefined;
+let unhandledErrors = 0;
 
 /** node:test's `t.skip()` and `t.todo()` (nodeTest.ts): the running test counts as skipped or todo once it ends. */
 let runningMark: "skip" | "todo" | undefined;
@@ -800,19 +1120,25 @@ class Timeout extends Error {
   }
 }
 
-/** Runs one callback with `done` support and a timeout. */
-function call(fn: Fn, timeout: number): Promise<void> {
-  return new Promise<void>((resolve, reject) => {
+/**
+ * Runs one callback with `done` support and a timeout; resolves to what it returned (awaited). `opts.context`: a
+ * `"vitest"` callback, given that instead of `done`. `opts.failing`: a `.failing` test's body (see failRunning).
+ */
+function call(fn: Fn, timeout: number, opts: { context?: unknown; failing?: boolean } = {}): Promise<unknown> {
+  return new Promise<unknown>((resolve, reject) => {
     const timer = real.setTimeout(() => finish(new Timeout(timeout)), timeout);
-    const finish = (err?: unknown) => {
+    const finish = (err?: unknown, value?: unknown) => {
       real.clearTimeout(timer);
       if (failCurrent === finish) failCurrent = undefined;
-      err ? reject(err) : resolve();
+      if (failingBody === finish) failingBody = undefined;
+      err ? reject(err) : resolve(value);
     };
     failCurrent = finish;
+    if (opts.failing) failingBody = finish;
     try {
-      if (fn.length > 0) fn(finish);
-      else Promise.resolve(fn()).then(() => finish(), finish);
+      if ("context" in opts) Promise.resolve((fn as (ctx: unknown) => unknown)(opts.context)).then((v) => finish(undefined, v), finish);
+      else if (fn.length > 0) fn(finish);
+      else Promise.resolve(fn()).then((v) => finish(undefined, v), finish);
     } catch (e) {
       finish(e ?? new Error("thrown undefined"));
     }
@@ -878,13 +1204,19 @@ async function runSuite(s: Suite, only: boolean, skipAll: boolean, allHooks: boo
   const todo = s.mode === "todo";
   const useHooks = allHooks || runsAny(s, only, skipAll);
   const inactive = skipAll || s.mode === "skip" || (todo && !runOpts.todo);
+  /** What `"vitest"`'s `beforeAll` hooks returned to tear down with, after the `afterAll` hooks. */
+  const teardowns: Fn[] = [];
   /** The suite's `beforeAll` or `afterAll` hooks, in turn until one throws: whether none did. */
   const hooks = async (fns: Fn[]) => {
     if (!useHooks || inactive) return true;
     for (const fn of fns) {
       const t0 = performance.now();
       try {
-        await call(fn, defaultTimeout);
+        if (!vitestHooks.has(fn)) await call(fn, defaultTimeout);
+        else {
+          const v = await call(fn, defaultTimeout, { context: undefined });
+          if (typeof v === "function") teardowns.unshift(v as Fn);
+        }
       } catch (e) {
         report.error(`${failure(e)}\n${listed("fail", `\x1b[31m✗\x1b[0m\x1b[31m ${hookLabel}\x1b[0m ${dim(`[${ms(performance.now() - t0)}]`)}`)}`);
         countFailure();
@@ -902,6 +1234,7 @@ async function runSuite(s: Suite, only: boolean, skipAll: boolean, allHooks: boo
       await runCase(s, item, ancestors, fate(s, item, only, skipAll), label(item));
     }
   await hooks(s.hooks.afterAll);
+  if (teardowns.length) await hooks(teardowns.splice(0));
 }
 
 /** One test of `s` (`ancestors`: the suites it is in, outermost first), with its `beforeEach`/`afterEach` hooks. */
@@ -929,30 +1262,59 @@ const todoRun = item.mode === "todo" || s.mode === "todo";
   let threw = false;
   runningMark = undefined;
   const fail = (e: unknown) => void (failed || ((failed = true), (err = e)));
+  // Vitest's: the context its test and hooks get, mocks cleared first (Vitest 5's `clearMocks`, as Bun 1.5 has it),
+  // and what its `beforeEach` hooks return runs after the `afterEach` hooks, last first.
+  const context = new TestContext(item.name, [...names(s), item.name].join(" "));
+  const teardowns: Fn[] = [];
+  const runHook = async (h: Fn) => {
+    if (!vitestHooks.has(h)) return void (await call(h, defaultTimeout));
+    const v = await call(h, defaultTimeout, { context });
+    if (typeof v === "function") teardowns.unshift(v as Fn);
+  };
+  finishing = [];
+  pendingChecks = [];
+  if (item.vitest) clearAllMocks();
   // As in Bun: a `beforeEach` that throws skips the rest of them and the test, not the `afterEach` hooks; an
   // `afterEach` that throws skips the ones after it.
   try {
-    for (const a of ancestors) for (const h of a.hooks.beforeEach) await call(h, defaultTimeout);
+    for (const a of ancestors) for (const h of a.hooks.beforeEach) await runHook(h);
   } catch (e) {
     fail(e);
   }
   if (!failed) {
     try {
-      await call(item.fn, item.timeout);
+      await call(item.fn, item.timeout, item.vitest ? { context, failing: item.failing } : { failing: item.failing });
+      // The matchers' promises it didn't await (an async function's `toThrow`).
+      for (const p of pendingChecks.splice(0)) {
+        const r = (await p) as { failed: unknown } | undefined;
+        if (r) throw r.failed;
+      }
       if (expectedAssertions !== undefined && testAssertions !== expectedAssertions) {
         throw new AssertionError(`expected ${expectedAssertions} assertion${expectedAssertions === 1 ? "" : "s"}, but test ended with ${testAssertions} assertion${testAssertions === 1 ? "" : "s"}`);
       }
       if (needAssertions && testAssertions === 0) throw new AssertionError("received 0 assertions, but expected at least one assertion to be called");
     } catch (e) {
-      // `.failing`: the test is meant to throw; the afterEach hooks run all the same.
-      if (item.failing) threw = true;
+      // `ctx.skip()`: skipped, not failed. `.failing`: the test is meant to throw; the afterEach hooks run all the same.
+      if (e === SKIP) {
+        /* counted by runningMark */
+      } else if (item.failing) threw = true;
       else fail(e);
     }
   }
   try {
-    for (const a of [...ancestors].reverse()) for (const h of a.hooks.afterEach) await call(h, defaultTimeout);
+    for (const a of [...ancestors].reverse()) for (const h of a.hooks.afterEach) await runHook(h);
   } catch (e) {
     fail(e);
+  }
+  // Then the teardowns, then `onTestFinished` (and, if it failed, `onTestFailed`) callbacks, last first.
+  const after = [...teardowns, ...(finishing ?? []).reverse().filter((f) => !f.failedOnly || failed).map((f) => f.fn)];
+  finishing = undefined;
+  for (const fn of after) {
+    try {
+      await call(fn, defaultTimeout);
+    } catch (e) {
+      fail(e);
+    }
   }
   const time = dim(`[${ms(performance.now() - t0)}]`);
   const mark = runningMark;
@@ -1007,7 +1369,7 @@ export async function runTestFiles(
   files: string[],
   load: (file: string) => Promise<unknown>,
   version: string,
-  opts: Partial<TestOptions> & { io?: SnapshotIO; preload?: () => string[]; coverage?: () => boolean; label?: (file: string) => string } = {},
+  opts: Partial<TestOptions> & { io?: SnapshotIO; preload?: () => string[]; coverage?: () => boolean; label?: (file: string) => string; globals?: () => string | undefined } = {},
 ): Promise<TestOutcome> {
   update = !!opts.update;
   runOpts = { namePattern: opts.namePattern, bail: opts.bail, todo: !!opts.todo, only: !!opts.only };
@@ -1018,6 +1380,8 @@ export async function runTestFiles(
   resetFakeTimers();
   totals.pass = totals.fail = totals.skip = totals.todo = totals.filtered = 0;
   expectCalls = 0;
+  unhandledErrors = 0;
+  invocations = 0;
   for (const lines of Object.values(listedLines)) lines.length = 0;
   const results: TestOutcome["results"] = [];
   report.log(`bun test v${version.replace(/-.*/, "")}`);
@@ -1032,6 +1396,13 @@ export async function runTestFiles(
   }
   const global = newSuite("");
   let globalStarted = false;
+  const globals = testGlobals();
+  let vitestGlobals = false;
+  try {
+    vitestGlobals = opts.globals?.() === "vitest";
+  } catch {
+    /* a bunfig.toml that doesn't parse: preload reported it */
+  }
   const globalHook = (hook: "beforeAll" | "afterAll") =>
     (async () => {
       for (const h of global.hooks[hook]) await call(h, defaultTimeout);
@@ -1051,6 +1422,7 @@ export async function runTestFiles(
         report.log(`\n${opts.label?.(file) ?? file}:${runs > 1 ? ` (run #${run})` : ""}`);
         if (run === 1) {
           try {
+            globals.use(vitestGlobals || importsVitest(io.read(file)));
             if (preloads.length) {
               root = current = global;
               for (const p of preloads.splice(0)) await load(p);
@@ -1073,6 +1445,7 @@ export async function runTestFiles(
       results.push({ file, failed: totals.fail - before });
     }
   } catch (e) {
+    globals.remove();
     if (e !== BAIL) throw e;
     // `--bail`: no summary, as in Bun, but how far it got.
     report.log(`Ran ${plural(ran(), "test")} across ${plural(started, "file")}. ${dim(`[${ms(performance.now() - t0)}]`)}`);
@@ -1081,6 +1454,7 @@ export async function runTestFiles(
     return { failed: totals.fail, results };
   }
   if (globalStarted) await globalHook("afterAll");
+  globals.remove();
   const n = ran();
   if (runOpts.namePattern && !n) {
     report.log("");
@@ -1106,6 +1480,7 @@ export async function runTestFiles(
   for (const [c, w] of [[totals.skip, "skip"], [totals.skip ? 0 : totals.filtered, "filtered out"], [totals.todo, "todo"]] as const) if (c) report.log(row(c, w));
   if (totals.fail) report.error(` ${totals.fail} fail`);
   else report.log(" 0 fail");
+  if (unhandledErrors) report.error(` ${plural(unhandledErrors, "error")}`);
   const { passed, added, failed } = snapCounts;
   if (passed + added + failed) {
     const parts = [passed && `${passed} passed`, added && (passed || failed ? `${added} added` : `+${added} added`), failed && `${failed} failed`].filter(Boolean);
@@ -1114,18 +1489,24 @@ export async function runTestFiles(
   if (expectCalls) report.log(` ${expectCalls} expect() calls`);
   report.log(`Ran ${plural(n, "test")} across ${plural(files.length, "file")}. ${dim(`[${ms(performance.now() - t0)}]`)}`);
   resetFakeTimers();
-  return { failed: totals.fail, results, ...(coverageFailed && { coverageFailed }) };
+  return { failed: totals.fail + unhandledErrors, results, ...(coverageFailed && { coverageFailed }) };
 }
 
-export default {
+/** `bun:test` (and `"@jest/globals"`). */
+const bunTest = {
   describe,
   test,
   it: test,
+  xtest: test.skip,
+  xit: test.skip,
+  xdescribe: describe.skip,
   expect,
+  expectTypeOf,
   mock,
   spyOn,
   jest,
   vi,
+  onTestFinished,
   setSystemTime: fakeTimers.setSystemTime,
   beforeAll: hook("beforeAll"),
   beforeEach: hook("beforeEach"),
@@ -1133,3 +1514,67 @@ export default {
   afterAll: hook("afterAll"),
   setDefaultTimeout: (t: number) => void (defaultTimeout = t),
 };
+export default bunTest;
+
+// ---- "vitest" ----
+
+/**
+ * The `"vitest"` module (Bun 1.5): `bun:test`'s, with a test, describe and hooks of its own that behave as Vitest's
+ * where Vitest and Jest differ (see runCase), and `vi` with Vitest's extras. `"@jest/globals"` is `bun:test` itself.
+ */
+const vtest: Api = api(defineTest, true);
+const vdescribe: Api = api(defineSuite, true);
+const vitestVi = { ...vi };
+export const vitestModule = {
+  ...bunTest,
+  test: vtest,
+  it: vtest,
+  xtest: vtest.skip,
+  xit: vtest.skip,
+  describe: vdescribe,
+  xdescribe: vdescribe.skip,
+  suite: vdescribe,
+  beforeAll: hook("beforeAll", true),
+  beforeEach: hook("beforeEach", true),
+  afterEach: hook("afterEach", true),
+  afterAll: hook("afterAll", true),
+  onTestFailed: onTest(true),
+  TestRunner: class TestRunner {},
+  vi: vitestVi,
+  vitest: vitestVi,
+  assertType: (_?: unknown) => undefined,
+  inject: (_?: unknown) => undefined,
+};
+
+/** The names `bun test` gives test files without an import, by the module they come from (bun/src/js_parser Jest::GLOBALS). */
+const GLOBALS = ["test", "it", "describe", "expect", "expectTypeOf", "beforeAll", "beforeEach", "afterEach", "afterAll", "onTestFinished"];
+const BUN_ONLY = ["jest", "vi", "xit", "xtest", "xdescribe"];
+const VITEST_ONLY = ["vi", "suite", "vitest", "onTestFailed", "assertType"];
+/** A file that imports `"vitest"` gets its globals (as Bun's transpiler picks them per file). */
+const importsVitest = (source: string | undefined) => !!source && /(?:\bfrom|\bimport|\brequire\s*\(|\bimport\s*\()\s*["']vitest["']/.test(source);
+
+/**
+ * The test globals, on `globalThis` for the run (Bun binds them in each file it loads): `bun:test`'s, or `"vitest"`'s
+ * (bunfig.toml's `[test] globals = "vitest"`, or a file that imports it). Names a program put there itself stay its own.
+ */
+function testGlobals() {
+  const g = globalThis as unknown as Record<string, unknown>;
+  const own = new Set([...GLOBALS, ...BUN_ONLY, ...VITEST_ONLY].filter((k) => Object.hasOwn(g, k)));
+  const set = new Set<string>();
+  const remove = () => {
+    for (const k of set) delete g[k];
+    set.clear();
+  };
+  return {
+    use(vitest: boolean) {
+      remove();
+      const from = (vitest ? vitestModule : bunTest) as Record<string, unknown>;
+      for (const k of [...GLOBALS, ...(vitest ? VITEST_ONLY : BUN_ONLY)]) {
+        if (own.has(k)) continue;
+        Object.defineProperty(g, k, { value: from[k], writable: true, configurable: true, enumerable: false });
+        set.add(k);
+      }
+    },
+    remove,
+  };
+}

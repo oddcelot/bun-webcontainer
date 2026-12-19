@@ -146,3 +146,34 @@ describe("setSystemTime", () => {
     expect(typeof Date()).toBe("string");
   });
 });
+
+describe("Bun 1.5's fake timers", () => {
+  test("a timeout of 0 fires on advanceTimersByTime(0), an interval of 0 doesn't", () => {
+    jest.useFakeTimers();
+    const calls: string[] = [];
+    setTimeout(() => calls.push("t0"), 0);
+    setTimeout(() => calls.push("none"));
+    setTimeout(() => calls.push("t1"), 1);
+    setInterval(() => calls.push("iv0"), 0);
+    jest.advanceTimersByTime(0);
+    expect(calls).toEqual(["t0", "none"]);
+    jest.advanceTimersByTime(1);
+    expect(calls).toEqual(["t0", "none", "t1", "iv0"]);
+  });
+  test("useFakeTimers() again starts over: no pending timers, the real time", () => {
+    jest.useFakeTimers({ now: 1000 });
+    const calls: string[] = [];
+    setTimeout(() => calls.push("dropped"), 10);
+    expect(jest.getTimerCount()).toBe(1);
+    jest.useFakeTimers();
+    expect(jest.getTimerCount()).toBe(0);
+    expect(Date.now()).toBeGreaterThan(1.7e12);
+    jest.advanceTimersByTime(20);
+    expect(calls).toEqual([]);
+  });
+  test("clearAllTimers with real timers does nothing", () => {
+    jest.clearAllTimers();
+    expect(jest.isFakeTimers()).toBe(false);
+    expect(() => jest.getTimerCount()).toThrow("Fake timers are not active. Call useFakeTimers() first.");
+  });
+});

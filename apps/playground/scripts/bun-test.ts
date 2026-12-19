@@ -20,22 +20,6 @@ const PORT = Number(process.env.EDITOR_PORT ?? 5220);
 const HOST_PORT = Number(process.env.HOST_PORT ?? 5221);
 const EDITOR = `http://localhost:${PORT}`;
 
-/** Each step: the arguments of `bun test`, then optional edits to the project before it (path to new text, null removes). */
-type Step = { args: string[]; edit?: Record<string, string | null>; env?: Record<string, string>; expectFail?: string[] };
-// The snapshots are written in the first step; the second finds them all; `-u` rewrites the files; CI forbids new ones.
-const CI_ON = { "runbun.json": JSON.stringify({ env: { CI: "1" } }) };
-const STEPS: Step[] = [
-  { args: [] },
-  { args: [] },
-  { args: ["-u"] },
-  { args: [], env: { CI: "1" }, edit: { "__snapshots__/snapshot.test.ts.snap": null, ...CI_ON } },
-  // Counting what runs changes none of it.
-  { args: ["--coverage"], env: { CI: "1" } },
-];
-
-// What differs on purpose, by "file :: test": only that it fails on both sides is compared.
-const ONLY_FAILS = new Set(["extend.test.ts :: unknown matcher"]);
-
 const read = (dir: string, root = dir): Record<string, string> => {
   const out: Record<string, string> = {};
   for (const name of readdirSync(dir)) {
@@ -47,6 +31,24 @@ const read = (dir: string, root = dir): Record<string, string> => {
   return out;
 };
 const files = read(fixtures);
+
+/** Each step: the arguments of `bun test`, then optional edits to the project before it (path to new text, null removes). */
+type Step = { args: string[]; edit?: Record<string, string | null>; env?: Record<string, string>; expectFail?: string[] };
+// The snapshots are written in the first step; the second finds them all; `-u` rewrites the files; CI forbids new ones.
+const CI_ON = { "runbun.json": JSON.stringify({ env: { CI: "1" } }) };
+const STEPS: Step[] = [
+  { args: [] },
+  { args: [] },
+  { args: ["-u"] },
+  { args: [], env: { CI: "1" }, edit: { "__snapshots__/snapshot.test.ts.snap": null, ...CI_ON } },
+  // Counting what runs changes none of it.
+  { args: ["--coverage"], env: { CI: "1" } },
+  // bunfig.toml's `[test] globals = "vitest"`: a file without an import gets Vitest's globals.
+  { args: ["implicit"], env: { CI: "1" }, edit: { "bunfig.toml": files["bunfig.toml"].replace("[test]\n", '[test]\nglobals = "vitest"\n') } },
+];
+
+// What differs on purpose, by "file :: test": only that it fails on both sides is compared.
+const ONLY_FAILS = new Set(["extend.test.ts :: unknown matcher"]);
 
 // Coverage: the table on its own, the reporters by flag (both forms), then all of bunfig.toml's options (its threshold
 // fails the run).
