@@ -16,6 +16,8 @@ type Init = {
   sameSite: SameSite;
   httpOnly: boolean;
   partitioned: boolean;
+  /** Made from a cookie string and `value` not assigned since: toString keeps its value text (Bun 1.5). */
+  parsed?: boolean;
 };
 
 type WellFormable = string & { toWellFormed(): string }; // ES2024, past the project's lib
@@ -38,6 +40,8 @@ const validName = (s: string) => /^[!-:<>-~]+$/.test(s);
 const validPath = (s: string) => /^[ -:=-~]*$/.test(s);
 const validDomain = (s: string) => /^[a-z0-9.-]*$/.test(s);
 const validHeaderValue = (s: string) => !/^[ \t]|[ \t]$|[\0\r\n]/.test(s);
+/** RFC 6265 4.1.1 cookie-value: printable ASCII but space, `"`, `,`, `;` and `\`, optionally in one pair of quotes. */
+const cookieValue = (s: string) => /^(?:[!#-+\--:<-[\]-~]*|"[!#-+\--:<-[\]-~]*")$/.test(s);
 
 function checkInit(i: Init): Init {
   if (!validName(i.name)) throw typeError("Invalid cookie name: contains invalid characters");
@@ -178,7 +182,7 @@ export class Cookie {
     if (args.length === 1 && typeof a === "string") {
       const s = usv(a);
       if (!validHeaderValue(s)) throw typeError("cookie string is not a valid HTTP header value");
-      init = parseSetCookie(s);
+      init = { ...parseSetCookie(s), parsed: true };
     } else if (args.length === 1 && isObject(a)) {
       init = checkInit(fromOptions(a, true));
     } else if (args.length >= 2) {
@@ -198,7 +202,7 @@ export class Cookie {
     const s = usv(cookie);
     if (!s) return new Cookie(new Prepared(checkInit(defaults()))); // throws: the name is empty
     if (!validHeaderValue(s)) throw typeError("cookie string is not a valid HTTP header value");
-    return new Cookie(new Prepared(parseSetCookie(s)));
+    return new Cookie(new Prepared({ ...parseSetCookie(s), parsed: true }));
   }
 
   static from(name: string, value: string, options?: CookieOptions): Cookie {
@@ -219,6 +223,7 @@ export class Cookie {
   }
   set value(v: string) {
     this.#i.value = usv(v);
+    this.#i.parsed = false;
   }
   get domain(): string | null {
     return this.#i.domain || null;
@@ -291,7 +296,8 @@ export class Cookie {
 
   toString(): string {
     const i = this.#i;
-    let s = `${i.name}=${encodeURIComponent(i.value)}`;
+    // As Bun 1.5: a parsed cookie's value text goes back as it was, other values are percent-encoded.
+    let s = `${i.name}=${i.parsed && cookieValue(i.value) ? i.value : encodeURIComponent(i.value)}`;
     if (i.domain) s += `; Domain=${i.domain}`;
     if (i.path) s += `; Path=${i.path}`;
     if (i.expires !== undefined) s += `; Expires=${new Date(i.expires).toUTCString()}`;
