@@ -1,3 +1,5 @@
+// First: the browser's async work holds the program, in what every other module takes from the globals too.
+import "./browserWork";
 import { BASE } from "../base";
 import { loadResolver, parseData, parseDataFile, resolve } from "../resolver";
 import { loadSemver } from "../semver";
@@ -21,7 +23,8 @@ import { trackBodies } from "./bodies";
 import { keepRequestHeaders, withHeaders } from "./requestHeaders";
 import { fulfilled, tracked, trackedFn } from "./promises";
 import { createS3 } from "./s3";
-import { currentGeneration, hold, holdUntil, release, whenIdle } from "./loop";
+import { currentGeneration, hold, holdUntil, quietTimeout, release, unheld, whenIdle } from "./loop";
+import { installTopLevelAwait, unsettledReport, whileLoading } from "./topLevelAwait";
 import { frameMapper, installStackTraces, previewSource } from "./sourceMaps";
 import { installDebugger, installNoopDebugger } from "./debugger";
 import { json5Stringify, tomlStringify, yamlStringify } from "./dataStringify";
@@ -161,8 +164,12 @@ const importUrl = (url: string, options?: ImportCallOptions): Promise<unknown> =
     throw await explainImportFailure(err, url);
   });
 
-/** `import(expr)` in served modules (see rewriteMeta): `file:` URLs and paths, as Bun takes them, load from the VFS. */
-g.__dynamicImport = (from: string, spec: unknown, options?: ImportCallOptions) => {
+/**
+ * `import(expr)` in served modules (see rewriteMeta): `file:` URLs and paths, as Bun takes them, load from the VFS. The
+ * program waits for its modules to load as for its other work (loop.ts); once they run, as they do.
+ */
+g.__dynamicImport = (from: string, spec: unknown, options?: ImportCallOptions) => whileLoading(dynamicImport(from, spec, options));
+const dynamicImport = (from: string, spec: unknown, options?: ImportCallOptions) => {
   const s = String(spec);
   const builtin = builtinName(s);
   if (builtin !== undefined) return importUrl(`${VFS_ROOT}__node/${builtin}`);
@@ -1147,6 +1154,37 @@ function uncaught(v: unknown, kind: "uncaughtException" | "unhandledRejection", 
  */
 function drained() {
   if (halted) return;
+  if (entryPending) return void quiet(end);
+  end();
+}
+
+/**
+ * The browser's async work holds the program (browserWork.ts), but work it doesn't know of could still be under way, and
+ * ending a program that would have gone on is worse than waiting. So one whose entry waits at a top-level await counts
+ * as stuck only after UNSETTLED_AFTER more in which nothing held it, nothing started (the generation stayed), no module
+ * moved on and no task kept the thread busy (each QUIET_TICK came on time). Anything else starts it over; a hold
+ * schedules the next check itself when it lets go (loop.ts).
+ */
+function quiet(then: () => void) {
+  const seen = currentGeneration();
+  const until = performance.now() + UNSETTLED_AFTER;
+  const tick = (due: number) =>
+    quietTimeout(() => {
+      if (halted || !entryPending || !unheld()) return;
+      const now = performance.now();
+      if (currentGeneration() !== seen || now - due > QUIET_LATE) return quiet(then);
+      if (now >= until) return then();
+      tick(now + QUIET_TICK);
+    }, QUIET_TICK);
+  tick(performance.now() + QUIET_TICK);
+}
+const UNSETTLED_AFTER = 1000;
+const QUIET_TICK = 50;
+/** A tick this late means a task ran meanwhile. */
+const QUIET_LATE = 40;
+
+/** `drained`, once the program is out of work. */
+function end() {
   const before = currentGeneration();
   try {
     process.emit("beforeExit", Number(process.exitCode ?? 0) | 0);
@@ -1154,8 +1192,33 @@ function drained() {
     uncaught(err, "uncaughtException");
   }
   if (halted || currentGeneration() !== before) return;
-  exit(Number(process.exitCode ?? 0) | 0);
+  if (!entryPending) return exit(Number(process.exitCode ?? 0) | 0);
+  // A listener can have settled what the entry waits for: it goes on once the microtasks have run (and then ends here
+  // again, or as usual). Otherwise it never settles, and nothing is left that could settle it: as in Bun 1.5 (and
+  // Node), the warning (none in a thread, or with --no-warnings) and code 13, unless the program chose another code.
+  quietTimeout(() => {
+    if (halted || !entryPending || currentGeneration() !== before || !unheld()) return;
+    const code = Number(process.exitCode ?? 0) | 0;
+    if (code === 0 && !inThread && !(process.execArgv as string[]).includes("--no-warnings")) process.stderr.write(unsettledReport(new URL(VFS_ROOT, location.href).href, (g.Bun as { main: string }).main, (path) => vfs.readText(path)));
+    exit(code || 13);
+  }, 0);
 }
+
+/**
+ * The entry (with its preloads) hasn't settled yet. From the first top-level `await` of one of its modules on, the
+ * program can run out of work before it does (`drained`). Not under `bun --watch` or `--hot`, which keep waiting.
+ */
+let entryPending = false;
+let inThread = false;
+let watchedEarly = false;
+installTopLevelAwait(
+  () => {
+    if (!entryPending || watchedEarly || testing || (process.execArgv as string[]).some((a) => /^--(hot|watch)(=|$)/.test(a))) return;
+    watchedEarly = true;
+    whenIdle(drained);
+  },
+  () => new URL(VFS_ROOT, location.href).href,
+);
 
 
 /**
@@ -2172,6 +2235,8 @@ self.addEventListener("message", async (e: MessageEvent) => {
   (g.Bun as { main: string }).main = process.argv[1] = `/${e.data.entry}`;
   // A package's bin run from a script (`"dev": "vite --port 3000"`) reads its arguments here.
   process.argv.splice(2, Infinity, ...((e.data.args as string[] | undefined) ?? []));
+  inThread = !!e.data.thread;
+  entryPending = true;
   try {
     const code = (e.data.thread as ThreadInfo | undefined)?.eval;
     // bunfig.toml's `preload`, then the command line's (`bun -r ./p.ts main.ts`; with `bun run`, bunfig.toml's
@@ -2207,12 +2272,14 @@ self.addEventListener("message", async (e: MessageEvent) => {
     // A program that a preloaded plugin's onLoad takes is loaded through it, as Bun loads its entry (plugins.ts).
     const plugged = htmlEntry || code !== undefined ? undefined : await pluginImportUrl(`/${e.data.entry}`, `/${e.data.entry}`);
     const mod = (htmlEntry ? serveHtmlEntry(e.data.entry, process.argv.slice(2)) : code !== undefined ? evalThread(code) : await importUrl(plugged ?? entryUrl)) as { default?: ServeOptions };
+    entryPending = false;
     // Bun serves an entry whose default export has a fetch handler (Hono's `export default app`), unless that
     // port is already served (Elysia's `export default app.listen(3000)`).
     const def = mod.default;
     const port = Number(def?.port ?? env.PORT ?? env.BUN_PORT ?? 3000);
     if (typeof def?.fetch === "function" && !servers.some((s) => s.server === def || s.port === port)) listen(def);
   } catch (err) {
+    entryPending = false;
     // Ends the program (the "exit" message ends the start too), unless an uncaughtException listener takes it; Bun
     // passes it as the entry's rejection.
     uncaught(err, "uncaughtException", "unhandledRejection");

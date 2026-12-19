@@ -442,8 +442,14 @@ export function setRequire(v: VFS, fn: (spec: string, dir: string) => string | n
   g.__esmLoaded = (file: string, ns: object) => {
     esModules[file] = ns;
     importing.delete(file);
+    // It waits at no top-level await anymore (worker/topLevelAwait.ts).
+    (g.__tlaDone as ((file: string) => void) | undefined)?.(file);
   };
-  g.__esmImporting = (file: string) => void importing.add(file);
+  g.__esmImporting = (file: string) => {
+    importing.add(file);
+    // Its graph has loaded (worker/topLevelAwait.ts).
+    (g.__tlaEvaluating as (() => void) | undefined)?.();
+  };
   // For `mock.module` (worker/node/test.ts) and the module the page serves in place of the mocked one (moduleServer.ts mockModule).
   g.__mockModule = (spec: string, from: string, exports: object) => hooks.mock!(spec, from, exports);
   g.__bunMock = (path: string) => mocks.get(path);

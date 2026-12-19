@@ -285,21 +285,115 @@ export function restoreContext(code: string): string {
   return restoreContextMapped(code).code;
 }
 
-/** `restoreContext`, and where it inserted text (per original line), to move a source map's columns by. */
-export function restoreContextMapped(code: string): { code: string; inserts: Inserts } {
+/** Statements whose `(…)` before a `{` is no function's parameters. */
+const BLOCK_HEADS = new Set(["if", "for", "while", "switch", "catch", "with"]);
+
+/**
+ * Whether the tokens the lexer is on are in a module's top level, not in a function (or a class body). It reads Bun's
+ * printed output: a `{` after `=>`, or after a `)` whose `(` follows anything but `if`, `for (await)`, `while`, `switch`,
+ * `catch` and `with`, is a function's body; a concise arrow body ends at a `,`, `;`, `:` (not a `?`'s) or a closing
+ * bracket.
+ */
+class Scopes {
+  /** Each open bracket (and concise arrow body): whether it is in a function. */
+  private stack: { fn: boolean; concise?: boolean; ternaries?: number; before?: string; before2?: string }[] = [];
+  /** The tokens before the `(` of the last `)`. */
+  private closed: [string | undefined, string | undefined] = [undefined, undefined];
+  private classAt = -1;
+  private prev = "";
+  private prev2 = "";
+  get top() {
+    return !this.stack.at(-1)?.fn;
+  }
+  /** Before the token is handled: `t` is its text, for an identifier or a punctuator. */
+  step(l: Lexer, t: string) {
+    const end = (s: string) => {
+      while (this.stack.at(-1)?.concise) {
+        const c = this.stack.at(-1)!;
+        if (s === "?") return void c.ternaries!++;
+        if (s === ":" && c.ternaries) return void c.ternaries--;
+        this.stack.pop();
+        if (s === "," || s === ";" || s === ":") return;
+      }
+    };
+    if (l.kind === K.Punct && (t === "," || t === ";" || t === "?" || t === ":")) end(t);
+    else if (close(l)) {
+      end(t);
+      const e = this.stack.pop();
+      if (t === ")") this.closed = [e?.before, e?.before2];
+    } else if (l.kind === K.Id && t === "class" && this.prev !== ".") this.classAt = this.stack.length;
+    const brace = l.kind === K.Punct && t === "{";
+    if (this.prev === "=>" && !brace) this.stack.push({ fn: true, concise: true, ternaries: 0 });
+    if (open(l)) {
+      let fn = !this.top;
+      if (brace) {
+        if (this.classAt === this.stack.length) fn = true;
+        else if (this.prev === "=>") fn = true;
+        else if (this.prev === ")") fn ||= !(BLOCK_HEADS.has(this.closed[0] ?? "") || (this.closed[0] === "await" && this.closed[1] === "for"));
+        if (this.classAt === this.stack.length) this.classAt = -1;
+      }
+      this.stack.push({ fn, before: this.prev, before2: this.prev2 });
+    }
+    this.prev2 = this.prev;
+    this.prev = l.kind === K.Id || l.kind === K.Punct ? t : l.kind === K.Lit ? "0" : "";
+  }
+}
+
+/**
+ * The `import(…)` calls in `code` from `from` to `to`: where each starts and ends. Not a method named `import`
+ * (`async import(url) { … }`, vite's module runner has one), whose parameters a `{` follows.
+ */
+function importCalls(code: string, from: number, to: number): [number, number][] {
+  const out: [number, number][] = [];
+  const l = new Lexer(code, from);
+  let prev = "";
+  while (l.next() && l.start < to) {
+    const t = l.text();
+    if (l.kind === K.Id && t === "import" && prev !== "." && prev !== "?.") {
+      const start = l.start;
+      if (!l.next() || code[l.start] !== "(" || (l.kind as K) !== K.Punct || !skipBalanced(l) || l.i > to) continue;
+      const end = l.i;
+      const after = new Lexer(code, end);
+      if (!(after.next() && after.kind === K.Punct && after.text() === "{")) out.push([start, end]);
+      prev = ")";
+      continue;
+    }
+    prev = t;
+  }
+  return out;
+}
+
+/**
+ * `restoreContext`, and where it inserted text (per original line), to move a source map's columns by. With `url` (an
+ * ES module's, as served), each top-level `await` also tells the worker where the module waits (worker/topLevelAwait.ts):
+ *
+ *   await x  ->  __tlaResume(url, __alsSave(), await __tlaMark(url, n, x))
+ *
+ * and each `import(…)` holds the program until its modules have loaded: `__tlaHold(import(…))`.
+ */
+export function restoreContextMapped(code: string, url?: string): { code: string; inserts: Inserts } {
   const inserts: Inserts = new Map();
-  if (!code.includes("await")) return { code, inserts };
+  const imports = url !== undefined && code.includes("import(");
+  if (!code.includes("await") && !imports) return { code, inserts };
   const edits: Edit[] = [];
+  if (imports) for (const [from, to] of importCalls(code, 0, code.length)) edits.push({ at: from, text: "__tlaHold(" }, { at: to, text: ")" });
   const awaits: number[] = [];
   const tries: { start: number; body: readonly [number, number]; catchAt?: number; finallyAt?: number; end: number }[] = [];
   const l = new Lexer(code, 0);
+  const scopes = url === undefined ? undefined : new Scopes();
+  const at = JSON.stringify(url);
+  let marks = 0;
   let prev = "";
   while (l.next()) {
     const t = l.kind === K.Id ? l.text() : "";
+    scopes?.step(l, l.kind === K.Id || l.kind === K.Punct ? l.text() : "");
     if (l.kind === K.Id && prev !== "." && prev !== "?.") {
       if (t === "await" && prev !== "for" && /\s/.test(code[l.i] ?? "")) {
         const end = operandEnd(code, l.i);
-        if (end > 0) {
+        if (end > 0 && scopes?.top) {
+          edits.push({ at: l.start, text: `__tlaResume(${at},__alsSave(),` }, { at: l.i, text: `__tlaMark(${at},${marks++},` }, { at: end, text: "))" });
+          awaits.push(l.start);
+        } else if (end > 0) {
           edits.push({ at: l.start, text: "__alsRestore(__alsSave()," }, { at: end, text: ")" });
           awaits.push(l.start);
         }

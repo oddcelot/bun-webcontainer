@@ -2,9 +2,9 @@
 // pending promises (fetch, Bun.sleep, file reads; see promises.ts `tracked`) hold the program while they are alive.
 // When nothing does, the program has run out of work and ends (runtime.ts `drained`): `beforeExit`, then `exit`.
 //
-// The browser's own async APIs the program calls directly (crypto.subtle, WebAssembly.instantiate, a literal
-// `import()`) aren't counted. So the program counts as idle only after nothing has held it for IDLE_FOR: what those
-// settle and start meanwhile (a timer, a fetch) holds it again.
+// The browser's own async APIs hold it too (browserWork.ts: WebAssembly, crypto.subtle, body reads…), and an `import()`
+// while its modules load (topLevelAwait.ts). For whatever else is under way, the program counts as idle only after
+// nothing has held it for IDLE_FOR: what settles and starts meanwhile (a timer, a fetch) holds it again.
 
 const nativeSetTimeout = globalThis.setTimeout.bind(globalThis);
 const nativeClearTimeout = globalThis.clearTimeout.bind(globalThis);
@@ -33,6 +33,9 @@ export function release(h: object) {
 }
 
 export const held = (h: object) => holds.has(h);
+
+/** Nothing holds the program. */
+export const unheld = () => !holds.size;
 
 /** `p`, holding the program until it settles. */
 export function holdUntil<T>(p: Promise<T>): Promise<T> {

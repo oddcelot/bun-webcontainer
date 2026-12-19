@@ -746,8 +746,9 @@ async function serveModuleOnce(vfs: VFS, rawPath: string, onError: (msg: string)
     let [plain, mappings, table] = (await transpileCached(src, path, tsconfigFor(vfs, path), resolver(vfs, plugin?.dir ?? dirname(path), target === "bun" ? (plugin?.importer ?? "/" + path) : undefined), target === "bun", target === "bun", debug, cover)).split("\0");
     const counted = cover && mappings !== undefined ? await coverModule(plain, mappings, plugin?.importer ?? `/${path}`, false) : undefined;
     if (counted) ({ code: plain, mappings } = counted);
-    // In the worker, each `await` keeps the AsyncLocalStorage context (asyncAwait.ts).
-    const restored = target === "bun" ? restoreContextMapped(plain) : { code: plain, inserts: new Map<number, [number, number][]>() };
+    // In the worker, each `await` keeps the AsyncLocalStorage context (asyncAwait.ts), and a top-level one says where the
+    // module waits (worker/topLevelAwait.ts), by the module's URL.
+    const restored = target === "bun" ? restoreContextMapped(plain, plugin ? undefined : `${VFS_ROOT}${entry ? ENTRY_PREFIX : ""}${path}`) : { code: plain, inserts: new Map<number, [number, number][]>() };
     const transpiled = restored.code;
     let code = transpiled;
     if (target === "bun") {
