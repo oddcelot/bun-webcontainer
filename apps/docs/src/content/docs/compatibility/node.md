@@ -46,6 +46,7 @@ Built-ins import with or without the `node:` prefix. Labels are explained on the
 | `repl` | ⚪ Stub | Imports; `start` throws. |
 | `sqlite` | 🟡 Partial | `node:sqlite`'s `DatabaseSync` and `StatementSync` run on the engine of `bun:sqlite`; no extensions. [Details](#sqlite) |
 | `stream`, `stream/promises` | ✅ Works | Based on `readable-stream`. `Readable.toWeb`/`fromWeb` are basic. |
+| `stream/consumers` | ✅ Works | `arrayBuffer`, `blob`, `buffer`, `bytes`, `json` and `text` over Node streams, async iterables and web streams, with Bun's results and errors. |
 | `stream/web` | ✅ Works | The browser's web stream classes. |
 | `string_decoder` | ✅ Works | |
 | `sys` | 🟡 Partial | Same as `util`. |

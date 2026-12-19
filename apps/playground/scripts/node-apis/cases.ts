@@ -6,6 +6,7 @@ import { v8Cases } from "./v8.ts";
 import { misc } from "./misc.ts";
 import { wasiCases } from "./wasi.ts";
 import { fsPathCases } from "./fsPath.ts";
+import { streamConsumersCases } from "./streamConsumers.ts";
 import module, { createRequire } from "node:module";
 
 export type Case = (label: string, f: () => unknown) => void;
@@ -35,4 +36,6 @@ export async function run(log: (line: string) => void) {
   v8Cases(t);
   await misc(t, log);
   await wasiCases(t, log);
-  await fsPathCases(t);}
+  await fsPathCases(t);
+  await streamConsumersCases(t, log);
+}

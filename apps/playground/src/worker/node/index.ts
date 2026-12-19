@@ -28,6 +28,7 @@ import punycode from "./punycode";
 import readline, { promises as readlinePromises } from "./readline";
 import querystring from "./querystring";
 import stream, { promises as streamPromises } from "./stream";
+import streamConsumers from "./streamConsumers";
 import string_decoder from "./string_decoder";
 import timers, { promises as timersPromises } from "./timers";
 import tty from "./tty";
@@ -97,6 +98,7 @@ export const builtins: Record<string, object> = {
   "readline/promises": readlinePromises,
   repl,
   stream,
+  "stream/consumers": streamConsumers,
   "stream/promises": streamPromises,
   "stream/web": streamWeb,
   string_decoder,
