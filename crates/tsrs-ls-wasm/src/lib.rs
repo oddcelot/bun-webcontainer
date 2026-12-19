@@ -51,7 +51,7 @@ use tsrs_ls::autoimport::{ProjectID, Registry, RegistryChange, RegistryCloneHost
 use tsrs_ls::lsconv::{self, Converters, compute_lsp_line_starts};
 use tsrs_ls::lsutil::{UserPreferences, new_default_user_preferences};
 use tsrs_ls::sourcemap::ECMALineInfo;
-use tsrs_ls::{Host, LanguageService, is_err_needs_auto_imports, new_language_service};
+use tsrs_ls::{Host, LanguageService, WorkspaceFolder, is_err_needs_auto_imports, new_language_service};
 use tsrs_module::ResolutionHost;
 use tsrs_module::packagejson::{self, InfoCacheEntry, PackageJson};
 use tsrs_projectutil::logging::LogTree;
@@ -140,6 +140,10 @@ impl Host for LsHost {
     }
     fn get_preferences(&self, _: &str) -> UserPreferences {
         preferences()
+    }
+    // Only call hierarchy reads them, which the playground doesn't ask for.
+    fn get_workspace_folders(&self) -> &[WorkspaceFolder] {
+        &[]
     }
     fn get_ecma_line_info(&self, _: &str) -> Option<Arc<ECMALineInfo>> {
         None
@@ -401,7 +405,9 @@ impl State {
             // One file of the program changed: Program::update_program keeps the rest (or rebuilds when the
             // change touches imports). It expects a file it has; one it doesn't may be about to join it.
             (Some(project), Some([path])) if current && project.program.get_source_file(path).is_some() => {
+                // The background context is never cancelled: no ContextError.
                 let (program, _, reused) = project.program.update_program(
+                    &self.ctx,
                     &to_path(path, "/", true),
                     Arc::<CachingHost>::clone(&self.host),
                     None,
@@ -410,14 +416,14 @@ impl State {
                 if !reused {
                     self.registry_changes.rebuilt = Some(true);
                 }
-                program
+                program.ok()?
             }
             _ => {
                 let config_host: &'static ConfigHost = Box::leak(Box::new(ConfigHost { fs: Arc::clone(&self.fs) }));
                 let (command_line, _) =
                     tsoptions::get_parsed_command_line_of_config_file(config, None, None, config_host, None);
                 self.registry_changes.rebuilt = Some(true);
-                new_program(ProgramOptions::new(P::new(command_line?), Arc::<CachingHost>::clone(&self.host)))
+                new_program(&self.ctx, ProgramOptions::new(P::new(command_line?), Arc::<CachingHost>::clone(&self.host))).ok()?
             }
         };
         let lines = Arc::clone(&self.fs);

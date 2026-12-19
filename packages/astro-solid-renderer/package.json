@@ -27,6 +27,6 @@
   "devDependencies": {
     "@solidjs/web": "catalog:",
     "solid-js": "catalog:",
-    "tsrs": "7.1.0-beta.tsrs3"
+    "tsrs": "7.1.0"
   }
 }
