@@ -5,6 +5,7 @@ import dc from "./diagnosticsChannel";
 import { Server as NetServer, Socket } from "./net";
 import { hooks, upgradeRequests, type FetchHandler, type NodeListener } from "./serve";
 import { Readable, Writable } from "./stream";
+import { untraced } from "./undiciChannels";
 
 type Any = any;
 
@@ -485,7 +486,8 @@ export class ClientRequest extends (OutgoingMessage as Any) {
     // Node doesn't follow redirects. The browser's network fetch can't hand one over (an opaque response), so only this
     // program's own servers (on localhost, answered in-process) give the redirect itself.
     const redirect = /^(localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0)$/.test(this.url.hostname) ? "manual" : "follow";
-    fetch(this.url, { method: this.method, headers, body: body as BodyInit | undefined, signal: this.control.signal, redirect }).then(
+    // Bun's http client publishes only the http.client.* channels, not fetch's undici:* ones.
+    untraced(() => fetch(this.url, { method: this.method, headers, body: body as BodyInit | undefined, signal: this.control.signal, redirect })).then(
       (r) => {
         if (this.destroyed) return void r.body?.cancel().catch(() => {});
         const res = new ClientResponse(this.socket, r, () => this.control.abort());

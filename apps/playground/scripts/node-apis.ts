@@ -70,7 +70,7 @@ const host = Bun.serve({
     new Response(
       `<!doctype html><body><iframe id="f" style="width:900px;height:600px" src="${EDITOR}/embed?init=1&mode=console"></iframe>
 <script>
-  window.lines = []; window.events = [];
+  window.lines = []; window.errors = []; window.events = [];
   const files = ${JSON.stringify(files)};
   let id = 0; const pending = new Map();
   window.rpc = (method, params) => new Promise((resolve, reject) => {
@@ -83,14 +83,15 @@ const host = Bun.serve({
     if (typeof d.id === "number" && !d.event) { const p = pending.get(d.id); pending.delete(d.id); d.error !== undefined ? p.reject(new Error(d.error)) : p.resolve(d.result); return; }
     window.events.push(d.event);
     if (d.event === "boot") window.rpc("init", { files });
-    if (d.event === "console") window.lines.push(...d.data.text.split("\\n"));
+    // stderr apart: native Bun's is not compared either (a warning, say).
+    if (d.event === "console") (d.data.level === "error" ? window.errors : window.lines).push(...d.data.text.split("\\n"));
   });
 </script>`,
       { headers: { "content-type": "text/html; charset=utf-8" } },
     ),
 });
 const profile = mkdtempSync(join(tmpdir(), "node-apis-"));
-type W = { lines: string[]; events: string[]; rpc: (m: string, p?: unknown) => Promise<unknown> };
+type W = { lines: string[]; errors: string[]; events: string[]; rpc: (m: string, p?: unknown) => Promise<unknown> };
 try {
   for (let i = 0; ; i++) {
     if (await fetch(`http://localhost:${PORT}/`).then((r) => r.ok, () => false)) break;
@@ -106,14 +107,16 @@ try {
     await page.goto(`http://localhost:${HOST_PORT}/`);
     await page.waitForFunction(() => (window as unknown as W).events.includes("ready"), { timeout: 60_000 });
     await page.evaluate(() => (window as unknown as W).rpc("run", { entry: "main.ts" }));
-    await page.waitForFunction(() => (window as unknown as W).lines.some((l) => l.includes("__end__") || /^error/.test(l)), { timeout: 60_000 }).catch(() => {});
+    await page.waitForFunction(() => (window as unknown as W).lines.some((l) => l.includes("__end__")) || (window as unknown as W).errors.some((l) => /^error/.test(l)), { timeout: 60_000 }).catch(() => {});
     await Bun.sleep(300);
     const all = await page.evaluate(() => (window as unknown as W).lines);
+    const errors = await page.evaluate(() => (window as unknown as W).errors);
     // The program's own lines (the console also shows the embed's `$ bun main.ts` and such).
     const start = all.findIndex((l) => l.startsWith("start:"));
     const got = start < 0 ? all : all.slice(start, all.indexOf("__end__", start) + 1 || undefined).filter((l) => l.trim() !== "");
     compare("playground", got, expected);
     if (bad && start < 0) console.error(all.join("\n"));
+    if (bad && errors.length) console.error(`stderr:\n${errors.join("\n")}`);
     for (const c of crashes) (bad++, console.error(`✗ page error: ${c}`));
   } finally {
     await browser.close();

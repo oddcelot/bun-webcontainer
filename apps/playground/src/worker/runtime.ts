@@ -37,6 +37,7 @@ import { isProxy } from "./proxies";
 import { markdownWasm, xmlWasm } from "../transpiler";
 import { asyncError, codeError, fsError } from "./node/errors";
 import { capture, runIn } from "./node/asyncHooks";
+import { tracedFetch } from "./node/undiciChannels";
 import { MIME, mimeOf } from "./mime";
 import { hooks, type NodeSocket } from "./node/serve";
 import { acceptConnection, netAddresses, netHooks } from "./node/net";
@@ -1614,8 +1615,10 @@ async function loopbackFetch(inst: Instance, req: Request): Promise<Response> {
     req = new Request(next, nextInit);
   }
 }
+// What it publishes to node:diagnostics_channel's undici:* channels, as Bun's does.
+const undiciFetch = tracedFetch(fileFetch, BUN_VERSION);
 globalThis.fetch = trackedFn(function fetch(input: RequestInfo | URL, init?: RequestInit) {
-  return fileFetch(input, init);
+  return undiciFetch(input, init);
 }) as typeof fetch;
 // undici, node-fetch & co. (node/bunPackages.ts) keep this one even after a program replaces the global.
 setBunFetch(globalThis.fetch);

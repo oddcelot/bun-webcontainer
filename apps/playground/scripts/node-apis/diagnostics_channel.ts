@@ -188,10 +188,10 @@ export async function diagnosticsChannel(t: Case, log: (line: string) => void) {
     log(`dc subscriber throws: ${[after.join(), sync, errs.join()].join("|")}`);
   }
 
-  // The channels Bun's http client publishes (none for the server, none for fetch).
+  // The channels Bun's http client and fetch publish (none for the server).
   {
     const seen: string[] = [];
-    const names = ["http.client.request.created", "http.client.request.start", "http.client.request.error", "http.client.response.finish", "http.server.request.start", "http.server.response.finish", "undici:request:create"];
+    const names = ["http.client.request.created", "http.client.request.start", "http.client.request.error", "http.client.response.finish", "http.server.request.start", "http.server.response.finish", "undici:request:create", "undici:request:bodySent", "undici:request:headers", "undici:request:trailers"];
     const subs = names.map((n) => {
       const fn = (m: Record<string, unknown>) => seen.push(`${n}[${Object.keys(m).join()}]${m.request instanceof http.ClientRequest ? " req" : ""}${m.response instanceof http.IncomingMessage ? " res" : ""}${m.error ? ` ${(m.error as { code?: string }).code}` : ""}`);
       dc.subscribe(n, fn as never);
