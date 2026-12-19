@@ -155,7 +155,7 @@ Works:
 - `KeyObject`, `createSecretKey`/`createPublicKey`/`createPrivateKey` (PEM, DER and JWK in; PKCS#1, PKCS#8, SPKI, SEC1 and JWK out), `generateKeyPair`/`generateKeyPairSync` and `generateKey`/`generateKeySync` (`rsa`, `ec` on P-256 and P-384, `ed25519`; `hmac`, `aes`).
 - `sign`/`verify`, `createSign`/`createVerify` (RSA PKCS#1 v1.5 and PSS, ECDSA with `der` or `ieee-p1363`, Ed25519), `publicEncrypt`/`privateDecrypt` (OAEP; as in Bun, PKCS#1 v1.5 padding only encrypts).
 
-How it runs: these run in a 0.6 MB WebAssembly module (RustCrypto) that loads the first time a program uses one, which pauses the program for a moment. `generateKeyPair` blocks like the sync form, and generating an RSA key takes about half a second at 2048 bits and over a second at 3072.
+How it runs: these run in a 0.7 MB WebAssembly module (RustCrypto) that loads the first time a program uses one, which pauses the program for a moment. `generateKeyPair` blocks like the sync form, and generating an RSA key takes about a third of a second at 2048 bits and about a second at 3072.
 
 Not supported:
 

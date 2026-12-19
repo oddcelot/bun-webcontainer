@@ -382,6 +382,16 @@ export function run(crypto: Crypto): string[] {
     const sig = crypto.sign("sha256", msg, privateKey);
     return [publicKey.type, privateKey.type, JSON.stringify(privateKey.asymmetricKeyDetails, (_, v) => (typeof v === "bigint" ? Number(v) : v)), crypto.verify("sha256", msg, publicKey, sig), crypto.privateDecrypt(privateKey, crypto.publicEncrypt(publicKey, Buffer.from("g"))).toString()];
   });
+  // Bun takes RSA keys from 512 bits (the rsa crate's own floor is 1024): generated, exported, imported, used.
+  t("generate rsa 512", () => {
+    const { publicKey, privateKey } = crypto.generateKeyPairSync("rsa", { modulusLength: 512 });
+    const pub = crypto.createPublicKey(publicKey.export({ type: "spki", format: "pem" }));
+    const pub1 = crypto.createPublicKey({ key: publicKey.export({ type: "pkcs1", format: "der" }), format: "der", type: "pkcs1" });
+    const jwk = crypto.createPrivateKey({ key: privateKey.export({ format: "jwk" }), format: "jwk" });
+    const sig = crypto.sign("sha256", msg, jwk);
+    return [pub.asymmetricKeyDetails?.modulusLength, crypto.verify("sha256", msg, pub, sig), crypto.verify("sha256", msg, pub1, sig), crypto.privateDecrypt(privateKey, crypto.publicEncrypt(pub, Buffer.from("s"))).toString()];
+  });
+  t("generate rsa 256", () => crypto.generateKeyPairSync("rsa", { modulusLength: 256 }));
   for (const curve of ["P-256", "prime256v1", "secp384r1", "P-384"]) {
     t(`generate ec ${curve}`, () => {
       const { publicKey, privateKey } = crypto.generateKeyPairSync("ec", { namedCurve: curve });

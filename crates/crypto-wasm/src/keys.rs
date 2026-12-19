@@ -8,11 +8,11 @@
 
 use digest::Digest;
 use ed25519_dalek::{Signer, SigningKey, Verifier, VerifyingKey};
-use rsa::pkcs1::{DecodeRsaPrivateKey, DecodeRsaPublicKey, EncodeRsaPrivateKey, EncodeRsaPublicKey};
+use rsa::pkcs1::{DecodeRsaPrivateKey, EncodeRsaPrivateKey, EncodeRsaPublicKey, RsaPublicKeyRef};
 use rsa::pkcs8::spki::SubjectPublicKeyInfoRef;
-use rsa::pkcs8::{DecodePrivateKey, DecodePublicKey, EncodePrivateKey, EncodePublicKey, ObjectIdentifier, PrivateKeyInfo};
+use rsa::pkcs8::{DecodePrivateKey, DecodePublicKey, EncodePrivateKey, EncodePublicKey, ObjectIdentifier, PrivateKeyInfoRef};
 use rsa::traits::{PrivateKeyParts, PublicKeyParts};
-use rsa::{BigUint, Oaep, Pkcs1v15Encrypt, Pkcs1v15Sign, Pss, RsaPrivateKey, RsaPublicKey};
+use rsa::{BoxedUint, Generate, Oaep, Pkcs1v15Encrypt, Pkcs1v15Sign, PrivateKey as RsaPrivateKey, PublicKey as RsaPublicKey, Pss};
 
 use crate::{Args, Error, HostRng, Out, Result, err};
 
@@ -120,6 +120,20 @@ enum Public {
     Ed(VerifyingKey),
 }
 
+/// The RSA moduli Bun (BoringSSL) takes: 512 bits up (the rsa crate's own floor is 1024) to BoringSSL's ceiling.
+const RSA_BITS: core::ops::RangeInclusive<usize> = 512..=16384;
+
+fn uint(b: &[u8]) -> BoxedUint {
+    BoxedUint::from_be_slice_vartime(b)
+}
+
+/// An RSA public key from PKCS#1 DER, within RSA_BITS (the crate's decoders enforce its own limits).
+fn rsa_public(pkcs1: &[u8]) -> Result<RsaPublicKey> {
+    let k = RsaPublicKeyRef::try_from(pkcs1).or_else(|_| invalid("unsupported"))?;
+    let (n, e) = (uint(k.modulus.as_bytes()), uint(k.public_exponent.as_bytes()));
+    RsaPublicKey::new_with_size_limits(n, e, RSA_BITS).or_else(|_| invalid("unsupported"))
+}
+
 fn invalid<T>(what: &str) -> Result<T> {
     err("ERR_OSSL_UNSUPPORTED", format!("error:1E08010C:DECODER routines::{what}"))
 }
@@ -132,7 +146,7 @@ fn ec_curve(oid: Option<ObjectIdentifier>) -> Result<Curve> {
 }
 
 fn load_private(der: &[u8]) -> Result<Private> {
-    let info = PrivateKeyInfo::try_from(der).or_else(|_| invalid("unsupported"))?;
+    let info = PrivateKeyInfoRef::try_from(der).or_else(|_| invalid("unsupported"))?;
     let oid = info.algorithm.oid;
     if oid == RSA {
         Ok(Private::Rsa(RsaPrivateKey::from_pkcs8_der(der).or_else(|_| invalid("unsupported"))?))
@@ -154,7 +168,7 @@ fn load_public(der: &[u8]) -> Result<Public> {
     let info = SubjectPublicKeyInfoRef::try_from(der).or_else(|_| invalid("unsupported"))?;
     let oid = info.algorithm.oid;
     if oid == RSA {
-        Ok(Public::Rsa(RsaPublicKey::from_public_key_der(der).or_else(|_| invalid("unsupported"))?))
+        Ok(Public::Rsa(rsa_public(info.subject_public_key.raw_bytes())?))
     } else if oid == EC {
         let c = ec_curve(info.algorithm.parameters_oid().ok())?;
         let ok = on_curve!(c, m => m::PublicKey::from_public_key_der(der).is_ok());
@@ -201,9 +215,9 @@ fn tlv(tag: u8, content: &[u8]) -> Vec<u8> {
 /// OpenSSL's SEC1 ECPrivateKey: the scalar, the curve's OID and the public point (the crate's leaves out the OID).
 fn sec1_der(c: Curve, pkcs8: &[u8]) -> Result<Vec<u8>> {
     let (scalar, point) = on_curve!(c, m => {
-        use m::elliptic_curve::sec1::ToEncodedPoint;
+        use m::elliptic_curve::sec1::ToSec1Point;
         let k = m::SecretKey::from_pkcs8_der(pkcs8).map_err(der_err)?;
-        (k.to_bytes().to_vec(), k.public_key().to_encoded_point(false).as_bytes().to_vec())
+        (k.to_bytes().to_vec(), k.public_key().to_sec1_point(false).as_bytes().to_vec())
     });
     let oid: &[u8] = match c {
         Curve::P256 => &[0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07],
@@ -240,13 +254,13 @@ fn derive_public(k: &Private) -> Result<Public> {
 fn put_key(out: &mut Out, private: bool, der: &[u8]) -> Result<()> {
     let (ty, curve, bits, e) = if private {
         match load_private(der)? {
-            Private::Rsa(k) => ("rsa", "", k.n().bits() as u32, k.e().to_bytes_be()),
+            Private::Rsa(k) => ("rsa", "", k.n().bit_width_vartime(), k.e_bytes().to_vec()),
             Private::Ec(c, _) => ("ec", c.name(), 0, Vec::new()),
             Private::Ed(_) => ("ed25519", "", 0, Vec::new()),
         }
     } else {
         match load_public(der)? {
-            Public::Rsa(k) => ("rsa", "", k.n().bits() as u32, k.e().to_bytes_be()),
+            Public::Rsa(k) => ("rsa", "", k.n().bit_width_vartime(), k.e_bytes().to_vec()),
             Public::Ec(c, _) => ("ec", c.name(), 0, Vec::new()),
             Public::Ed(_) => ("ed25519", "", 0, Vec::new()),
         }
@@ -297,7 +311,7 @@ fn import(der: &[u8], want_private: bool, ty: &str) -> Result<Out> {
         return invalid("unsupported");
     }
     let public = match ty {
-        "pkcs1" | "pkcs1-public" => Public::Rsa(RsaPublicKey::from_pkcs1_der(der).or_else(|_| invalid("unsupported"))?),
+        "pkcs1" | "pkcs1-public" => Public::Rsa(rsa_public(der)?),
         "spki" => load_public(der)?,
         "pkcs8" => derive_public(&load_private(der)?)?,
         _ => return invalid("unsupported"),
@@ -329,8 +343,8 @@ fn export(der: &[u8], private: bool, ty: &str) -> Result<Vec<u8>> {
     }
 }
 
-fn be(n: &BigUint) -> Vec<u8> {
-    n.to_bytes_be()
+fn be(n: &BoxedUint) -> Vec<u8> {
+    n.to_be_bytes_trimmed_vartime().to_vec()
 }
 
 fn jwk(der: &[u8], private: bool) -> Result<Out> {
@@ -345,22 +359,22 @@ fn jwk(der: &[u8], private: bool) -> Result<Out> {
             pair("n", &be(p.n()));
             pair("e", &be(p.e()));
             if private && let Private::Rsa(k) = load_private(der)? {
-                let one = BigUint::from(1u8);
-                let (pp, q) = (&k.primes()[0], &k.primes()[1]);
+                // A loaded key is precomputed: dp and dq are there.
+                let (Some(dp), Some(dq), Some(qi)) = (k.dp(), k.dq(), k.crt_coefficient()) else { return invalid("unsupported") };
                 pair("d", &be(k.d()));
-                pair("p", &be(pp));
-                pair("q", &be(q));
-                pair("dp", &be(&(k.d() % (pp - &one))));
-                pair("dq", &be(&(k.d() % (q - &one))));
-                pair("qi", &be(&k.crt_coefficient().ok_or(()).or_else(|_| invalid("unsupported"))?));
+                pair("p", &be(k.primes()[0].as_ref()));
+                pair("q", &be(k.primes()[1].as_ref()));
+                pair("dp", &be(dp));
+                pair("dq", &be(dq));
+                pair("qi", &be(&qi));
             }
         }
         Public::Ec(c, d) => {
             pair("kty", b"EC");
             pair("crv", c.jwk().as_bytes());
             let (x, y) = on_curve!(*c, m => {
-                use m::elliptic_curve::sec1::ToEncodedPoint;
-                let pt = m::PublicKey::from_public_key_der(d).map_err(der_err)?.to_encoded_point(false);
+                use m::elliptic_curve::sec1::ToSec1Point;
+                let pt = m::PublicKey::from_public_key_der(d).map_err(der_err)?.to_sec1_point(false);
                 (pt.x().map(|x| x.to_vec()).unwrap_or_default(), pt.y().map(|y| y.to_vec()).unwrap_or_default())
             });
             pair("x", &x);
@@ -396,13 +410,13 @@ fn from_jwk(a: &Args) -> Result<Out> {
     match kty {
         b"RSA" => {
             let (Some(n), Some(e)) = (field("n"), field("e")) else { return bad() };
-            let (n, e) = (BigUint::from_bytes_be(n), BigUint::from_bytes_be(e));
+            let (n, e) = (uint(n), uint(e));
             if let Some(d) = field("d") {
                 let (Some(p), Some(q)) = (field("p"), field("q")) else { return bad() };
-                let k = RsaPrivateKey::from_components(n, e, BigUint::from_bytes_be(d), vec![BigUint::from_bytes_be(p), BigUint::from_bytes_be(q)]).map_err(|_| bad_jwk())?;
+                let k = RsaPrivateKey::from_components(n, e, uint(d), vec![uint(p), uint(q)]).map_err(|_| bad_jwk())?;
                 put_key(&mut out, true, &private_der(&Private::Rsa(k))?)?;
             } else {
-                let k = RsaPublicKey::new(n, e).map_err(|_| bad_jwk())?;
+                let k = RsaPublicKey::new_with_size_limits(n, e, RSA_BITS).map_err(|_| bad_jwk())?;
                 put_key(&mut out, false, &public_der(&Public::Rsa(k))?)?;
             }
         }
@@ -447,13 +461,17 @@ fn generate(a: &Args) -> Result<Out> {
     match a.str(0) {
         "rsa" => {
             let bits = u32::from_le_bytes(a.get(1).try_into().unwrap_or([0; 4])) as usize;
-            let e = BigUint::from_bytes_be(a.get(2));
-            let k = RsaPrivateKey::new_with_exp(&mut HostRng, bits, &e).map_err(|_| Error { code: "ERR_OSSL_RSA_KEY_SIZE_TOO_SMALL", message: "error:0400006E:RSA routines:OPENSSL_internal:KEY_SIZE_TOO_SMALL".into() })?;
+            let too_small = || Error { code: "ERR_OSSL_RSA_KEY_SIZE_TOO_SMALL", message: "error:0400007e:RSA routines:OPENSSL_internal:KEY_SIZE_TOO_SMALL".into() };
+            if bits < *RSA_BITS.start() {
+                return Err(too_small());
+            }
+            // _unchecked: the crate's floor is 1024 bits; RSA_BITS's is Bun's.
+            let k = RsaPrivateKey::new_with_exp_unchecked(&mut HostRng, bits, uint(a.get(2))).map_err(|_| too_small())?;
             put_key(&mut out, true, &private_der(&Private::Rsa(k))?)?;
         }
         "ec" => {
             let Some(c) = Curve::from_jwk(a.str(1)) else { return err("ERR_CRYPTO_INVALID_CURVE", "Invalid EC curve name") };
-            let der = on_curve!(c, m => m::SecretKey::random(&mut HostRng).to_pkcs8_der().map_err(der_err)?.as_bytes().to_vec());
+            let der = on_curve!(c, m => m::SecretKey::generate_from_rng(&mut HostRng).to_pkcs8_der().map_err(der_err)?.as_bytes().to_vec());
             put_key(&mut out, true, &der)?;
         }
         "ed25519" => put_key(&mut out, true, &private_der(&Private::Ed(SigningKey::generate(&mut HostRng)))?)?,
@@ -496,8 +514,8 @@ fn sign(a: &Args) -> Result<Vec<u8>> {
             let h = D::digest(data);
             let bad = |_| Error { code: "ERR_OSSL_RSA_DIGEST_TOO_BIG_FOR_RSA_KEY", message: "error:04000069:RSA routines:OPENSSL_internal:DIGEST_TOO_BIG_FOR_RSA_KEY".into() };
             if padding == "pss" {
-                let salt = pss_salt(int(a.get(3)), h.len(), k.n().bits(), false)[0];
-                k.sign_with_rng(&mut HostRng, Pss::new_with_salt::<D>(salt), &h).map_err(bad)
+                let salt = pss_salt(int(a.get(3)), h.len(), k.n().bit_width_vartime() as usize, false)[0];
+                k.sign_with_rng(&mut HostRng, Pss::<D>::new_with_salt(salt), &h).map_err(bad)
             } else {
                 k.sign_with_rng(&mut HostRng, Pkcs1v15Sign::new::<D>(), &h).map_err(bad)
             }
@@ -522,7 +540,7 @@ fn verify(a: &Args) -> Result<bool> {
         Public::Rsa(k) => on_hash!(digest, D => {
             let h = D::digest(data);
             Ok(if padding == "pss" {
-                pss_salt(int(a.get(3)), h.len(), k.n().bits(), true).into_iter().any(|s| k.verify(Pss::new_with_salt::<D>(s), &h, sig).is_ok())
+                pss_salt(int(a.get(3)), h.len(), k.n().bit_width_vartime() as usize, true).into_iter().any(|s| k.verify(Pss::<D>::new_with_salt(s), &h, sig).is_ok())
             } else {
                 k.verify(Pkcs1v15Sign::new::<D>(), &h, sig).is_ok()
             })
@@ -551,13 +569,13 @@ fn crypt(a: &Args, encrypt: bool) -> Result<Vec<u8>> {
     if encrypt {
         let Public::Rsa(k) = load_public(a.get(0))? else { return err("ERR_OSSL_EVP_OPERATION_NOT_SUPPORTED_FOR_THIS_KEYTYPE", "operation not supported for this keytype") };
         return match padding {
-            "oaep" => on_hash!(hash, D => if label.is_empty() { k.encrypt(&mut HostRng, Oaep::new::<D>(), data) } else { k.encrypt(&mut HostRng, Oaep::new_with_label::<D, _>(label), data) }.map_err(too_big)),
+            "oaep" => on_hash!(hash, D => if label.is_empty() { k.encrypt(&mut HostRng, Oaep::<D>::new(), data) } else { k.encrypt(&mut HostRng, Oaep::<D>::new_with_label(label.as_bytes()), data) }.map_err(too_big)),
             _ => k.encrypt(&mut HostRng, Pkcs1v15Encrypt, data).map_err(too_big),
         };
     }
     let Private::Rsa(k) = load_private(a.get(0))? else { return err("ERR_OSSL_EVP_OPERATION_NOT_SUPPORTED_FOR_THIS_KEYTYPE", "operation not supported for this keytype") };
     match padding {
-        "oaep" => on_hash!(hash, D => if label.is_empty() { k.decrypt_blinded(&mut HostRng, Oaep::new::<D>(), data) } else { k.decrypt_blinded(&mut HostRng, Oaep::new_with_label::<D, _>(label), data) }.map_err(|_| oaep_error())),
+        "oaep" => on_hash!(hash, D => if label.is_empty() { k.decrypt_blinded(&mut HostRng, Oaep::<D>::new(), data) } else { k.decrypt_blinded(&mut HostRng, Oaep::<D>::new_with_label(label.as_bytes()), data) }.map_err(|_| oaep_error())),
         _ => k.decrypt_blinded(&mut HostRng, Pkcs1v15Encrypt, data).map_err(|_| Error { code: "ERR_OSSL_RSA_PKCS_DECODING_ERROR", message: "error:04000079:RSA routines:OPENSSL_internal:PKCS_DECODING_ERROR".into() }),
     }
 }
