@@ -115,7 +115,8 @@ export function guessBucket(endpoint: string): string | undefined {
 }
 
 const trimSlashes = (s: string) => s.replace(/^[/\\]+|[/\\]+$/g, "");
-const noLineBreaks = (s: string) => !/[\r\n]/.test(s);
+/** Bun 1.5 refuses NUL as well. */
+const noLineBreaks = (s: string) => !/[\r\n\0]/.test(s);
 
 /**
  * Signs one request for `now`: the URL to call and the headers to send, or (with `expires`) the presigned URL.
@@ -144,7 +145,8 @@ export function sign(c: Creds, o: SignOptions, now = new Date()): Signed {
     else if (j >= 0) [bucket, path] = [full.slice(0, j), full.slice(j + 1)];
     else return fail("InvalidPath");
   }
-  path = trimSlashes(path);
+  // Bun 1.5: a trailing `/` is part of the key (`dir/` is a folder marker); other outer separators are not.
+  path = path.replace(/^[/\\]+/, "").replace(/\\+$/, "");
   bucket = trimSlashes(bucket);
   if (!o.allowEmptyPath && !path) fail("InvalidPath");
   const bucketEnc = awsEncode(bucket, false);
@@ -306,7 +308,7 @@ export function withOptions(base: Conf, options: unknown): Parsed {
   for (const [k, field] of [["contentDisposition", "contentDisposition"], ["type", "contentType"], ["contentEncoding", "contentEncoding"]] as const) {
     const v = str(o, k);
     if (v === undefined) continue;
-    if (!noLineBreaks(v)) throw codeError(TypeError, "ERR_INVALID_ARG_TYPE", `${k} must not contain newline characters (CR/LF)`);
+    if (!noLineBreaks(v)) throw codeError(TypeError, "ERR_INVALID_ARG_TYPE", `${k} must not contain newline characters (CR/LF) or null bytes`);
     out[field] = v;
   }
   if (typeof o.requestPayer === "boolean") out.requestPayer = o.requestPayer;
@@ -840,7 +842,7 @@ export function createS3(deps: Deps) {
       return new S3File(this.#conf, this.name, type ?? "", abs(from), newEnd);
     }
     write(data: unknown, options?: unknown) {
-      if (data === undefined) return track(Promise.reject(codeError(TypeError, "ERR_MISSING_ARGS", "Expected a Blob-y thing to write")));
+      if (data === undefined) return track(Promise.reject(codeError(TypeError, "ERR_MISSING_ARGS", "Expected data to write: a string, ArrayBuffer, TypedArray, Blob, Response or Request")));
       return track((async () => upload({ ...this.#conf, ...fileConf(this.#conf, options) }, this.name, data))());
     }
     delete() {
@@ -877,7 +879,7 @@ export function createS3(deps: Deps) {
         }
         if (o.expiresIn !== undefined && o.expiresIn !== null) {
           const n = Math.trunc(Number(o.expiresIn));
-          if (!(n > 0)) throw codeError(TypeError, "ERR_INVALID_ARG_TYPE", "expiresIn must be greather than 0");
+          if (!(n > 0)) throw codeError(TypeError, "ERR_INVALID_ARG_TYPE", "expiresIn must be greater than 0");
           expires = n;
         }
       }
@@ -928,7 +930,7 @@ export function createS3(deps: Deps) {
     }
     write(path: unknown, data: unknown, options?: unknown) {
       const p = requirePath(path, "write to", true);
-      if (data === undefined) throw codeError(TypeError, "ERR_MISSING_ARGS", "Expected a Blob-y thing to write");
+      if (data === undefined) throw codeError(TypeError, "ERR_MISSING_ARGS", "Expected data to write: a string, ArrayBuffer, TypedArray, Blob, Response or Request");
       const conf = withOptions(this.#c(), options);
       return track(upload(conf, p, data));
     }
@@ -967,7 +969,7 @@ export function createS3(deps: Deps) {
     static write(path: unknown, data: unknown, options?: unknown) {
       if (path instanceof S3File) return path.write(data, options);
       const p = requirePathOrFile(path, "Expected a S3 or path to upload");
-      if (data === undefined) throw codeError(TypeError, "ERR_MISSING_ARGS", "Expected a Blob-y thing to upload");
+      if (data === undefined) throw codeError(TypeError, "ERR_MISSING_ARGS", "Expected data to upload: a string, ArrayBuffer, TypedArray, Blob, Response or Request");
       return track(upload(withOptions(envConf(deps.env()), options), p, data));
     }
     static delete(path: unknown, options?: unknown) {

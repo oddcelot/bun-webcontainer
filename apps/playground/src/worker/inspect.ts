@@ -54,7 +54,7 @@ type TagResult = { tag: Tag; stringLike: boolean; custom?: Function };
 
 const PRIMITIVE = new Set<Tag>(["String", "StringPossiblyFormatted", "Undefined", "Double", "Null", "Boolean", "Symbol", "BigInt"]);
 const CIRCULAR = new Set<Tag>(["Function", "Array", "Object", "Map", "Set", "Class", "Event", "JSX"]);
-const SGR: Record<string, string> = { r: "0", d: "2", b: "1", red: "31", green: "32", yellow: "33", blue: "34", magenta: "35", cyan: "36" };
+const SGR: Record<string, string> = { r: "0", d: "2", b: "1", i: "3", red: "31", green: "32", yellow: "33", blue: "34", magenta: "35", cyan: "36" };
 const CUSTOM = Symbol.for("nodejs.util.inspect.custom");
 const IDENT = /^[A-Za-z_$][\w$]*$/;
 const INDEX = /^(0|[1-9]\d*)$/;
@@ -146,8 +146,8 @@ class Accessor {
 type Prop = [key: string | symbol, value: unknown];
 
 /**
- * Bun's `forEachProperty`: own keys (non-enumerable ones too), then the prototype chain's, up to five levels and
- * stopping at Object.prototype and Function.prototype; `constructor`, `__proto__` and `Symbol.toStringTag` skipped.
+ * Bun's `forEachProperty`: own enumerable keys, then the prototype chain's (non-enumerable ones too), up to five levels
+ * and stopping at Object.prototype and Function.prototype; `constructor`, `__proto__` and `Symbol.toStringTag` skipped.
  */
 function properties(v: object, nonIndexedOnly: boolean): Prop[] {
   const out: Prop[] = [];
@@ -166,7 +166,7 @@ function properties(v: object, nonIndexedOnly: boolean): Prop[] {
       if (seen.has(k)) continue;
       seen.add(k);
       const d = Object.getOwnPropertyDescriptor(level, k);
-      if (!d) continue;
+      if (!d || (level === v && !d.enumerable)) continue;
       if (d.get && isNative(d.get)) {
         // A host attribute (URL's href, AbortSignal's aborted…): JSC's are custom accessors, which Bun reads.
         try {
@@ -303,7 +303,7 @@ class Formatter {
 
   /** `<r>`, `<d>`, `<green>`… as ANSI escapes, or nothing without colors. */
   p(s: string): string {
-    return s.replace(/<(r|d|b|red|green|yellow|blue|magenta|cyan)>/g, (_, n: string) => (this.colors ? `\x1b[${SGR[n]}m` : ""));
+    return s.replace(/<(r|d|b|i|red|green|yellow|blue|magenta|cyan)>/g, (_, n: string) => (this.colors ? `\x1b[${SGR[n]}m` : ""));
   }
   w(s: string) {
     this.out += s;
@@ -323,6 +323,12 @@ class Formatter {
       return true;
     }
     return false;
+  }
+  /** A stack frame's function, as Bun's `NameFormatter` styles it: constructors (`new X`) plain, anonymous ones dim. */
+  frameName(name: string): string {
+    if (name.startsWith("new ")) return name;
+    if (name === "<anonymous>" || name === "async <anonymous>") return this.p("<r><d>") + name + this.p("<r>");
+    return this.p("<r><b><i>") + name + this.p("<r>");
   }
   comma() {
     this.w(this.p("<r><d>,<r>"));
@@ -604,9 +610,12 @@ class Formatter {
         }
         if (nonempty >= 100) {
           this.comma();
-          this.w("\n");
-          this.line = 0;
-          this.writeIndent();
+          if (this.singleLine) this.space();
+          else {
+            this.w("\n");
+            this.line = 0;
+            this.writeIndent();
+          }
           this.add(16);
           this.w(this.p("<r><d>") + `... ${len - i} more items` + this.p("<r>"));
           break;
@@ -730,8 +739,7 @@ class Formatter {
   }
 
   objectDepthExceeded() {
-    if (this.singleLine) this.w(" ");
-    else if (this.alwaysNewlineScope || this.goodTime()) {
+    if (!this.singleLine && (this.alwaysNewlineScope || this.goodTime())) {
       this.w("\n");
       this.writeIndent();
       this.resetLine();
@@ -973,7 +981,7 @@ class Formatter {
   printBlob(b: Blob) {
     const file = typeof File !== "undefined" && b instanceof File;
     this.w(this.p("<r>") + (file ? "File" : "Blob") + this.p("<r>") + " (" + this.p("<yellow>") + formatSize(b.size) + this.p("<r>") + ")");
-    this.blobFields(file ? (b as File).name : undefined, mimeType(b.type), file ? (b as File).lastModified : 0);
+    this.blobFields(file ? (b as File).name : undefined, b.type, file ? (b as File).lastModified : 0);
   }
 
   blobFields(name: string | undefined, type: string, lastModified: number) {
@@ -1377,7 +1385,7 @@ class Formatter {
 
       for (const frame of frames) {
         const m = /^(.*?) \((.*)\)$/.exec(frame);
-        if (m) this.w(this.p("<r>      <d>at <r>") + m[1] + this.p("<d> (<r>") + this.location(m[2]) + this.p("<d>)<r>") + "\n");
+        if (m) this.w(this.p("<r>      <d>at <r>") + this.frameName(m[1]) + this.p("<d> (<r>") + this.location(m[2]) + this.p("<d>)<r>") + "\n");
         else this.w(this.p("<r>      <d>at <r>") + this.location(frame) + "\n");
       }
 
@@ -1485,19 +1493,6 @@ function formatSize(n: number): string {
 
 const bodySize = (b: BodyInfo) => (b.kind === "bytes" ? b.size : b.kind === "blob" ? b.blob.size : 0);
 
-/** A Blob's type as Bun stores it: the well-known ones get their canonical form (MimeType::by_name_static). */
-const JS_MIME = "text/javascript;charset=utf-8";
-const CANONICAL_MIME: Record<string, string> = {
-  "application/javascript": JS_MIME,
-  "text/javascript": JS_MIME,
-  "text/jsx": JS_MIME,
-  "application/json": "application/json;charset=utf-8",
-  "application/x-www-form-urlencoded": "application/x-www-form-urlencoded;charset=UTF-8",
-  "text/css": "text/css;charset=utf-8",
-  "text/html": "text/html;charset=utf-8",
-  "text/plain": "text/plain;charset=utf-8",
-};
-const mimeType = (t: string) => (has(CANONICAL_MIME, t) ? CANONICAL_MIME[t] : t);
 
 const str = (v: unknown) => (typeof v === "string" ? v : v === undefined || v === null ? "" : typeof v === "symbol" ? v.toString() : String(v));
 const keyText = (k: string | symbol) => (typeof k === "symbol" ? k.toString() : k);

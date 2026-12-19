@@ -106,7 +106,14 @@ function initSpace(spaceValue: unknown): Space {
     if (Number.isNaN(space) || space < 1) return { kind: "min" };
     return { kind: "num", n: space > 10 ? 10 : Math.trunc(space) };
   }
-  if (typeof space === "string") return space.length === 0 ? { kind: "min" } : { kind: "str", s: space };
+  if (typeof space === "string") {
+    if (space.length === 0) return { kind: "min" };
+    // Bun 1.5: what is written (the first 10 UTF-16 units) has to be XML whitespace.
+    if (!/^[ \t\n\r]*$/.test(space.slice(0, 10))) {
+      throw new Error("XML.stringify: a 'space' string can only contain XML whitespace (space, tab, newline, carriage return)");
+    }
+    return { kind: "str", s: space };
+  }
   return { kind: "min" };
 }
 
