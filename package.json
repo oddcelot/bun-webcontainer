@@ -28,7 +28,7 @@
     "@pierre/diffs@1.7.1": "patches/npm/@pierre%2Fdiffs@1.7.1.patch"
   },
   "devDependencies": {
-    "@types/bun": "1.4.4",
+    "@types/bun": "1.5.0",
     "tsrs": "7.1.0"
   }
 }

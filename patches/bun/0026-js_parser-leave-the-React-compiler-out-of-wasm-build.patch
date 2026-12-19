@@ -13,12 +13,12 @@ unchanged.
  2 files changed, 5 insertions(+), 2 deletions(-)
 
 diff --git a/src/js_parser/parse/parse_entry.rs b/src/js_parser/parse/parse_entry.rs
-index ea43556a..0cf29af9 100644
+index 2a70ede0d..3a4041592 100644
 --- a/src/js_parser/parse/parse_entry.rs
 +++ b/src/js_parser/parse/parse_entry.rs
-@@ -1010,7 +1010,8 @@ impl<'a> Parser<'a> {
-         let mut visit_tracer = bun_core::perf::trace("JSParser::visit");
-         p.prepare_for_visit_pass()?;
+@@ -1123,7 +1123,8 @@ impl<'a, 'log> Parser<'a, 'log> {
+             p.last_calls.sort_numbers();
+         }
  
 -        if p.options.features.react_compiler.is_enabled() {
 +        // wasm-experiment: the browser builds never enable the React compiler; off, the linker drops it (~1.2 MB).
@@ -27,12 +27,12 @@ index ea43556a..0cf29af9 100644
                  enabled: true,
                  is_dev: p.options.jsx.development,
 diff --git a/src/js_parser/visit/mod.rs b/src/js_parser/visit/mod.rs
-index b9acf860..00891095 100644
+index 8eb3beef1..ed0d75b97 100644
 --- a/src/js_parser/visit/mod.rs
 +++ b/src/js_parser/visit/mod.rs
-@@ -1800,7 +1800,9 @@ impl<'a, const TYPESCRIPT: bool, const SCAN_ONLY: bool> P<'a, TYPESCRIPT, SCAN_O
+@@ -1697,7 +1697,9 @@ impl<'a, const TYPESCRIPT: bool> P<'a, '_, TYPESCRIPT> {
          // if this fails it means that scope pushing/popping is not balanced
-         debug_assert!(p.current_scope == initial_scope);
+         debug_assert!(p.current_scope.visit_span[0] == initial_scope);
  
 -        if let Some(pending) = rc_pending
 +        // wasm-experiment: as in parse_entry, so the linker can drop the compiler.

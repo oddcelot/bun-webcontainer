@@ -12,7 +12,7 @@ sidebar:
   order: 2
 ---
 
-Reported version: `Bun.version` is `1.4.4-browser`. Labels are explained on the [overview](/compatibility/).
+Reported version: `Bun.version` is `1.5.0-browser`. Labels are explained on the [overview](/compatibility/).
 
 ## The `Bun` global
 
@@ -304,10 +304,8 @@ Supported:
 
 As in Bun, a plugin applies to what is imported after it is registered, and a preloaded one to the program's entry file too. So either:
 
-- register it in a file `bunfig.toml`'s `preload` names, or `bun --preload <file>` (`-r`) on the command line (in the working directory, as in Bun: `preload` runs before a program's entry, then the command line's; with `bun run`, `bunfig.toml`'s replace those, as in Bun 1.4); `[test] preload` runs before `bun test`'s files; Web Workers and `worker_threads` get neither, or
+- register it in a file `bunfig.toml`'s `preload` names, or `bun --preload <file>` (`-r`) on the command line (in the working directory, as in Bun: `preload` runs before a program's entry, then the command line's; with `bun run`, `bunfig.toml`'s replace those, as in Bun 1.5); `[test] preload` runs before `bun test`'s files; Web Workers and `worker_threads` get neither, or
 - import the plugin's users with `import()` or from a module loaded after it.
-
-Differs from Bun: `json` and `toml` contents are parsed as data (Bun 1.4.4 runs them as JavaScript).
 
 Not supported: no `xml` or `md` loader.
 
@@ -509,7 +507,7 @@ Differs from Bun:
 
 - ✅ `test`/`it`/`describe` with `.skip`, `.only`, `.todo`, `.each`, `.if`, `.skipIf`, `.todoIf`, `.failing` (passes when the test throws, fails with Bun's message when it doesn't), and `.concurrent`/`.serial` (accepted; tests run one after another)
 - ✅ `beforeAll`, `beforeEach`, `afterEach`, `afterAll`, `setDefaultTimeout`. As in Bun, a `beforeAll` or `afterAll` that throws fails as a test of its own, `<describe> > (unnamed)`; after a failed `beforeAll` the rest of its `describe` doesn't run, its `afterAll` hooks do. A `beforeEach` that throws fails the test, and its `afterEach` hooks still run
-- ✅ `bunfig.toml`'s `[test] preload`: run once before the test files (a runtime plugin it registers serves their imports); its hooks are global, as in Bun (`beforeEach`/`afterEach` around every test, `beforeAll`/`afterAll` once). The top-level `preload` is for runs, not `bun test`, as in Bun 1.4
+- ✅ `bunfig.toml`'s `[test] preload`: run once before the test files (a runtime plugin it registers serves their imports); its hooks are global, as in Bun (`beforeEach`/`afterEach` around every test, `beforeAll`/`afterAll` once). The top-level `preload` is for runs, not `bun test`, as in Bun 1.5
 - ✅ `mock()`, `spyOn()`, `jest.fn`, `jest.spyOn`
 - ✅ `expect` with `.not`, `.resolves`, `.rejects`, asymmetric matchers (`anything`, `any`, `objectContaining`, `arrayContaining`, `stringContaining`, `stringMatching`) and the common matchers (`toBe`, `toEqual`, `toStrictEqual`, `toThrow`, `toMatchObject`, `toHaveProperty`, `toHaveBeenCalledWith`, …), plus Bun's extras (`toBeEmpty`, `toBeOneOf`, `toSatisfy`, `toStartWith`, `toEndWith`, `toInclude`, `toBeArray`, `toBeString`, `toBeNumber`, `toBeFunction`, `toHaveReturned*`, …)
 - ✅ `expect.extend` (custom matchers with `this.isNot`, `this.promise`, `this.equals` and `this.utils`' `stringify`, `printReceived`, `printExpected`, `matcherHint`; async matchers and the `expect.<name>()` asymmetric form work too), `expect.assertions(n)` and `expect.hasAssertions()`
@@ -613,7 +611,7 @@ Ending:
 
 - `process.exit()` in a worker ends only that worker.
 - An uncaught error is the `Worker`'s `error` event (an `ErrorEvent` with the error's text in `message` and `error` null, as in Bun) and ends it with code 1.
-- As in Bun 1.4, a worker has no `self.close`.
+- As in Bun 1.5, a worker has no `self.close`.
 - After `terminate()`, `close` has code 0 (Bun gives 0, now and then 1).
 
 Not supported: only project files: `blob:`, `data:` and `http(s):` URLs throw; `preload` and `smol` are ignored.

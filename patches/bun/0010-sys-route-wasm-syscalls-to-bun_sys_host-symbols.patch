@@ -16,12 +16,12 @@ returning ENOSYS. Fd::close closes through the host too. The final wasm crate de
 
 diff --git a/src/sys/asm_impl.rs b/src/sys/asm_impl.rs
 new file mode 100644
-index 00000000..e69de29b
+index 000000000..e69de29bb
 diff --git a/src/sys/fd.rs b/src/sys/fd.rs
-index 38bd831d..252c0696 100644
+index 4e1602557..5dc534f8c 100644
 --- a/src/sys/fd.rs
 +++ b/src/sys/fd.rs
-@@ -119,7 +119,7 @@ impl FdExt for Fd {
+@@ -98,7 +98,7 @@ impl FdExt for Fd {
              }
              #[cfg(target_family = "wasm")] // wasm-experiment
              {
@@ -31,10 +31,10 @@ index 38bd831d..252c0696 100644
              #[cfg(target_os = "freebsd")]
              {
 diff --git a/src/sys/lib.rs b/src/sys/lib.rs
-index d5f5db09..8ac7796f 100644
+index 78972d300..721d7093b 100644
 --- a/src/sys/lib.rs
 +++ b/src/sys/lib.rs
-@@ -511,15 +511,52 @@ pub mod dir_iterator {
+@@ -463,15 +463,52 @@ pub mod dir_iterator {
  
      // ── wasm ─────────────────────────────────────────────────────────────
      #[cfg(target_family = "wasm")] // wasm-experiment
@@ -54,11 +54,11 @@ index d5f5db09..8ac7796f 100644
 -        fn next(&mut self, _dir: Fd) -> Result<Option<IteratorResult>> {
 -            Err(Error::from_code(super::E::ENOSYS, Tag::getdents64))
 +        /// Records come from the host as `[d_type u8][0][name_len u16 LE][name][NUL]` (wasm_impl.rs).
-+        fn next(&mut self, dir: Fd) -> Result<Option<IteratorResult>> {
++        fn next(&mut self, dir: Fd) -> Result<Option<IteratorResult<'_>>> {
 +            loop {
 +                if self.index >= self.end_index {
 +                    // SAFETY: `buf` is BUF_SIZE writable bytes; the host initializes `[0..n]`.
-+                    let buf = unsafe { core::slice::from_raw_parts_mut(self.buf.as_mut_ptr(), BUF_SIZE) };
++                    let buf = unsafe { core::slice::from_raw_parts_mut(self.buf.0.as_mut_ptr().cast::<u8>(), BUF_SIZE) };
 +                    let n = super::getdents_host(dir, buf)?;
 +                    if n == 0 {
 +                        return Ok(None);
@@ -83,7 +83,7 @@ index d5f5db09..8ac7796f 100644
 +                    _ => EntryKind::Unknown,
 +                };
 +                return Ok(Some(IteratorResult {
-+                    name: Name::borrow(&filled[i + 4..i + 4 + name_len]),
++                    name: Name(ZStr::from_slice_with_nul(&filled[i + 4..i + 4 + name_len + 1])),
 +                    kind,
 +                    ino: 0,
 +                }));
@@ -92,7 +92,7 @@ index d5f5db09..8ac7796f 100644
      }
  
 diff --git a/src/sys/wasm_impl.rs b/src/sys/wasm_impl.rs
-index 3a29a4b7..29864c26 100644
+index ab0b39c84..4b43b25f4 100644
 --- a/src/sys/wasm_impl.rs
 +++ b/src/sys/wasm_impl.rs
 @@ -1,93 +1,224 @@
@@ -238,9 +238,9 @@ index 3a29a4b7..29864c26 100644
  
 -pub fn read(_fd: Fd, _buf: &mut [u8]) -> Maybe<usize> {
 -    Err(enosys(Tag::read))
-+pub fn read(fd: Fd, buf: &mut [u8]) -> Maybe<usize> {
-+    // SAFETY: `buf` is valid for `buf.len()` bytes.
-+    ret_fd(unsafe { host::read(fd.native(), buf.as_mut_ptr(), buf.len()) }, Tag::read, fd)
++pub(crate) fn read_uninit(fd: Fd, buf: &mut [core::mem::MaybeUninit<u8>]) -> Maybe<usize> {
++    // SAFETY: `buf` is valid for `buf.len()` bytes, which the host only writes.
++    ret_fd(unsafe { host::read(fd.native(), buf.as_mut_ptr().cast(), buf.len()) }, Tag::read, fd)
  }
  
 -pub fn write(_fd: Fd, _buf: &[u8]) -> Maybe<usize> {
@@ -252,9 +252,9 @@ index 3a29a4b7..29864c26 100644
  
 -pub fn pread(_fd: Fd, _buf: &mut [u8], _off: i64) -> Maybe<usize> {
 -    Err(enosys(Tag::pread))
-+pub fn pread(fd: Fd, buf: &mut [u8], off: i64) -> Maybe<usize> {
-+    // SAFETY: `buf` is valid for `buf.len()` bytes.
-+    ret_fd(unsafe { host::pread(fd.native(), buf.as_mut_ptr(), buf.len(), off) }, Tag::pread, fd)
++pub(crate) fn pread_uninit(fd: Fd, buf: &mut [core::mem::MaybeUninit<u8>], off: i64) -> Maybe<usize> {
++    // SAFETY: as `read_uninit`.
++    ret_fd(unsafe { host::pread(fd.native(), buf.as_mut_ptr().cast(), buf.len(), off) }, Tag::pread, fd)
  }
  
 -pub fn pwrite(_fd: Fd, _buf: &[u8], _off: i64) -> Maybe<usize> {
@@ -416,7 +416,7 @@ index 3a29a4b7..29864c26 100644
  }
  
  pub fn realpath<'a>(_path: &ZStr, _buf: &'a mut bun_core::PathBuffer) -> Maybe<&'a [u8]> {
-@@ -226,8 +364,9 @@ pub fn fsync(_fd: Fd) -> Maybe<()> {
+@@ -239,8 +377,9 @@ pub fn fsync(_fd: Fd) -> Maybe<()> {
      Err(enosys(Tag::fsync))
  }
  

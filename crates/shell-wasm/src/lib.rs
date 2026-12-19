@@ -26,7 +26,7 @@ macro_rules! unreachable_c {
         }
     )*};
 }
-unreachable_c!(BunString__fromBytes, BunString__fromLatin1, BunString__fromUTF16, BunString__fromUTF16ToLatin1);
+unreachable_c!(BunString__fromLatin1, BunString__fromUTF16, BunString__fromUTF16ToLatin1);
 
 #[unsafe(no_mangle)]
 pub extern "C" fn alloc(len: usize) -> *mut u8 {
@@ -109,12 +109,7 @@ pub unsafe extern "C" fn shell_parse(src: *const u8, src_len: usize, strings: *c
 
 fn braces(word: &[u8]) -> Result<Vec<Vec<u8>>, String> {
     use bun_shell_parser::braces;
-    let mut lexed = if word.is_ascii() {
-        braces::Lexer::tokenize(word)
-    } else {
-        braces::NewLexer::<{ braces::StringEncoding::Wtf8 }>::tokenize(word)
-    }
-    .map_err(|e| format!("failed to tokenize braces: {e:?}"))?;
+    let mut lexed = braces::tokenize(word);
     let count = braces::calculate_expanded_amount(&lexed.tokens[..]);
     if count == 0 {
         return Ok(vec![word.to_vec()]);
@@ -128,7 +123,6 @@ fn braces(word: &[u8]) -> Result<Vec<Vec<u8>>, String> {
     braces::expand(&arena, &mut lexed.tokens[..], &mut out[..], lexed.contains_nested).map_err(|e| match e {
         braces::ParserError::TooManyBraces => "too many braces in brace expansion".to_string(),
         braces::ParserError::UnexpectedToken => "unexpected token while expanding braces".to_string(),
-        braces::ParserError::OutOfMemory => "out of memory".to_string(),
     })?;
     Ok(out)
 }

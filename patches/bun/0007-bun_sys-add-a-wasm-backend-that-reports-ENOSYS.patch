@@ -7,60 +7,21 @@ wasm_impl.rs is a third syscall backend next to posix_impl and windows_impl; eve
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- src/sys/PosixStat.rs       |   8 +-
  src/sys/copy_file.rs       |   4 +-
  src/sys/dir.rs             |   2 +-
  src/sys/fd.rs              |   4 +
- src/sys/lib.rs             | 156 +++++++++++++++-----
+ src/sys/iovec.rs           |   3 +-
+ src/sys/lib.rs             | 180 ++++++++++++++++----
  src/sys/libuv_error_map.rs |   2 +-
- src/sys/wasm_impl.rs       | 291 +++++++++++++++++++++++++++++++++++++
- src/sys/wasm_libc.rs       | 115 +++++++++++++++
- 8 files changed, 537 insertions(+), 45 deletions(-)
+ src/sys/mmap.rs            |   2 +-
+ src/sys/wasm_impl.rs       | 329 +++++++++++++++++++++++++++++++++++++
+ src/sys/wasm_libc.rs       |  98 +++++++++++
+ 9 files changed, 587 insertions(+), 37 deletions(-)
  create mode 100644 src/sys/wasm_impl.rs
  create mode 100644 src/sys/wasm_libc.rs
 
-diff --git a/src/sys/PosixStat.rs b/src/sys/PosixStat.rs
-index a5610ec3..a6d473a1 100644
---- a/src/sys/PosixStat.rs
-+++ b/src/sys/PosixStat.rs
-@@ -73,7 +73,7 @@ fn to_u64<T: to_u64_impl::ToU64>(value: T) -> u64 {
- // `unix` targets.
- #[inline]
- pub fn stat_atime(s: &Stat) -> Timespec {
--    #[cfg(unix)]
-+    #[cfg(any(unix, target_family = "wasm"))] // wasm-experiment
-     {
-         Timespec {
-             sec: s.st_atime,
-@@ -90,7 +90,7 @@ pub fn stat_atime(s: &Stat) -> Timespec {
- }
- #[inline]
- pub fn stat_mtime(s: &Stat) -> Timespec {
--    #[cfg(unix)]
-+    #[cfg(any(unix, target_family = "wasm"))] // wasm-experiment
-     {
-         Timespec {
-             sec: s.st_mtime,
-@@ -107,7 +107,7 @@ pub fn stat_mtime(s: &Stat) -> Timespec {
- }
- #[inline]
- pub fn stat_ctime(s: &Stat) -> Timespec {
--    #[cfg(unix)]
-+    #[cfg(any(unix, target_family = "wasm"))] // wasm-experiment
-     {
-         Timespec {
-             sec: s.st_ctime,
-@@ -171,7 +171,7 @@ impl PosixStat {
-         let ctime_val = stat_ctime(stat_);
-         let birthtime_val = stat_birthtime(stat_);
- 
--        #[cfg(unix)]
-+        #[cfg(any(unix, target_family = "wasm"))] // wasm-experiment
-         {
-             PosixStat {
-                 dev: to_u64(stat_.st_dev),
 diff --git a/src/sys/copy_file.rs b/src/sys/copy_file.rs
-index 1bc5b8cf..fa4182ab 100644
+index fb4c87c0c..458b34868 100644
 --- a/src/sys/copy_file.rs
 +++ b/src/sys/copy_file.rs
 @@ -4,11 +4,11 @@
@@ -76,12 +37,12 @@ index 1bc5b8cf..fa4182ab 100644
 +#[cfg(not(any(target_os = "linux", target_os = "android", target_family = "wasm")))] // wasm-experiment
  use crate::Tag;
  #[cfg(not(windows))]
- use bun_core::vec::UninitBuf;
+ use {bun_core::vec::BorrowedBuf, core::mem::MaybeUninit};
 diff --git a/src/sys/dir.rs b/src/sys/dir.rs
-index 7f2d9cdc..fa8f37a8 100644
+index a8e84751f..ae64bf2b1 100644
 --- a/src/sys/dir.rs
 +++ b/src/sys/dir.rs
-@@ -302,7 +302,7 @@ impl Dir {
+@@ -290,7 +290,7 @@ impl Dir {
      }
  }
  
@@ -91,10 +52,10 @@ index 7f2d9cdc..fa8f37a8 100644
  #[cfg(windows)]
  pub const AT_REMOVEDIR: i32 = 0x200;
 diff --git a/src/sys/fd.rs b/src/sys/fd.rs
-index add0523b..38bd831d 100644
+index fa53f22c3..4e1602557 100644
 --- a/src/sys/fd.rs
 +++ b/src/sys/fd.rs
-@@ -117,6 +117,10 @@ impl FdExt for Fd {
+@@ -96,6 +96,10 @@ impl FdExt for Fd {
                      _ => None,
                  }
              }
@@ -105,47 +66,43 @@ index add0523b..38bd831d 100644
              #[cfg(target_os = "freebsd")]
              {
                  debug_assert!(self.native() >= 0);
+diff --git a/src/sys/iovec.rs b/src/sys/iovec.rs
+index 1fd97adb6..0edc816e0 100644
+--- a/src/sys/iovec.rs
++++ b/src/sys/iovec.rs
+@@ -4,7 +4,8 @@ use core::marker::PhantomData;
+ 
+ #[cfg(unix)]
+ type Raw = libc::iovec;
+-#[cfg(windows)]
++#[cfg(any(windows, target_family = "wasm"))] // wasm-experiment
++#[cfg_attr(target_family = "wasm", allow(dead_code))] // wasm-experiment
+ #[derive(Clone, Copy)]
+ struct Raw {
+     iov_base: *mut core::ffi::c_void,
 diff --git a/src/sys/lib.rs b/src/sys/lib.rs
-index 9524cfbd..d5f5db09 100644
+index 7bac54363..78972d300 100644
 --- a/src/sys/lib.rs
 +++ b/src/sys/lib.rs
-@@ -15,6 +15,9 @@
- pub extern crate bun_core as bun_str;
+@@ -15,6 +15,9 @@ use bun_core::vec::{BorrowedBuf, BorrowedCursor};
+ use core::mem::MaybeUninit;
  #[cfg(windows)]
- pub extern crate bun_libuv_sys;
+ use std::os::windows::io::IntoRawHandle as _;
 +#[cfg(target_family = "wasm")] // wasm-experiment
 +#[path = "wasm_libc.rs"]
 +mod libc;
+ 
  pub mod fd;
- pub use fd::{ErrorCase, FdExt, MakeLibUvOwnedError, RawFd};
- #[path = "Error.rs"]
-@@ -169,6 +172,7 @@ pub mod dir_iterator {
-     use super::{EntryKind, Fd, Result, Tag};
+ pub use fd::{FdExt, RawFd};
+@@ -158,6 +161,7 @@ pub mod dir_iterator {
      use bun_paths::OSPathChar;
+     use core::mem::MaybeUninit;
  
 +    #[cfg_attr(target_family = "wasm", allow(dead_code))] // wasm-experiment
      const BUF_SIZE: usize = 8192;
  
      /// Native-encoding directory entry returned by `WrappedIterator::next()`.
-@@ -240,6 +244,7 @@ pub mod dir_iterator {
-     }
-     impl Name {
-         #[cfg(not(windows))]
-+        #[cfg_attr(target_family = "wasm", allow(dead_code))] // wasm-experiment
-         #[inline]
-         fn borrow(s: &[u8]) -> Name {
-             // SAFETY: `s` is a `dirent::Entry` name, so the byte after it is its NUL,
-@@ -307,7 +312,9 @@ pub mod dir_iterator {
-     // `State` so the per-dir heap allocation is gone too. The kernel fills
-     // `[0..rc]` before we read; we never index past `end_index`.
-     #[repr(C, align(8))]
-+    #[cfg_attr(target_family = "wasm", allow(dead_code))] // wasm-experiment
-     struct AlignedBuf(core::mem::MaybeUninit<[u8; BUF_SIZE]>);
-+    #[cfg_attr(target_family = "wasm", allow(dead_code))] // wasm-experiment
-     impl AlignedBuf {
-         #[inline(always)]
-         const fn uninit() -> Self {
-@@ -502,6 +509,20 @@ pub mod dir_iterator {
+@@ -457,6 +461,20 @@ pub mod dir_iterator {
          }
      }
  
@@ -166,8 +123,8 @@ index 9524cfbd..d5f5db09 100644
      // ── FreeBSD ──────────────────────────────────────────────────────────
      #[cfg(target_os = "freebsd")]
      struct State {
-@@ -846,6 +867,11 @@ pub fn lstatat(fd: impl AsFd, path: &ZStr) -> Result<Stat> {
-         linux_syscall::fstatat(dirfd, path, libc::AT_SYMLINK_NOFOLLOW)
+@@ -742,6 +760,11 @@ pub fn lstatat(fd: impl AsFd, path: &ZStr) -> Result<Stat> {
+         linux_syscall::fstatat(dir, path, libc::AT_SYMLINK_NOFOLLOW)
              .map_err(|e| Error::from_code_int(e, Tag::fstatat).with_path(path.as_bytes()))
      }
 +    #[cfg(target_family = "wasm")] // wasm-experiment
@@ -178,16 +135,16 @@ index 9524cfbd..d5f5db09 100644
      #[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
      {
          let mut st = core::mem::MaybeUninit::<libc::stat>::uninit();
-@@ -915,7 +941,7 @@ pub use tmp::Tmpfile;
- // `#[cfg(windows)]` arms in dependents.
- pub mod windows;
+@@ -808,7 +831,7 @@ pub mod windows;
+ pub mod windows_format;
  
+ use core::ffi::c_void;
 -#[cfg(not(windows))]
 +#[cfg(not(any(windows, target_family = "wasm")))] // wasm-experiment
- use core::ffi::c_int;
- use core::ffi::{c_char, c_void};
+ use core::ffi::{c_char, c_int};
  
-@@ -983,7 +1009,7 @@ pub(crate) extern "C" fn Bun__errnoName(err: core::ffi::c_int) -> *const core::f
+ // ──────────────────────────────────────────────────────────────────────────
+@@ -875,7 +898,7 @@ pub(crate) extern "C" fn Bun__errnoName(err: core::ffi::c_int) -> *const core::f
      // `SystemErrno::init` has a per-target signature: `i64` on every POSIX
      // target (Linux/Darwin/FreeBSD), generic `SystemErrnoInit` on Windows.
      // Feed it the widest signed int and let each impl narrow.
@@ -196,7 +153,7 @@ index 9524cfbd..d5f5db09 100644
      let code = err as i64;
      #[cfg(windows)]
      let code = err;
-@@ -1123,6 +1149,8 @@ pub mod syscall {
+@@ -996,18 +1019,20 @@ pub struct Tag(pub u8);
  // `bun.O` — open flags. cfg-per-platform; values match libc.
  // ──────────────────────────────────────────────────────────────────────────
  pub mod O {
@@ -205,10 +162,8 @@ index 9524cfbd..d5f5db09 100644
      pub const RDONLY: i32 = libc::O_RDONLY;
      pub const WRONLY: i32 = libc::O_WRONLY;
      pub const RDWR: i32 = libc::O_RDWR;
-@@ -1130,13 +1158,13 @@ pub mod O {
-     // NOT MSVCRT `_O_*`. `uv::O::from_bun_o` bit-tests
-     // against these exact values, so re-using `libc::O_CREAT` (0x100) etc.
-     // silently dropped CREAT/EXCL/APPEND on Windows.
+     // On Windows the `O.*` constants are fixed octal, Linux-shaped values,
+     // NOT MSVCRT `_O_*`. `windows_format::open_flags` converts those.
 -    #[cfg(unix)]
 +    #[cfg(any(unix, target_family = "wasm"))] // wasm-experiment
      pub const CREAT: i32 = libc::O_CREAT;
@@ -223,7 +178,7 @@ index 9524cfbd..d5f5db09 100644
      pub const EXCL: i32 = libc::O_EXCL;
      #[cfg(windows)]
      pub const CREAT: i32 = 0o100;
-@@ -1146,9 +1174,9 @@ pub mod O {
+@@ -1017,16 +1042,16 @@ pub mod O {
      pub const TRUNC: i32 = 0o1000;
      #[cfg(windows)]
      pub const APPEND: i32 = 0o2000;
@@ -233,9 +188,8 @@ index 9524cfbd..d5f5db09 100644
 -    #[cfg(unix)]
 +    #[cfg(any(unix, target_family = "wasm"))] // wasm-experiment
      pub const CLOEXEC: i32 = libc::O_CLOEXEC;
-     // Windows libc has no `O_NONBLOCK`/`O_CLOEXEC`; libuv ignores them. Values
-     // chosen to round-trip through `uv::O::from_bun_o` without colliding with
-@@ -1157,7 +1185,7 @@ pub mod O {
+     // Windows libc has no `O_NONBLOCK`/`O_CLOEXEC`; `open` and `openat` ignore them.
+     #[cfg(windows)]
      pub const NONBLOCK: i32 = 0o4000;
      #[cfg(windows)]
      pub const CLOEXEC: i32 = 0o2000000;
@@ -244,18 +198,13 @@ index 9524cfbd..d5f5db09 100644
      pub const DIRECTORY: i32 = libc::O_DIRECTORY;
      // Non-zero on Windows so `(flags & O::DIRECTORY) != 0`
      // routes `openat_windows_impl` to the directory NtCreateFile path.
-@@ -1175,27 +1203,27 @@ pub mod O {
-     pub const PATH: i32 = 0o10000000;
+@@ -1039,19 +1064,19 @@ pub mod O {
+     // Non-zero on Windows so the `O::PATH` bit-test in `openat_windows_impl` is meaningful.
      #[cfg(windows)]
-     pub const NOATIME: i32 = 0o1000000;
+     pub const PATH: i32 = 0o10000000;
 -    #[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
 +    #[cfg(all(any(unix, target_family = "wasm"), not(any(target_os = "linux", target_os = "android"))))] // wasm-experiment
      pub const PATH: i32 = 0;
--    #[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
-+    #[cfg(all(any(unix, target_family = "wasm"), not(any(target_os = "linux", target_os = "android"))))] // wasm-experiment
-     pub const NOATIME: i32 = 0;
-     // Defined for every platform; Darwin-only flags map to 0
-     // elsewhere so `flags & O.EVTONLY` etc. compile and are no-ops.
 -    #[cfg(unix)]
 +    #[cfg(any(unix, target_family = "wasm"))] // wasm-experiment
      pub const NOFOLLOW: i32 = libc::O_NOFOLLOW;
@@ -264,30 +213,25 @@ index 9524cfbd..d5f5db09 100644
 -    #[cfg(unix)]
 +    #[cfg(any(unix, target_family = "wasm"))] // wasm-experiment
      pub const SYNC: i32 = libc::O_SYNC;
-     // Windows has no O_SYNC/O_DSYNC; node's stringToFlags() ORs in `undefined`
+     // Windows has no O_SYNC; node's stringToFlags() ORs in `undefined`
      // (→ 0) there, so the 's' flag-string modifier is a no-op. Match that.
      #[cfg(windows)]
      pub const SYNC: i32 = 0;
 -    #[cfg(unix)]
 +    #[cfg(any(unix, target_family = "wasm"))] // wasm-experiment
-     pub const DSYNC: i32 = libc::O_DSYNC;
-     #[cfg(windows)]
-     pub const DSYNC: i32 = 0;
--    #[cfg(unix)]
-+    #[cfg(any(unix, target_family = "wasm"))] // wasm-experiment
      pub const NOCTTY: i32 = libc::O_NOCTTY;
      #[cfg(windows)]
      pub const NOCTTY: i32 = 0;
-@@ -1224,7 +1252,7 @@ pub use file::{File, ReadToEndResult};
+@@ -1080,7 +1105,7 @@ pub use file::{File, MaybeOwnedFile, ReadToEndResult};
  pub mod dir;
  pub use dir::*;
  
 -#[cfg(unix)]
 +#[cfg(any(unix, target_family = "wasm"))] // wasm-experiment
  pub type Stat = libc::stat;
- /// On Windows `bun.Stat` is libuv's `uv_stat_t`.
  #[cfg(windows)]
-@@ -1256,11 +1284,13 @@ pub fn to_posix_path(
+ pub use windows::fs::Stat;
+@@ -1102,11 +1127,13 @@ pub fn last_errno() -> i32 {
  
  #[inline]
  #[cfg(not(windows))]
@@ -301,7 +245,7 @@ index 9524cfbd..d5f5db09 100644
  fn err_with_path(tag: Tag, path: &ZStr) -> Error {
      err_with(tag).with_path(path.as_bytes())
  }
-@@ -1316,6 +1346,7 @@ impl Tag {
+@@ -1166,6 +1193,7 @@ impl Tag {
      pub const unlink: Tag = Tag(45);
      pub const utime: Tag = Tag(46);
      #[cfg(not(windows))]
@@ -309,10 +253,10 @@ index 9524cfbd..d5f5db09 100644
      pub(crate) const utimensat: Tag = Tag(47);
      pub const write: Tag = Tag(48);
      pub(crate) const getcwd: Tag = Tag(49);
-@@ -1377,17 +1408,22 @@ impl Tag {
+@@ -1222,24 +1250,31 @@ impl Tag {
+     pub const dup2: Tag = Tag(101);
      #[cfg(not(windows))]
      pub(crate) const fchdir: Tag = Tag(102);
-     pub const fchownat: Tag = Tag(103);
 +    #[cfg_attr(target_family = "wasm", allow(dead_code))] // wasm-experiment
      pub(crate) const ioctl: Tag = Tag(104);
      #[cfg(not(windows))]
@@ -332,7 +276,16 @@ index 9524cfbd..d5f5db09 100644
      pub(crate) const fgetxattr: Tag = Tag(111);
      pub const epoll_create1: Tag = Tag(112);
      pub const pthread_create: Tag = Tag(113);
-@@ -3601,6 +3637,10 @@ mod posix_impl {
+     pub const _open_osfhandle: Tag = Tag(114);
+     pub(crate) const getsockname: Tag = Tag(115);
+     #[cfg(not(windows))]
++    #[cfg_attr(target_family = "wasm", allow(dead_code))] // wasm-experiment
+     pub(crate) const getifaddrs: Tag = Tag(116);
++    #[cfg_attr(target_family = "wasm", allow(dead_code))] // wasm-experiment
+     pub(crate) const socket: Tag = Tag(117);
+     // `inotify_init1`/`inotify_add_watch` fold under the generic `.watch`
+     // tag; `INotifyWatcher.rs` spells it `.inotify`. Alias to `.watch`
+@@ -3473,6 +3508,10 @@ mod posix_impl {
  }
  #[cfg(unix)]
  pub use posix_impl::*;
@@ -343,7 +296,7 @@ index 9524cfbd..d5f5db09 100644
  
  // D034: canonical lives in the leaf crate (cached via OnceLock); the per-platform
  // impls in posix_impl/windows_impl were uncached duplicates.
-@@ -3617,7 +3657,7 @@ pub struct TimeLike {
+@@ -3489,7 +3528,7 @@ pub struct TimeLike {
  }
  impl TimeLike {
      #[inline]
@@ -352,95 +305,90 @@ index 9524cfbd..d5f5db09 100644
      pub(crate) fn to_timespec(self) -> libc::timespec {
          libc::timespec {
              tv_sec: self.sec as _,
-@@ -3625,7 +3665,7 @@ impl TimeLike {
+@@ -3497,7 +3536,7 @@ impl TimeLike {
          }
      }
  }
 -#[cfg(unix)]
 +#[cfg(any(unix, target_family = "wasm"))] // wasm-experiment
  pub const UTIME_NOW: i64 = libc::UTIME_NOW;
+ 
  #[cfg(windows)]
- pub const UTIME_NOW: i64 = -1;
-@@ -4597,7 +4637,7 @@ fn read_fill_vec(
- // Layout matches `libc::iovec` (`{ *void, usize }`) so a `&[PlatformIoVecConst]`
- // can be passed straight to `pwritev(2)`.
- // ──────────────────────────────────────────────────────────────────────────
--#[cfg(unix)]
-+#[cfg(any(unix, target_family = "wasm"))] // wasm-experiment
- #[repr(C)]
- #[derive(Clone, Copy)]
- pub struct PlatformIoVecConst {
-@@ -4605,15 +4645,15 @@ pub struct PlatformIoVecConst {
-     pub len: usize,
- }
- // SAFETY: `{ *const u8, usize }` — `(null, 0)` is a valid empty iovec (S021).
--#[cfg(unix)]
-+#[cfg(any(unix, target_family = "wasm"))] // wasm-experiment
- unsafe impl bun_core::ffi::Zeroable for PlatformIoVecConst {}
--#[cfg(unix)]
-+#[cfg(any(unix, target_family = "wasm"))] // wasm-experiment
- const _: () = assert!(
-     core::mem::size_of::<PlatformIoVecConst>() == core::mem::size_of::<libc::iovec>()
-         && core::mem::align_of::<PlatformIoVecConst>() == core::mem::align_of::<libc::iovec>()
- );
+@@ -3835,7 +3874,7 @@ pub fn pread_buf(fd: Fd, mut cursor: BorrowedCursor<'_, u8>, off: i64) -> Maybe<
  
--#[cfg(unix)]
-+#[cfg(any(unix, target_family = "wasm"))] // wasm-experiment
- #[inline]
- pub fn platform_iovec_const_create(buf: &[u8]) -> PlatformIoVecConst {
-     PlatformIoVecConst {
-@@ -4686,6 +4726,11 @@ pub fn pwritev(fd: Fd, vecs: &[PlatformIoVecConst], offset: i64) -> Maybe<usize>
-         // (asserted below), so the slice forwards as-is.
-         sys_uv::pwritev(fd, vecs, offset)
-     }
-+    #[cfg(target_family = "wasm")] // wasm-experiment
-+    {
-+        let _ = (fd, vecs, offset);
-+        Err(Error::from_code(E::ENOSYS, Tag::pwritev))
-+    }
- }
- 
- // ──────────────────────────────────────────────────────────────────────────
-@@ -4693,7 +4738,7 @@ pub fn pwritev(fd: Fd, vecs: &[PlatformIoVecConst], offset: i64) -> Maybe<usize>
- // `uv_buf_t` on Windows). Layout-compatible with `libc::iovec` so a
- // `&[PlatformIoVec]` can be passed straight to `readv(2)`/`writev(2)`.
- // ──────────────────────────────────────────────────────────────────────────
--#[cfg(unix)]
-+#[cfg(any(unix, target_family = "wasm"))] // wasm-experiment
- pub type PlatformIoVec = libc::iovec;
  #[cfg(windows)]
- pub type PlatformIoVec = bun_libuv_sys::uv_buf_t;
-@@ -4704,7 +4749,7 @@ pub use PlatformIoVecConst as PlatformIOVecConst;
+ use windows::fs::{pread_no_restore, pwrite_no_restore};
+-#[cfg(unix)]
++#[cfg(any(unix, target_family = "wasm"))] // wasm-experiment
+ use {pread_uninit as pread_no_restore, pwrite as pwrite_no_restore};
  
- #[inline]
- pub fn platform_iovec_create(buf: &mut [u8]) -> PlatformIoVec {
--    #[cfg(unix)]
-+    #[cfg(any(unix, target_family = "wasm"))] // wasm-experiment
-     {
-         PlatformIoVec {
-             iov_base: buf.as_mut_ptr().cast(),
-@@ -4724,7 +4769,7 @@ pub fn platform_iovec_create(buf: &mut [u8]) -> PlatformIoVec {
- 
- #[inline]
- pub const fn platform_iovec_len(iov: &PlatformIoVec) -> usize {
--    #[cfg(unix)]
-+    #[cfg(any(unix, target_family = "wasm"))] // wasm-experiment
-     {
-         iov.iov_len
-     }
-@@ -4910,9 +4955,9 @@ pub fn preadv(fd: Fd, vecs: &[PlatformIoVec], position: i64) -> Maybe<usize> {
- // Windows it is `uv_statfs_t` populated from `GetDiskFreeSpace` (handled in
- // `sys_uv`).
+ fn pread_no_restore_buf(fd: Fd, mut cursor: BorrowedCursor<'_, u8>, off: i64) -> Maybe<usize> {
+@@ -3984,7 +4023,7 @@ pub fn preadv(fd: Fd, vecs: &[IoVecMut<'_>], position: i64) -> Maybe<usize> {
+ // `bun.StatFS` / `bun.sys.statfs`.
+ // On POSIX `bun.StatFS` aliases `struct statfs` (Linux/macOS/FreeBSD).
  // ──────────────────────────────────────────────────────────────────────────
 -#[cfg(unix)]
 +#[cfg(any(unix, target_family = "wasm"))] // wasm-experiment
  pub type StatFS = libc::statfs;
--#[cfg(not(unix))]
-+#[cfg(not(any(unix, target_family = "wasm")))] // wasm-experiment
- pub type StatFS = self::windows::libuv::uv_statfs_t;
+ #[cfg(windows)]
+ pub use windows::fs::StatFS;
+@@ -4095,6 +4134,13 @@ pub fn self_process_peak_memory_usage() -> Option<usize> {
+ }
  
- /// `bun.sys.statfs` — query filesystem stats for `path`. Retries on EINTR.
-@@ -6092,8 +6137,10 @@ impl DynLib {
+ /// The microseconds that the calling thread has spent on a CPU: in user mode, and in the kernel.
++#[cfg(target_family = "wasm")] // wasm-experiment: no CPU clock
++pub fn thread_cpu_usage() -> Option<[u64; 2]> {
++    None
++}
++
++/// The microseconds that the calling thread has spent on a CPU: in user mode, and in the kernel.
++#[cfg(not(target_family = "wasm"))] // wasm-experiment
+ pub fn thread_cpu_usage() -> Option<[u64; 2]> {
+     #[cfg(windows)]
+     let usage = {
+@@ -5103,6 +5149,7 @@ pub mod macho {
+ }
+ 
+ /// A loaded library.
++#[cfg_attr(target_family = "wasm", allow(dead_code))] // wasm-experiment
+ pub struct DynLib {
+     handle: *mut c_void,
+ }
+@@ -5136,6 +5183,11 @@ impl DynLib {
+         // SAFETY: filename is NUL-terminated. The caller answers for the library.
+         #[cfg(unix)]
+         let handle = unsafe { libc::dlopen(filename.as_ptr(), flags) };
++        #[cfg(target_family = "wasm")] // wasm-experiment: nothing to load
++        let handle: *mut c_void = {
++            let _ = (filename, flags);
++            core::ptr::null_mut()
++        };
+         #[cfg(windows)]
+         let handle = {
+             let _ = flags;
+@@ -5168,6 +5220,13 @@ impl DynLib {
+     }
+     /// The address of a symbol.
+     pub fn lookup(&self, name: &ZStr) -> Option<*mut c_void> {
++        #[cfg(target_family = "wasm")] // wasm-experiment: `open_with_flags` never succeeds
++        {
++            let _ = name;
++            return None;
++        }
++        #[cfg(not(target_family = "wasm"))]
++        {
+         #[cfg(windows)]
+         use bun_windows_sys::externs::GetProcAddress as dlsym;
+         #[cfg(unix)]
+@@ -5175,6 +5234,7 @@ impl DynLib {
+         // SAFETY: the library is loaded, and `name` is NUL-terminated.
+         let address = unsafe { dlsym(self.handle, name.as_ptr()) };
+         (!address.is_null()).then_some(address)
++        }
+     }
+     /// SAFETY: `T` is a pointer to what the symbol names, and is not used after `self` is dropped.
+     pub unsafe fn lookup_as<T>(&self, name: &ZStr) -> Option<T> {
+@@ -5195,8 +5255,10 @@ impl Drop for DynLib {
  }
  
  /// `RTLD_*` flags for `dlopen`.
@@ -452,31 +400,7 @@ index 9524cfbd..d5f5db09 100644
      pub const LAZY: i32 = libc::RTLD_LAZY;
      pub const LOCAL: i32 = libc::RTLD_LOCAL;
  }
-@@ -6107,6 +6154,11 @@ pub mod RTLD {
- 
- /// `dlopen(filename, flags)`. Windows → `LoadLibraryExW` (UTF-8 → UTF-16).
- pub fn dlopen(filename: &ZStr, flags: i32) -> Option<*mut c_void> {
-+    #[cfg(target_family = "wasm")] // wasm-experiment
-+    {
-+        let _ = (filename, flags);
-+        None
-+    }
-     #[cfg(unix)]
-     {
-         // SAFETY: filename is NUL-terminated.
-@@ -6144,6 +6196,11 @@ pub fn dlopen(filename: &ZStr, flags: i32) -> Option<*mut c_void> {
- }
- /// `dlsym(handle, name)`.
- pub fn dlsym_impl(handle: Option<*mut c_void>, name: &ZStr) -> Option<*mut c_void> {
-+    #[cfg(target_family = "wasm")] // wasm-experiment
-+    {
-+        let _ = (handle, name);
-+        None
-+    }
-     #[cfg(unix)]
-     {
-         let h = handle.unwrap_or(core::ptr::null_mut());
-@@ -7147,7 +7204,12 @@ pub fn get_file_attributes(path: &ZStr) -> Option<WindowsFileAttributes> {
+@@ -5981,7 +6043,12 @@ pub fn get_file_attributes(path: &ZStr) -> Option<WindowsFileAttributes> {
  
  /// `access(path, F_OK) == 0`. `file_only` ignored on POSIX.
  pub fn exists_os_path(path: &bun_paths::OSPathSliceZ, file_only: bool) -> bool {
@@ -489,8 +413,8 @@ index 9524cfbd..d5f5db09 100644
 +    #[cfg(not(any(windows, target_family = "wasm")))] // wasm-experiment
      {
          let _ = file_only;
-         // SAFETY: path is NUL-terminated.
-@@ -7279,7 +7341,7 @@ fn exists_at_type_nt(dir: Fd, path: &[u16]) -> Maybe<ExistsAtType> {
+         exists_z(path)
+@@ -6086,7 +6153,7 @@ fn exists_at_type_nt(dir: Fd, path: &[u16]) -> Maybe<ExistsAtType> {
  }
  /// `fstatat` then `S_ISDIR`.
  pub fn exists_at_type(dir: Fd, sub: &ZStr) -> Maybe<ExistsAtType> {
@@ -499,16 +423,16 @@ index 9524cfbd..d5f5db09 100644
      {
          let st = fstatat(dir, sub)?;
          Ok(if S::ISDIR(st.st_mode as _) {
-@@ -7330,7 +7392,7 @@ pub fn directory_exists_at_w(dir: Fd, sub: &[u16]) -> Maybe<bool> {
+@@ -6131,7 +6198,7 @@ pub fn directory_exists_at_w(dir: Fd, sub: &[u16]) -> Maybe<bool> {
  // ── fcntl / nonblocking / dup ──
  
  /// `fcntl(fd, F_GETFL, 0)`.
 -#[cfg(unix)]
 +#[cfg(any(unix, target_family = "wasm"))] // wasm-experiment
  pub fn get_fcntl_flags(fd: Fd) -> Maybe<FcntlInt> {
-     fcntl(fd, libc::F_GETFL, 0)
+     fcntl(fd, Fcntl::GetFl, 0)
  }
-@@ -7344,7 +7406,7 @@ pub fn set_nonblocking(fd: Fd) -> Maybe<()> {
+@@ -6145,7 +6212,7 @@ pub fn set_nonblocking(fd: Fd) -> Maybe<()> {
  }
  /// GETFL → toggle O_NONBLOCK → SETFL (only if changed).
  pub fn update_nonblocking(fd: Fd, nonblocking: bool) -> Maybe<()> {
@@ -517,29 +441,18 @@ index 9524cfbd..d5f5db09 100644
      {
          let cur = get_fcntl_flags(fd)? as i32;
          let new = if nonblocking {
-@@ -7692,6 +7754,10 @@ pub fn get_fd_path_w(fd: Fd, out: &mut [u16]) -> Maybe<&mut [u16]> {
- /// SAFETY note: the returned slice borrows the libc `environ` global; do not
- /// mutate the environment concurrently.
- pub fn environ() -> &'static [*const c_char] {
-+    #[cfg(target_family = "wasm")] // wasm-experiment
+@@ -6523,6 +6590,10 @@ pub fn get_fd_path_w(fd: Fd, out: &mut [u16]) -> Maybe<&mut [u16]> {
+ /// # Safety
+ /// On POSIX, nothing changes the environment (`setenv`, `putenv`) during `'a`.
+ pub unsafe fn environ<'a>() -> &'a [bun_core::CStrRef<'a>] {
++    #[cfg(target_family = "wasm")] // wasm-experiment: no process environment
 +    {
 +        &[]
 +    }
      #[cfg(unix)]
      {
-         // SAFETY: `environ` is a process-global NULL-terminated array.
-@@ -7727,6 +7793,10 @@ pub fn environ() -> &'static [*const c_char] {
- /// global pointer (already NULL-terminated) rather than a length-bounded
- /// borrowed slice, so it is suitable to pass directly as `envp`.
- pub fn environ_ptr() -> *const *const c_char {
-+    #[cfg(target_family = "wasm")] // wasm-experiment
-+    {
-+        core::ptr::null()
-+    }
-     #[cfg(unix)]
-     {
-         bun_core::c_environ()
-@@ -7976,6 +8046,8 @@ pub mod posix {
+         // SAFETY: `environ` is a NULL-terminated array of C strings, live for `'a` by fn contract.
+@@ -6770,6 +6841,8 @@ pub mod posix {
      // ws2def.h values there. INET6 is *not* portable (10 on Linux, 30 on
      // Darwin/BSD, 23 on Windows) — keep the `libc` symbol on POSIX.
      pub mod AF {
@@ -548,7 +461,7 @@ index 9524cfbd..d5f5db09 100644
          use core::ffi::c_int;
          // Windows literals live in `bun_windows_sys::ws2_32` (leaf tier-0); route
          // through it so the hardcoded `2/23` exists in exactly one place.
-@@ -7987,9 +8059,9 @@ pub mod posix {
+@@ -6777,9 +6850,9 @@ pub mod posix {
          pub const INET: c_int = bun_windows_sys::ws2_32::AF_INET;
          #[cfg(windows)]
          pub const INET6: c_int = bun_windows_sys::ws2_32::AF_INET6;
@@ -560,38 +473,73 @@ index 9524cfbd..d5f5db09 100644
          pub const INET6: c_int = libc::AF_INET6;
      }
  
-@@ -8003,6 +8075,8 @@ pub mod posix {
-     // ── sockaddr family ──
+@@ -6788,6 +6861,8 @@ pub mod posix {
+     pub use bun_windows_sys::ws2_32::{sockaddr_in, sockaddr_in6, sockaddr_storage};
      #[cfg(unix)]
-     pub use libc::{sockaddr, sockaddr_in, sockaddr_in6, sockaddr_storage};
+     pub use libc::{sockaddr_in, sockaddr_in6, sockaddr_storage};
 +    #[cfg(target_family = "wasm")] // wasm-experiment
-+    pub use crate::libc::{sockaddr, sockaddr_in, sockaddr_in6, sockaddr_storage};
-     // Route through `bun_libuv_sys` (not `bun_windows_sys::ws2_32`) so types
-     // returned by libuv APIs (`uv_interface_address_t`, `uv_udp_*`) are the
-     // *same* nominal type callers see via `bun_sys::posix::sockaddr_*` — Rust
-@@ -8191,6 +8265,8 @@ pub mod posix {
- // `bun_dns`). Dependents only need the data shape + Display.
++    pub use crate::libc::{sockaddr_in, sockaddr_in6, sockaddr_storage};
+ 
+     // ── access(2) mode bits ──
+     // POSIX-standard values; libuv re-uses the same numbers on Windows
+@@ -6981,6 +7056,8 @@ pub mod posix {
+ // Socket addresses and socket calls. The resolver is in `bun_dns`.
  // ──────────────────────────────────────────────────────────────────────────
  pub mod net {
 +    #[cfg(target_family = "wasm")] // wasm-experiment
 +    use crate::libc;
-     use core::fmt;
- 
-     // POSIX libc has `sockaddr_*` at the crate root; MSVC libc does not. Route
-@@ -8201,6 +8277,12 @@ pub mod net {
-             AF_INET, AF_INET6, sockaddr, sockaddr_in, sockaddr_in6, sockaddr_storage,
+     use crate::{Fd, Maybe, Tag};
+     use bun_core::vec::BorrowedCursor;
+     use core::ffi::c_int;
+@@ -6997,6 +7074,47 @@ pub mod net {
+             socklen_t,
          };
      }
-+    #[cfg(target_family = "wasm")] // wasm-experiment
++    // wasm-experiment: no sockets. The calls fail, and `err_with` reports ENOSYS.
++    #[cfg(target_family = "wasm")]
 +    mod sock {
-+        pub(super) use crate::libc::{
-+            AF_INET, AF_INET6, sockaddr, sockaddr_in, sockaddr_in6, sockaddr_storage,
-+        };
++        use crate::{E, Error, Tag};
++        use core::ffi::{c_int, c_void};
++        pub(super) use crate::libc::{AF_INET, AF_INET6, sockaddr_storage};
++        #[allow(non_camel_case_types)]
++        pub(super) type socklen_t = u32;
++
++        pub(super) fn err_with(tag: Tag) -> Error {
++            Error::from_code(E::ENOSYS, tag)
++        }
++        pub(super) unsafe fn bind(_fd: c_int, _address: *const c_void, _len: socklen_t) -> c_int {
++            -1
++        }
++        pub(super) unsafe fn connect(_fd: c_int, _address: *const c_void, _len: socklen_t) -> c_int {
++            -1
++        }
++        pub(super) unsafe fn getsockname(_fd: c_int, _address: *mut c_void, _len: *mut socklen_t) -> c_int {
++            -1
++        }
++        pub(super) unsafe fn setsockopt(
++            _fd: c_int,
++            _level: c_int,
++            _name: c_int,
++            _value: *const c_void,
++            _len: socklen_t,
++        ) -> c_int {
++            -1
++        }
++        pub(super) unsafe fn recvfrom(
++            _fd: c_int,
++            _buf: *mut c_void,
++            _len: usize,
++            _flags: c_int,
++            _address: *mut c_void,
++            _address_len: *mut socklen_t,
++        ) -> isize {
++            -1
++        }
 +    }
      #[cfg(windows)]
      mod sock {
-         // Same nominal types as `bun_sys::posix::sockaddr*` (see comment there)
-@@ -8227,9 +8309,9 @@ pub mod net {
+         use crate::windows::Win32Error;
+@@ -7028,9 +7146,9 @@ pub mod net {
      // so struct-update initializers (`..sockaddr_in::ZEROED`)
      // work uniformly on all targets and in `const` context.
      // ──────────────────────────────────────────────────────────────────────
@@ -603,7 +551,25 @@ index 9524cfbd..d5f5db09 100644
      pub type in_port_t = libc::in_port_t;
      #[cfg(windows)]
      pub type sa_family_t = u16; // ws2def.h: `typedef USHORT ADDRESS_FAMILY;`
-@@ -8498,7 +8580,7 @@ pub mod elf {
+@@ -7528,7 +7646,7 @@ pub mod elf {
+ 
+     /// Result of [`find_loaded_module`]: the loaded ELF object whose `PT_LOAD`
+     /// segment spans a given address.
+-    #[cfg(not(any(windows, target_os = "macos")))]
++    #[cfg(not(any(windows, target_os = "macos", target_family = "wasm")))] // wasm-experiment
+     pub struct LoadedModule {
+         /// `dlpi_addr` — link-map base address (subtract from the lookup address
+         /// to get an image-relative offset).
+@@ -7543,7 +7661,7 @@ pub mod elf {
+         pub program_header_count: usize,
+     }
+ 
+-    #[cfg(not(any(windows, target_os = "macos")))]
++    #[cfg(not(any(windows, target_os = "macos", target_family = "wasm")))] // wasm-experiment
+     impl LoadedModule {
+         /// Empty for the main program.
+         ///
+@@ -7562,7 +7680,7 @@ pub mod elf {
      /// Walk loaded ELF objects via `dl_iterate_phdr`, returning the one whose
      /// `PT_LOAD` segment contains `address` (matched by address, so it does not
      /// depend on how a libc names or orders the main program).
@@ -612,11 +578,20 @@ index 9524cfbd..d5f5db09 100644
      pub fn find_loaded_module(address: usize) -> Option<LoadedModule> {
          use core::ffi::{c_int, c_void};
  
+@@ -7622,7 +7740,7 @@ pub mod elf {
+     }
+ 
+     /// The object that this code is in, and its program headers.
+-    #[cfg(not(any(windows, target_os = "macos")))]
++    #[cfg(not(any(windows, target_os = "macos", target_family = "wasm")))] // wasm-experiment
+     pub fn find_own_module() -> Option<(LoadedModule, &'static [libc::Elf64_Phdr])> {
+         static OWN: u8 = 0;
+         let own = find_loaded_module((&raw const OWN).addr())?;
 diff --git a/src/sys/libuv_error_map.rs b/src/sys/libuv_error_map.rs
-index be899d07..9f8a9e39 100644
+index f873e6922..c7ea48ec0 100644
 --- a/src/sys/libuv_error_map.rs
 +++ b/src/sys/libuv_error_map.rs
-@@ -101,7 +101,7 @@ const fn build_libuv_error_map() -> EnumMap<SystemErrno, &'static str> {
+@@ -100,7 +100,7 @@ const fn build_libuv_error_map() -> EnumMap<SystemErrno, &'static str> {
          arr[SystemErrno::EREMOTEIO as usize] = "remote I/O error";
      }
      arr[SystemErrno::ENOTTY as usize] = "inappropriate ioctl for device";
@@ -625,12 +600,25 @@ index be899d07..9f8a9e39 100644
      {
          arr[SystemErrno::EFTYPE as usize] = "inappropriate file type or format";
      }
+diff --git a/src/sys/mmap.rs b/src/sys/mmap.rs
+index f917d938f..79c042143 100644
+--- a/src/sys/mmap.rs
++++ b/src/sys/mmap.rs
+@@ -31,7 +31,7 @@ impl Mmap {
+         Ok(Mmap { ptr, len })
+     }
+ 
+-    #[cfg(windows)]
++    #[cfg(any(windows, target_family = "wasm"))] // wasm-experiment
+     pub fn new(_len: usize, _prot: i32, _flags: i32, _fd: Fd, _offset: i64) -> Maybe<Mmap> {
+         Err(Error::from_code(E::ENOTSUP, Tag::mmap))
+     }
 diff --git a/src/sys/wasm_impl.rs b/src/sys/wasm_impl.rs
 new file mode 100644
-index 00000000..3a29a4b7
+index 000000000..ab0b39c84
 --- /dev/null
 +++ b/src/sys/wasm_impl.rs
-@@ -0,0 +1,291 @@
+@@ -0,0 +1,329 @@
 +//! wasm-experiment: syscall surface for `target_family = "wasm"`. Every operation reports ENOSYS
 +//! until it is wired to a host-provided filesystem.
 +
@@ -839,7 +827,20 @@ index 00000000..3a29a4b7
 +    Err(enosys(Tag::realpath))
 +}
 +
-+pub(crate) fn fcntl(_fd: Fd, _cmd: i32, _arg: isize) -> Maybe<FcntlInt> {
++/// The `fcntl` commands whose argument is an integer, with Linux's values.
++#[derive(Clone, Copy)]
++#[repr(i32)]
++#[allow(dead_code)]
++pub(crate) enum Fcntl {
++    DupFd = 0,
++    DupFdCloexec = 1030,
++    GetFd = 1,
++    SetFd = 2,
++    GetFl = 3,
++    SetFl = 4,
++}
++
++pub(crate) fn fcntl(_fd: Fd, _cmd: Fcntl, _arg: isize) -> Maybe<FcntlInt> {
 +    Err(enosys(Tag::fcntl))
 +}
 +
@@ -879,6 +880,27 @@ index 00000000..3a29a4b7
 +    Err(enosys(Tag::recv))
 +}
 +
++pub fn recv_non_block_buf_max(
++    _fd: Fd,
++    _cursor: bun_core::vec::BorrowedCursor<'_, u8>,
++    _max: usize,
++) -> Maybe<usize> {
++    Err(enosys(Tag::recv))
++}
++
++pub fn peek_non_block(_fd: Fd) -> Maybe<usize> {
++    Err(enosys(Tag::recv))
++}
++
++/// No file system on wasm is known to keep exact times.
++pub fn has_exact_times(_path: &ZStr) -> bool {
++    false
++}
++
++pub fn readable_bytes(_fd: Fd) -> Maybe<usize> {
++    Err(enosys(Tag::ioctl))
++}
++
 +pub fn send_non_block(_fd: Fd, _buf: &[u8]) -> Maybe<usize> {
 +    Err(enosys(Tag::send))
 +}
@@ -907,15 +929,19 @@ index 00000000..3a29a4b7
 +    Err(enosys(Tag::mmap))
 +}
 +
-+pub fn writev(_fd: Fd, _vecs: &[PlatformIoVec]) -> Maybe<usize> {
++pub fn writev(_fd: Fd, _vecs: &[crate::IoVec<'_>]) -> Maybe<usize> {
 +    Err(enosys(Tag::writev))
 +}
 +
-+pub fn readv(_fd: Fd, _vecs: &[PlatformIoVec]) -> Maybe<usize> {
++pub fn pwritev(_fd: Fd, _vecs: &[crate::IoVec<'_>], _offset: i64) -> Maybe<usize> {
++    Err(enosys(Tag::pwritev))
++}
++
++pub fn readv(_fd: Fd, _vecs: &[crate::IoVecMut<'_>]) -> Maybe<usize> {
 +    Err(enosys(Tag::readv))
 +}
 +
-+pub fn preadv(_fd: Fd, _vecs: &[PlatformIoVec], _position: i64) -> Maybe<usize> {
++pub fn preadv(_fd: Fd, _vecs: &[crate::IoVecMut<'_>], _position: i64) -> Maybe<usize> {
 +    Err(enosys(Tag::preadv))
 +}
 +
@@ -924,25 +950,18 @@ index 00000000..3a29a4b7
 +}
 diff --git a/src/sys/wasm_libc.rs b/src/sys/wasm_libc.rs
 new file mode 100644
-index 00000000..7202fdb5
+index 000000000..e6426685e
 --- /dev/null
 +++ b/src/sys/wasm_libc.rs
-@@ -0,0 +1,115 @@
+@@ -0,0 +1,98 @@
 +//! wasm-experiment: the `libc` items this crate names, for `target_family = "wasm"` where the
 +//! `libc` crate has none. Mounted as `crate::libc`.
 +
 +#![allow(non_camel_case_types)]
 +
-+pub(crate) use core::ffi::{c_int, c_void};
++pub(crate) use core::ffi::c_int;
 +
 +pub(crate) const UTIME_NOW: i64 = (1 << 30) - 1;
-+
-+#[repr(C)]
-+#[derive(Clone, Copy)]
-+pub struct iovec {
-+    pub iov_base: *mut c_void,
-+    pub iov_len: usize,
-+}
 +
 +#[repr(C)]
 +#[derive(Clone, Copy, Default)]
@@ -967,11 +986,8 @@ index 00000000..7202fdb5
 +
 +pub(crate) const RTLD_LAZY: c_int = 1;
 +pub(crate) const RTLD_LOCAL: c_int = 0;
-+pub(crate) const F_GETFL: c_int = 3;
-+pub(crate) const F_SETFL: c_int = 4;
 +
 +pub(crate) const SEEK_SET: c_int = 0;
-+pub(crate) const ENAMETOOLONG: c_int = 36;
 +pub(crate) const O_RDONLY: c_int = 0;
 +pub(crate) const O_DIRECTORY: c_int = 0o200000;
 +pub(crate) const O_CLOEXEC: c_int = 0o2000000;
@@ -979,13 +995,6 @@ index 00000000..7202fdb5
 +pub(crate) const AF_INET: c_int = 2;
 +pub(crate) const AF_INET6: c_int = 10;
 +pub(crate) type sa_family_t = u16;
-+
-+#[repr(C)]
-+#[derive(Clone, Copy)]
-+pub struct sockaddr {
-+    pub sa_family: sa_family_t,
-+    pub sa_data: [u8; 14],
-+}
 +
 +#[repr(C)]
 +#[derive(Clone, Copy)]
@@ -1006,12 +1015,13 @@ index 00000000..7202fdb5
 +    pub sin6_scope_id: u32,
 +}
 +
-+#[repr(C)]
++#[repr(C, align(8))]
 +#[derive(Clone, Copy)]
 +pub struct sockaddr_storage {
 +    pub ss_family: sa_family_t,
 +    pub __ss_padding: [u8; 126],
 +}
++bun_core::impl_zeroable!(sockaddr_storage);
 +
 +pub(crate) const O_WRONLY: c_int = 1;
 +pub(crate) const O_RDWR: c_int = 2;
@@ -1021,7 +1031,6 @@ index 00000000..7202fdb5
 +pub(crate) const O_TRUNC: c_int = 0o1000;
 +pub(crate) const O_APPEND: c_int = 0o2000;
 +pub(crate) const O_NONBLOCK: c_int = 0o4000;
-+pub(crate) const O_DSYNC: c_int = 0o10000;
 +pub(crate) const O_SYNC: c_int = 0o4010000;
 +pub(crate) const O_NOFOLLOW: c_int = 0o400000;
 +pub(crate) const SEEK_CUR: c_int = 1;

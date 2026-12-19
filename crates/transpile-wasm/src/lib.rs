@@ -17,7 +17,6 @@ use bun_js_printer as printer;
 pub mod apis;
 pub mod debug;
 pub mod runtime;
-use bun_ast::runtime::ReplaceableExportMap;
 use runtime::Data;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -197,6 +196,8 @@ pub fn transpile_with(path: &[u8], source: &[u8], loader: Loader, flags: u32, re
                 }
             }
         }
+        let export_star = if flags & SYNC_ESM != 0 { export_star_line(&ast) } else { Vec::new() };
+        let export_star: &[u8] = &export_star;
 
         let symbols = bun_ast::symbol::Map::init_with_one_list(
             core::mem::replace(&mut ast.symbols, bun_alloc::ArenaVec::new_in(arena))
@@ -225,23 +226,24 @@ pub fn transpile_with(path: &[u8], source: &[u8], loader: Loader, flags: u32, re
         };
         let mut writer = printer::BufferPrinter::init(printer::BufferWriter::init());
         if flags & SOURCE_MAP != 0 {
-            let mut chunk: Option<bun_sourcemap::Chunk> = None;
-            let printed = printer::print_ast::<_, false, true>(&mut writer, arena, &ast, symbols, src, printer::Options { source_map_handler: Some(printer::SourceMapHandler::for_(&mut chunk)), ..opts });
+            let chunk = core::cell::Cell::new(None::<bun_sourcemap::Chunk>);
+            let printed = printer::print_ast(&mut writer, arena, &ast, symbols, src, printer::Options { source_map_handler: Some(&chunk), ..opts }, false, true);
+            let chunk = chunk.take();
             return match printed {
                 Ok(_) => {
                     let mappings = chunk.map(|c| c.buffer.list.to_vec()).unwrap_or_default();
-                    Ok([require, writer.ctx.written(), b"\0", &shift_first_column(&mappings, require.len() as i64), tail, table].concat())
+                    Ok([require, writer.ctx.written(), export_star, b"\0", &shift_first_column(&mappings, require.len() as i64), tail, table].concat())
                 }
                 Err(e) => Err(format!("print failed: {e:?}").into_bytes()),
             };
         }
         let printed = if flags & TARGET_BUN != 0 {
-            printer::print_ast::<_, true, false>(&mut writer, arena, &ast, symbols, src, opts)
+            printer::print_ast(&mut writer, arena, &ast, symbols, src, opts, true, false)
         } else {
-            printer::print_ast::<_, false, false>(&mut writer, arena, &ast, symbols, src, opts)
+            printer::print_ast(&mut writer, arena, &ast, symbols, src, opts, false, false)
         };
         match printed {
-            Ok(_) => Ok([require, writer.ctx.written(), tail, table].concat()),
+            Ok(_) => Ok([require, writer.ctx.written(), export_star, tail, table].concat()),
             Err(e) => Err(format!("print failed: {e:?}").into_bytes()),
         }
     })
@@ -286,6 +288,13 @@ fn shift_first_column(mappings: &[u8], by: i64) -> Vec<u8> {
 
 /// For `SYNC_ESM`: every import statement (left by the HMR transform, which rewrote the uses of its bindings as
 /// `ns.name`) becomes `var ns = hmr.importSync("spec");` (a bare one `hmr.importSync("spec");`), in order at the top.
+///
+/// Bun's dev server then puts the module in a closure with its declarations and the `[var namespace =] hmr.namespace =
+/// { ... }` that the HMR transform ends with, and returns the rest as a body to run later
+/// (`convert_stmts_for_chunk_for_dev_server`, `generate_code_for_file_in_chunk_js`). Run here as one function, the
+/// namespace moves up behind the imports: what it holds then are hoisted functions, getters and placeholders that the
+/// body fills in. A re-exported import becomes a getter (the dev server's `hmr.reexports` table), so it stays live.
+/// The names of `export * from` are the runtime's to define: see `export_star_line`.
 fn hoist_imports_as_requires<'a>(ast: &mut bun_ast::Ast<'a>, arena: &'a Arena) {
     use bun_ast::{Binding, E, Expr, ExprNodeList, G, S, Stmt, StmtData, b};
     use bun_collections::VecExt as _;
@@ -332,11 +341,103 @@ fn hoist_imports_as_requires<'a>(ast: &mut bun_ast::Ast<'a>, arena: &'a Arena) {
             part.stmts = bun_ast::StoreSlice::new_mut(arena.alloc_slice_copy(&rest));
         }
     }
+    // As `generate_code_for_file_in_chunk_js`: a module that only declares has no body, and the namespace follows it.
+    let has_body = ast.parts.iter().flat_map(|part| part.stmts.slice()).any(|stmt| !stmt.declares_without_running() && !is_namespace_stmt(ast.wrapper_ref, stmt));
+    if has_body {
+        requires.extend(take_namespace_stmt(ast, arena));
+    } else {
+        reexports_as_getters(ast, arena);
+    }
     if let Some(first) = ast.parts.iter_mut().next() {
         requires.extend_from_slice(first.stmts.slice());
         first.stmts = bun_ast::StoreSlice::new_mut(arena.alloc_slice_copy(&requires));
     }
     rename_namespaces(ast, arena, &namespaces);
+}
+
+/// For `SYNC_ESM`: `hmr.exportStar = ["spec", ...]`, the (resolved) paths of the module's `export * from`. The runtime
+/// adds their names, but `default` and those the module defines itself, as Bun's dev server runtime does.
+fn export_star_line(ast: &bun_ast::Ast<'_>) -> Vec<u8> {
+    let records = ast.import_records.as_slice();
+    let mut line = Vec::new();
+    for (i, &index) in ast.export_star_import_records.iter().enumerate() {
+        line.extend_from_slice(if i == 0 { b"\nhmr.exportStar = [" } else { b", " });
+        json_str(&mut line, records[index as usize].path.text);
+    }
+    if !line.is_empty() {
+        line.extend_from_slice(b"];\n");
+    }
+    line
+}
+
+/// The object of the HMR transform's `[var namespace =] hmr.namespace = { ... }` (`namespace_assignment` in Bun's linker).
+fn namespace_object(hmr: bun_ast::Ref, stmt: &bun_ast::Stmt) -> Option<bun_ast::StoreRef<bun_ast::E::Object>> {
+    use bun_ast::{ExprData, G, StmtData};
+    let value = match &stmt.data {
+        StmtData::SExpr(st) => st.value,
+        StmtData::SLocal(st) => match &st.decls[..] {
+            [G::Decl { value: Some(value), .. }] => *value,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let ExprData::EBinary(bin) = value.data else { return None };
+    let ExprData::EDot(dot) = bin.left.data else { return None };
+    let is_hmr = matches!(dot.target.data, ExprData::EIdentifier(id) if id.ref_.eql(hmr));
+    if bin.op != bun_ast::OpCode::BinAssign || dot.name.slice() != b"namespace" || !is_hmr {
+        return None;
+    }
+    match bin.right.data {
+        ExprData::EObject(object) => Some(object),
+        _ => None,
+    }
+}
+
+fn is_namespace_stmt(hmr: bun_ast::Ref, stmt: &bun_ast::Stmt) -> bool {
+    namespace_object(hmr, stmt).is_some()
+}
+
+/// Each re-exported import (an import identifier) of the namespace as a getter, as the dev server's `take_reexports`
+/// makes `get abc() { return abc }` for a built-in.
+fn getters_for_reexports<'a>(mut object: bun_ast::StoreRef<bun_ast::E::Object>, arena: &'a Arena) {
+    use bun_ast::{E, Expr, ExprData, G, S, Stmt};
+    for property in object.properties.iter_mut() {
+        let Some(value) = property.value else { continue };
+        if property.kind != G::PropertyKind::Normal || !matches!(value.data, ExprData::EImportIdentifier(_)) {
+            continue;
+        }
+        let body = arena.alloc_slice_copy(&[Stmt::alloc(S::Return { value: Some(value) }, value.loc)]);
+        property.kind = G::PropertyKind::Get;
+        property.value = Some(Expr::init(
+            E::Function {
+                func: G::Fn { body: G::FnBody { stmts: bun_ast::StoreSlice::new_mut(body), loc: value.loc }, ..Default::default() },
+            },
+            value.loc,
+        ));
+    }
+}
+
+fn reexports_as_getters<'a>(ast: &mut bun_ast::Ast<'a>, arena: &'a Arena) {
+    let hmr = ast.wrapper_ref;
+    if let Some(object) = ast.parts.iter().flat_map(|part| part.stmts.slice()).find_map(|stmt| namespace_object(hmr, stmt)) {
+        getters_for_reexports(object, arena);
+    }
+}
+
+/// Removes the HMR transform's namespace statement from the module and returns it, its re-exports as getters.
+fn take_namespace_stmt<'a>(ast: &mut bun_ast::Ast<'a>, arena: &'a Arena) -> Option<bun_ast::Stmt> {
+    let hmr = ast.wrapper_ref;
+    for part in ast.parts.iter_mut().rev() {
+        let stmts = part.stmts.slice();
+        let Some(at) = stmts.iter().rposition(|stmt| is_namespace_stmt(hmr, stmt)) else { continue };
+        let stmt = stmts[at];
+        let mut rest = stmts.to_vec();
+        rest.remove(at);
+        part.stmts = bun_ast::StoreSlice::new_mut(arena.alloc_slice_copy(&rest));
+        getters_for_reexports(namespace_object(hmr, &stmt).unwrap(), arena);
+        return Some(stmt);
+    }
+    None
 }
 
 /// Bun names a namespace after its path (`export * from "./const.mjs"` declares `const`) and leaves clashes to the
@@ -367,7 +468,7 @@ fn rename_namespaces<'a>(ast: &mut bun_ast::Ast<'a>, arena: &'a Arena, refs: &[b
             name = [&base[..], n.to_string().as_bytes()].concat();
         }
         if name != original {
-            symbol.original_name = bun_ast::StoreStr::new(arena.alloc_slice_copy(&name));
+            symbol.original_name = arena.alloc_slice_copy(&name);
         }
         assigned.insert(name);
     }
@@ -431,8 +532,8 @@ pub fn scan_imports(path: &[u8], source: &[u8], loader: Loader, flags: u32) -> R
     let mut log = bun_ast::Log::init();
     let mut result = bun_js_parser::ScanPassResult::init();
     let opts = parser_options(loader, flags, rt.get());
-    let ok = Parser::init(opts, &mut log, &src, define, &arena).and_then(|mut p| p.scan_imports(&mut result)).is_ok();
-    if !ok || log.errors > 0 {
+    let ok = Parser::init(opts, &mut log, &src, define, &arena).and_then(|p| p.scan_imports(&mut result)).is_ok();
+    if !ok || log.errors.get() > 0 {
         return Err(if flags & DIAGNOSTICS_JSON != 0 { format_json(&log) } else { format_log(&log) });
     }
     let mut out = b"[".to_vec();
@@ -460,7 +561,7 @@ fn import_records_json<'r, 'a: 'r>(out: &mut Vec<u8>, records: impl Iterator<Ite
     }
 }
 
-fn parser_options(loader: Loader, flags: u32, rt: Option<&runtime::Runtime>) -> ParserOptions<'static> {
+fn parser_options<'r>(loader: Loader, flags: u32, rt: Option<&'r runtime::Runtime>) -> ParserOptions<'static, 'r> {
     let loader = match loader {
         Loader::Js => bun_ast::Loader::Js,
         Loader::Jsx => bun_ast::Loader::Jsx,
@@ -491,9 +592,8 @@ fn parser_options(loader: Loader, flags: u32, rt: Option<&runtime::Runtime>) -> 
         opts.features.hot_module_reloading = true;
         opts.tree_shaking = false;
     }
-    if let Some(rt) = rt {
-        opts.features.replace_exports = ReplaceableExportMap { entries: rt.replace_exports.entries.clone().expect("OOM") };
-    }
+    // As `bundler/transpiler.rs`: an empty map is none.
+    opts.replace_exports = rt.map(|rt| &rt.replace_exports).filter(|it| !it.is_empty());
     opts
 }
 
@@ -538,7 +638,7 @@ fn with_ast_opts(
         }
         return match runtime::data_ast(data, &src, &mut log, &arena) {
             // `Bun.Transpiler` fails on warnings too (a duplicate JSON key).
-            Some(ast) if log.errors == 0 && (flags & RUNTIME_TRANSPILER == 0 || log.warnings == 0) => f(ast, &arena, &src),
+            Some(ast) if log.errors.get() == 0 && (flags & RUNTIME_TRANSPILER == 0 || log.warnings.get() == 0) => f(ast, &arena, &src),
             _ => Err(fail(&log)),
         };
     }
@@ -556,7 +656,7 @@ fn with_ast_opts(
     }
     let parsed = Parser::init(opts, &mut log, &src, define, &arena).and_then(|p| p.parse());
     let ast = match parsed {
-        Ok(bun_js_parser::Result::Ast(ast)) if log.errors == 0 => ast,
+        Ok(bun_js_parser::Result::Ast(ast)) if log.errors.get() == 0 => ast,
         Ok(_) | Err(_) => return Err(fail(&log)),
     };
     f(*ast, &arena, &src)
@@ -564,10 +664,12 @@ fn with_ast_opts(
 
 fn format_log(log: &bun_ast::Log) -> Vec<u8> {
     let mut out = Vec::new();
-    for msg in log.msgs.iter() {
-        out.extend_from_slice(&msg.data.text);
-        out.push(b'\n');
-    }
+    log.msgs.with_taken(|msgs| {
+        for msg in msgs.iter() {
+            out.extend_from_slice(&msg.data.text);
+            out.push(b'\n');
+        }
+    });
     out
 }
 
@@ -604,31 +706,33 @@ fn json_data(out: &mut Vec<u8>, d: &bun_ast::Data) {
 fn format_json(log: &bun_ast::Log) -> Vec<u8> {
     let mut out = b"{\"diagnostics\":[".to_vec();
     let mut first = true;
-    for msg in log.msgs.iter() {
-        let severity: &[u8] = match msg.kind {
-            bun_ast::Kind::Err => b"error",
-            bun_ast::Kind::Warn => b"warning",
-            _ => continue,
-        };
-        if !first {
-            out.push(b',');
-        }
-        first = false;
-        out.extend_from_slice(b"{\"severity\":\"");
-        out.extend_from_slice(severity);
-        out.extend_from_slice(b"\",");
-        json_data(&mut out, &msg.data);
-        out.extend_from_slice(b",\"notes\":[");
-        for (i, note) in msg.notes.iter().enumerate() {
-            if i > 0 {
+    log.msgs.with_taken(|msgs| {
+        for msg in msgs.iter() {
+            let severity: &[u8] = match msg.kind {
+                bun_ast::Kind::Err => b"error",
+                bun_ast::Kind::Warn => b"warning",
+                _ => continue,
+            };
+            if !first {
                 out.push(b',');
             }
-            out.push(b'{');
-            json_data(&mut out, note);
-            out.push(b'}');
+            first = false;
+            out.extend_from_slice(b"{\"severity\":\"");
+            out.extend_from_slice(severity);
+            out.extend_from_slice(b"\",");
+            json_data(&mut out, &msg.data);
+            out.extend_from_slice(b",\"notes\":[");
+            for (i, note) in msg.notes.iter().enumerate() {
+                if i > 0 {
+                    out.push(b',');
+                }
+                out.push(b'{');
+                json_data(&mut out, note);
+                out.push(b'}');
+            }
+            out.extend_from_slice(b"]}");
         }
-        out.extend_from_slice(b"]}");
-    }
+    });
     out.extend_from_slice(b"]}");
     out
 }

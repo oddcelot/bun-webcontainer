@@ -1,5 +1,5 @@
 //! TypeScript's `lib.*.d.ts` files for `bun check`, from the pinned Bun's `typescript_libs.bin` (the format is in
-//! bun/src/cli/typescript_libs.rs). Bun compresses each with zstd, two of them as the prefix of the others; zstd's C
+//! bun/src/runtime/cli/typescript_libs.rs). Bun compresses each with zstd, two of them as the prefix of the others; zstd's C
 //! library isn't linked on wasm, so they are decompressed here, on the host, and deflated one by one for src/libs.rs.
 //!
 //! `OUT_DIR/libs.bin`: the number of files as a `u32`, then per file the length of its name as a `u8`, the name, and
@@ -16,6 +16,10 @@ fn number(bytes: &[u8]) -> usize {
 }
 
 fn decompress(frame: &[u8], prefix: Option<&[u8]>) -> Vec<u8> {
+    // Since Bun 1.5 a long file without a dictionary is several frames, which threads decompress in parallel.
+    if prefix.is_none() {
+        return zstd::stream::decode_all(frame).expect("zstd frames");
+    }
     let mut dctx = zstd::zstd_safe::DCtx::create();
     if let Some(prefix) = prefix {
         dctx.ref_prefix(prefix).expect("zstd prefix");

@@ -11,13 +11,13 @@ timers on wasm, it now reads 0 there.
  1 file changed, 19 insertions(+), 1 deletion(-)
 
 diff --git a/src/lint/driver/fmt/mod.rs b/src/lint/driver/fmt/mod.rs
-index 19cc64e5..3cd835ea 100644
+index 9ef7dab3f..95c74ec2d 100644
 --- a/src/lint/driver/fmt/mod.rs
 +++ b/src/lint/driver/fmt/mod.rs
-@@ -49,7 +49,25 @@ pub use for_rules::ForRules;
- use std::borrow::Cow;
+@@ -53,7 +53,25 @@ use std::borrow::Cow;
  use std::io::Write;
- use std::sync::atomic::{AtomicBool, Ordering};
+ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+ use std::thread::ThreadId;
 -use std::time::{Duration, Instant};
 +use std::time::Duration;
 +#[cfg(not(target_family = "wasm"))]

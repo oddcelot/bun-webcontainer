@@ -1,6 +1,7 @@
 // @ts-nocheck
-// Node's util.inspect as Bun ships it: bun/src/js/internal/util/inspect.js (Bun v1.4.4), vendored with Bun's
-// intrinsics replaced by plain JS (the "playground:" comments). What JS can't see in the browser: a promise's state
+// Node's util.inspect as Bun ships it: bun/src/js/internal/util/inspect.js (Bun v1.4.4; inspect.ts since 1.5, whose
+// output on scripts/inspect-corpus is the same), vendored with Bun's intrinsics replaced by plain JS (the
+// "playground:" comments). What JS can't see in the browser: a promise's state
 // (shown pending unless trackPromise saw it settle), a Proxy's target, and the entries behind a Map/Set iterator.
 // **TODO: delete this file**
 // It is too much JavaScript. We should just fix the native implementation.

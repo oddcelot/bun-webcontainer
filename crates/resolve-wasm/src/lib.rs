@@ -18,7 +18,6 @@ use bun_ast::ImportKind;
 use bun_resolver::fs::FileSystem;
 use bun_resolver::options::{self, BundleOptions, Conditions, ExtensionOrder, ExtensionOrderGroup, Packages};
 use bun_resolver::{Resolver, package_json::ConditionsMap};
-use core::ptr::NonNull;
 
 fn list(s: &[&[u8]]) -> Box<[Box<[u8]>]> {
     options::owned_string_list(s)
@@ -85,7 +84,6 @@ fn make_options(target: Target, extra_conditions: &[&[u8]]) -> BundleOptions {
         extra_cjs_extensions: Box::default(),
         framework: None,
         global_cache: Default::default(),
-        install: None,
         load_package_json: true,
         load_tsconfig_json: true,
         main_field_extension_order: list(&[b".js", b".cjs", b".cts", b".tsx", b".ts", b".jsx", b".json"]),
@@ -95,18 +93,18 @@ fn make_options(target: Target, extra_conditions: &[&[u8]]) -> BundleOptions {
         polyfill_node_globals: false,
         install_preference: Default::default(),
         preserve_symlinks: false,
+        preserve_symlinks_in_results: false,
         rewrite_jest_for_tests: false,
         tsconfig_override: None,
+        tsconfig_raw: None,
         tsconfig_override_json: None,
         production: false,
         force_node_env: Default::default(),
         output_dir: Box::default(),
         root_dir: Box::default(),
-        public_path: Box::default(),
         compile: false,
         supports_multiple_outputs: false,
         tree_shaking: false,
-        allow_runtime: false,
     }
 }
 
@@ -133,10 +131,9 @@ pub fn resolve(
     conditions: &[&[u8]],
 ) -> Result<Vec<u8>, Vec<u8>> {
     install_panic_hook();
-    let fs = FileSystem::init(Some(b"/")).map_err(|e| format!("fs init: {e:?}").into_bytes())?;
-    let mut log = Box::new(bun_ast::Log::init());
-    let log_ptr = NonNull::from(&mut *log);
-    let mut resolver = Resolver::init1(log_ptr, fs, make_options(target, conditions));
+    FileSystem::init(Some(b"/")).map_err(|e| format!("fs init: {e:?}").into_bytes())?;
+    let log = bun_ast::Log::init();
+    let mut resolver = Resolver::init1(&log, make_options(target, conditions));
     let out = match resolver.resolve(source_dir, specifier, kind) {
         Ok(r) => Ok(r.path_const().map_or_else(Vec::new, |p| p.text.to_vec())),
         Err(e) => {
@@ -146,7 +143,8 @@ pub fn resolve(
                 String::from_utf8_lossy(specifier),
                 String::from_utf8_lossy(source_dir)
             );
-            for m in &log.msgs {
+            drop(resolver);
+            for m in log.msgs.take() {
                 msg.push_str("\n");
                 msg.push_str(&String::from_utf8_lossy(&m.data.text));
             }
@@ -161,9 +159,11 @@ pub fn resolve(
 /// each directory the VFS changed (a created file: its parent; a changed package.json: its dir).
 pub fn invalidate(path: &[u8]) -> bool {
     install_panic_hook();
-    let Ok(fs) = FileSystem::init(Some(b"/")) else { return false };
-    let mut log = Box::new(bun_ast::Log::init());
-    let mut resolver = Resolver::init1(NonNull::from(&mut *log), fs, make_options(Target::Browser, &[]));
+    if FileSystem::init(Some(b"/")).is_err() {
+        return false;
+    }
+    let log = bun_ast::Log::init();
+    let mut resolver = Resolver::init1(&log, make_options(Target::Browser, &[]));
     resolver.bust_dir_cache(path)
 }
 
@@ -286,20 +286,14 @@ pub const GLOB_ERROR_ON_BROKEN_SYMLINKS: u32 = 16;
 /// walk order. Err = `code\0syscall\0path` of the failing syscall, or a message.
 pub fn glob_scan(pattern: &[u8], cwd: &[u8], flags: u32) -> Result<Vec<Box<[u8]>>, Vec<u8>> {
     install_panic_hook();
-    let mut walker = match bun_glob::BunGlobWalker::init_with_cwd(
-        pattern,
-        cwd,
-        flags & GLOB_DOT != 0,
-        flags & GLOB_ABSOLUTE != 0,
-        flags & GLOB_FOLLOW_SYMLINKS != 0,
-        flags & GLOB_ERROR_ON_BROKEN_SYMLINKS != 0,
-        flags & GLOB_ONLY_FILES != 0,
-        None,
-    ) {
-        Ok(Ok(w)) => w,
-        Ok(Err(e)) => return Err(sys_error(&e)),
-        Err(e) => return Err(format!("{e:?}").into_bytes()),
+    let options = bun_glob::walk::Options {
+        dot: flags & GLOB_DOT != 0,
+        absolute: flags & GLOB_ABSOLUTE != 0,
+        follow_symlinks: flags & GLOB_FOLLOW_SYMLINKS != 0,
+        error_on_broken_symlinks: flags & GLOB_ERROR_ON_BROKEN_SYMLINKS != 0,
+        only_files: flags & GLOB_ONLY_FILES != 0,
     };
+    let mut walker = bun_glob::BunGlobWalker::init_with_cwd(pattern, cwd, options, None);
     match walker.walk() {
         Ok(Ok(())) => Ok(walker.matched_paths.keys().to_vec()),
         Ok(Err(e)) => Err(sys_error(&e)),

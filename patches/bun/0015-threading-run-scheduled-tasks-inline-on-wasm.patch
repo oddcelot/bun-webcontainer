@@ -4,12 +4,12 @@ Date: Wed, 28 Oct 2026 19:20:30 +0100
 Subject: [PATCH] threading: run scheduled tasks inline on wasm
 
 ---
- src/threading/ThreadPool.rs | 58 +++++++++++++++++++++++++++++++++++++
- src/threading/WaitGroup.rs  | 16 ++++++++++
- 2 files changed, 74 insertions(+)
+ src/threading/ThreadPool.rs | 71 +++++++++++++++++++++++++++++++++++++
+ src/threading/WaitGroup.rs  | 16 +++++++++
+ 2 files changed, 87 insertions(+)
 
 diff --git a/src/threading/ThreadPool.rs b/src/threading/ThreadPool.rs
-index dc508d73..5943282b 100644
+index 84ea84ebe..badb7127b 100644
 --- a/src/threading/ThreadPool.rs
 +++ b/src/threading/ThreadPool.rs
 @@ -26,6 +26,9 @@
@@ -22,15 +22,15 @@ index dc508d73..5943282b 100644
  use core::cell::Cell;
  use core::ptr::{self, NonNull};
  use core::sync::atomic::{AtomicPtr, AtomicU32, AtomicU64, AtomicUsize, Ordering, fence};
-@@ -653,6 +656,19 @@ impl ThreadPool {
+@@ -697,6 +700,19 @@ impl ThreadPool {
      }
  
-     fn schedule_impl(&self, batch: &Batch, try_current: bool) {
+     fn schedule_impl(&self, batch: Batch, try_current: bool) {
 +        // wasm-experiment: no threads; queue the tasks, they run when the caller waits.
 +        #[cfg(target_family = "wasm")]
 +        {
 +            let _ = try_current;
-+            inline::push(*batch);
++            inline::push(batch);
 +            return;
 +        }
 +        #[cfg(not(target_family = "wasm"))]
@@ -38,11 +38,19 @@ index dc508d73..5943282b 100644
 +    }
 +
 +    #[cfg(not(target_family = "wasm"))]
-+    fn schedule_impl_threaded(&self, batch: &Batch, try_current: bool) {
-         let Batch { len, head, tail } = *batch;
-         // Sanity check
-         if len == 0 {
-@@ -788,6 +804,12 @@ impl ThreadPool {
++    fn schedule_impl_threaded(&self, batch: Batch, try_current: bool) {
+         let Some(mut list) = batch.list else {
+             return;
+         };
+@@ -931,6 +947,7 @@ extern "C" fn Bun__ThreadPool__exitWithoutAnyThread() {
+ #[inline(never)]
+ fn exit_spawn_failed(err: &std::io::Error) -> ! {
+     bun_core::err_generic!("Failed to start a thread of the thread pool: {}", err);
++    #[cfg(not(target_family = "wasm"))] // wasm-experiment: no threads, and no EAGAIN in libc
+     if err.raw_os_error() == Some(libc::EAGAIN) {
+         bun_core::note!(
+             "The process or thread limit may have been reached (ulimit -u, or the container's pids limit); raise it or reduce concurrency"
+@@ -943,6 +960,12 @@ impl ThreadPool {
      /// Warm the thread pool up to the given number of threads.
      /// https://www.youtube.com/watch?v=ys3qcbO5KWw
      pub fn warm(&self, count: u16) {
@@ -53,9 +61,20 @@ index dc508d73..5943282b 100644
 +            return;
 +        }
          // Thread counts are 14-bit fields in `Sync`; truncate to 14 bits.
-         let target = count.min((self.max_threads & Sync::IDLE_MASK) as u16);
+         let target = count.min((u64::from(self.max_threads) & Sync::IDLE_MASK) as u16);
          let mut sync = self.sync.load(Ordering::Relaxed);
-@@ -2058,3 +2080,39 @@ pub mod node {
+@@ -1344,7 +1367,10 @@ fn now_ns() -> u64 {
+     }
+     #[cfg(not(unix))]
+     {
++        #[cfg(not(target_family = "wasm"))]
+         use std::time::Instant;
++        #[cfg(target_family = "wasm")] // wasm-experiment
++        use bun_core::wasm_instant::Instant;
+         static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+         START.get_or_init(Instant::now).elapsed().as_nanos() as u64
+     }
+@@ -2306,3 +2332,48 @@ pub mod node {
          }
      }
  }
@@ -71,10 +90,19 @@ index dc508d73..5943282b 100644
 +    // Raw task pointers aren't `Send`; stored as addresses (single-threaded anyway).
 +    static QUEUE: std::sync::Mutex<VecDeque<usize>> = std::sync::Mutex::new(VecDeque::new());
 +
-+    pub(crate) fn push(mut batch: Batch) {
++    pub(crate) fn push(batch: Batch) {
++        let Some(list) = batch.list else {
++            return;
++        };
 +        let mut q = QUEUE.lock().unwrap();
-+        while let Some(task) = batch.pop() {
-+            q.push_back(task.as_ptr() as usize);
++        let mut node = list.head.as_ptr();
++        loop {
++            q.push_back(Task::from_node(node) as usize);
++            if node == list.tail.as_ptr() {
++                break;
++            }
++            // SAFETY: a node of the batch before its tail, so `next` links the batch's next task.
++            node = unsafe { (*node).next };
 +        }
 +    }
 +
@@ -96,10 +124,10 @@ index dc508d73..5943282b 100644
 +    inline::run_one()
 +}
 diff --git a/src/threading/WaitGroup.rs b/src/threading/WaitGroup.rs
-index e33d4db8..7bc0b8cc 100644
+index f1303771a..1d9ac1ced 100644
 --- a/src/threading/WaitGroup.rs
 +++ b/src/threading/WaitGroup.rs
-@@ -97,6 +97,22 @@ impl WaitGroup {
+@@ -84,6 +84,22 @@ impl WaitGroup {
  
      /// Once this returns every [`finish_raw`](Self::finish_raw) is done; the group may be freed.
      pub fn wait(&self) {

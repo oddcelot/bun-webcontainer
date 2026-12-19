@@ -2,6 +2,7 @@
 //! (packages/vfs/sysHost.ts). Paths are UTF-8 `(ptr, len)`; results are `>= 0` or `-errno`.
 
 use bun_sys_host as _; // defines the symbols bun_sys declares (as wasm imports)
+use bun_wasm_stubs as _; // Highway's kernels, which bun_sys calls
 use bun_sys::{Fd, File, O, dir_iterator};
 use std::alloc::{Layout, alloc as std_alloc, dealloc as std_dealloc};
 
@@ -59,7 +60,7 @@ pub unsafe extern "C" fn sys_write_file(path: *const u8, len: usize, data: *cons
         Err(e) => return neg(&e),
     };
     let r = file.write_all(data);
-    let _ = file.close();
+    drop(file);
     match r {
         Ok(()) => data.len() as i64,
         Err(e) => neg(&e),
@@ -100,7 +101,7 @@ pub unsafe extern "C" fn sys_list_dir(path: *const u8, len: usize, out: *mut u8,
     let err = loop {
         match it.next() {
             Ok(Some(entry)) => {
-                text.extend_from_slice(if matches!(entry.kind, bun_sys::EntryKind::Directory) { b"d/" } else { b"f/" });
+                text.extend_from_slice(if matches!(entry.kind(), bun_sys::EntryKind::Directory) { b"d/" } else { b"f/" });
                 text.extend_from_slice(entry.name.slice_u8());
                 text.push(b'\n');
             }
@@ -139,10 +140,6 @@ pub unsafe extern "C" fn sys_mkdir_rename_unlink(dir: *const u8, dlen: usize, fr
         Err(e) => neg(&e),
     }
 }
-
-/// C stand-in that bun_core references (see semver-wasm/src/native.rs).
-#[unsafe(no_mangle)]
-extern "C" fn bun_restore_stdio() {}
 
 /// `bun.fastRandom()`: its PRNG is seeded from the host's `bun_sys.random` (crypto.getRandomValues).
 #[unsafe(no_mangle)]

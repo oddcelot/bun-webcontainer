@@ -10,10 +10,10 @@ Subject: [PATCH] sys: wasm get_fd_path from remembered open() paths
  3 files changed, 75 insertions(+), 3 deletions(-)
 
 diff --git a/src/sys/lib.rs b/src/sys/lib.rs
-index 8ac7796f..2f78a930 100644
+index 721d7093b..8e7386cf4 100644
 --- a/src/sys/lib.rs
 +++ b/src/sys/lib.rs
-@@ -7761,8 +7761,14 @@ pub fn get_fd_path<'a>(fd: Fd, out: &'a mut bun_paths::PathBuffer) -> Maybe<&'a
+@@ -6592,8 +6592,14 @@ pub fn get_fd_path<'a>(fd: Fd, out: &'a mut bun_paths::PathBuffer) -> Maybe<&'a
          windows
      )))]
      {
@@ -31,7 +31,7 @@ index 8ac7796f..2f78a930 100644
  }
  
 diff --git a/src/sys/wasm_impl.rs b/src/sys/wasm_impl.rs
-index 29864c26..e88db101 100644
+index 4b43b25f4..060b28ce5 100644
 --- a/src/sys/wasm_impl.rs
 +++ b/src/sys/wasm_impl.rs
 @@ -122,10 +122,75 @@ pub fn openat(dir: impl AsFd, path: &ZStr, flags: i32, mode: Mode) -> Maybe<Fd>
@@ -112,10 +112,10 @@ index 29864c26..e88db101 100644
      ret_fd(unsafe { host::close(fd.native()) }, Tag::close, fd).map(|_| ())
  }
 diff --git a/src/sys/wasm_libc.rs b/src/sys/wasm_libc.rs
-index 7202fdb5..7d4e6b1e 100644
+index e6426685e..ac05a99ff 100644
 --- a/src/sys/wasm_libc.rs
 +++ b/src/sys/wasm_libc.rs
-@@ -96,6 +96,7 @@ pub(crate) const O_SYNC: c_int = 0o4010000;
+@@ -79,6 +79,7 @@ pub(crate) const O_SYNC: c_int = 0o4010000;
  pub(crate) const O_NOFOLLOW: c_int = 0o400000;
  pub(crate) const SEEK_CUR: c_int = 1;
  pub(crate) const AT_REMOVEDIR: c_int = 0x200;

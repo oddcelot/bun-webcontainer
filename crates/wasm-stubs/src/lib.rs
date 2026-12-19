@@ -18,14 +18,33 @@ mod string_width;
 mod extra {
     use core::ptr::NonNull;
 
-    use bun_ast::{Expr, Log, Range, Source};
-    use bun_js_parser::Macro::MacroContext;
+    use bun_ast::Source;
 
-    /// Highway's first control (`\n`, `\r`, tab…) or non-ASCII byte (`len` if none): bun_sourcemap's line offset tables.
+    /// `bun_alloc::out_of_memory()` calls this; `bun_crash_handler` defines it where it is linked.
+    #[unsafe(export_name = "bun_alloc.__bun_crash_handler_out_of_memory")]
+    #[linkage = "weak"]
+    extern "Rust" fn __bun_crash_handler_out_of_memory() -> ! {
+        panic!("out of memory")
+    }
+
+    /// `bun_yarr` starts JavaScriptCore through this before a match; there is none here.
+    #[unsafe(export_name = "bun_yarr.__bun_yarr_initialize")]
+    #[linkage = "weak"]
+    extern "Rust" fn __bun_yarr_initialize() {}
+
+    /// Highway's `ByteSet` kernel (Bun 1.5): how many of `text`'s first bytes are members.
     #[unsafe(no_mangle)]
-    unsafe extern "C" fn highway_index_of_newline_or_non_ascii(ptr: *const u8, len: usize) -> usize {
-        let bytes = if len == 0 { &[][..] } else { unsafe { core::slice::from_raw_parts(ptr, len) } };
-        bytes.iter().position(|&c| c < 0x20 || c > 127).unwrap_or(len)
+    unsafe extern "C" fn highway_byte_set_prefix_length(text: *const u8, len: usize, set: &bun_highway::ByteSet) -> usize {
+        let text = if len == 0 { &[][..] } else { unsafe { core::slice::from_raw_parts(text, len) } };
+        text.iter().take_while(|&&byte| set.contains(byte)).count()
+    }
+
+    /// The drop of a JavaScriptCore Yarr regex (`bun_yarr::OwnedRegularExpression`); none is made without JSC.
+    /// Weak: fmt-wasm defines the Yarr functions itself (its native.rs).
+    #[unsafe(no_mangle)]
+    #[linkage = "weak"]
+    unsafe extern "C" fn Yarr__RegularExpression__deinit(_this: *mut core::ffi::c_void) {
+        unreachable!("no Yarr regexes without JSC")
     }
 
     /// ECMAScript `Number::exponentiate`: unlike `powf`, NaN for `(±1, ±∞)` and any NaN exponent.
@@ -69,6 +88,13 @@ mod extra {
         body.parse::<f64>().map_or(f64::NAN, |v| sign * v)
     }
 
+    /// `bun_core::String::clone_utf8`, which exports for C++ reach; there are no WTF strings without JSC.
+    #[unsafe(no_mangle)]
+    #[linkage = "weak"]
+    unsafe extern "C" fn BunString__fromBytes(_bytes: *const u8, _len: usize) -> bun_core::String {
+        unreachable!("no WTF strings without JSC")
+    }
+
     #[unsafe(no_mangle)]
     unsafe extern "C" fn Bun__WTFStringImpl__destroy(_this: *const core::ffi::c_void) {
         unreachable!("no WTF strings without JSC")
@@ -108,28 +134,13 @@ mod extra {
         unreachable!("no transpiler cache")
     }
 
-    #[unsafe(no_mangle)]
-    #[allow(clippy::too_many_arguments)]
-    fn __bun_macro_context_call(
-        _ctx: &mut MacroContext,
-        _import_record_path: &[u8],
-        _source_dir: &[u8],
-        _log: &mut Log,
-        _source: &Source,
-        _import_range: Range,
-        _caller: Expr,
-        _function_name: &[u8],
-    ) -> Result<Expr, bun_js_parser::Error> {
-        unreachable!("macros need JSC")
-    }
-
     /// Bun's event-loop dispatch (`bun_runtime::dispatch`); there is no event loop here.
     #[unsafe(no_mangle)]
     unsafe fn __bun_run_file_poll(_poll: *mut core::ffi::c_void, _size_or_offset: i64) {
         unreachable!("no event loop")
     }
 
-    /// Lives in sema's fake mimalloc, which is compiled out when `bun_mimalloc_sys`'s wasm shim is the allocator.
+    /// Lives in sema's fake mimalloc, which is compiled out where `bun_alloc`'s wasm stand-in is the allocator.
     #[cfg(bun_sema_mimalloc)]
     #[unsafe(no_mangle)]
     #[allow(clippy::too_many_arguments)]

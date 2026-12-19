@@ -10,3 +10,5 @@ crate-type = ["cdylib"]
 bun_sys = { path = "../../bun/src/sys" }
 bun_core = { path = "../../bun/src/bun_core" }
 bun_sys_host = { path = "../sys-host", features = ["imports"] }
+# Highway's kernels as Rust stand-ins: bun_sys calls its path ones since Bun 1.5.
+bun_wasm_stubs = { path = "../wasm-stubs" }

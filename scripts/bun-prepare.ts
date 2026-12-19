@@ -4,6 +4,7 @@
 // bun-upgrade.ts; safe to run again (vendored crates are refetched when their pinned commit changed).
 // Usage: scripts/bun-prepare.ts [dir]   (default: ./bun)
 import { $ } from "bun";
+import { writeFileSync } from "node:fs";
 import { cp, mkdir, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { ARGON2_COMMIT, LOLHTML_COMMIT, TOOLCHAIN } from "./bun-pins.ts";
@@ -35,8 +36,44 @@ await cp(join(root, "patches/bun-codegen/build_options.rs"), join(codegenDir, "b
 const { generateJsonByteClass } = await import(join(dir, "scripts/build/jsonByteClass.ts"));
 const { generateXmlByteClass } = await import(join(dir, "scripts/build/xmlByteClass.ts"));
 const cfg = { codegenDir };
-generateJsonByteClass(cfg);
-generateXmlByteClass(cfg);
+// Since Bun 1.5 they take the configure graph first; of it they only use `file`, which we write at once.
+const graph = { file: (path: string, content: string) => (writeFileSync(path, content), path) };
+generateJsonByteClass(graph, cfg);
+generateXmlByteClass(graph, cfg);
+// bun_removable_features (since Bun 1.5): the features `bun compile --trim` can leave out.
+await $`bun src/codegen/generate-removable-features.ts --root=${dir} --codegen-path=${codegenDir}`.cwd(dir).quiet();
+
+// bun_aot_interface (since Bun 1.5; the bundler depends on it): the Rust side of the AOT compiler's IR schema, generated
+// from JavaScriptCore's aot/ir/ in Bun's WebKit fork. Bun's build takes it from the prebuilt WebKit; we fetch the
+// schema and its generator alone, at the commit Bun pins.
+async function webkitAotSchema(commit: string) {
+  const target = join(dir, "vendor", "webkit-aot-ir");
+  const pinned = Bun.file(join(target, ".pinned"));
+  if (!((await pinned.exists()) && (await pinned.text()).trim() === commit)) {
+    await rm(target, { recursive: true, force: true });
+    const base = "Source/JavaScriptCore/aot/ir";
+    const raw = (path: string) => `https://raw.githubusercontent.com/oven-sh/WebKit/${commit}/${base}/${path}`;
+    const get = async (url: string) => {
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`bun-prepare: ${res.status} for ${url}`);
+      return res;
+    };
+    const files = ["AOTSchema.def"];
+    for (const sub of ["generator", "schema"]) {
+      const url = `https://api.github.com/repos/oven-sh/WebKit/contents/${base}/${sub}?ref=${commit}`;
+      const entries = (await (await get(url)).json()) as { type: string; name: string }[];
+      files.push(...entries.filter((e) => e.type === "file").map((e) => `${sub}/${e.name}`));
+    }
+    await Promise.all(files.map(async (f) => Bun.write(join(target, f), await (await get(raw(f))).arrayBuffer())));
+    await Bun.write(pinned, `${commit}\n`);
+  }
+  await $`bun ${join(target, "generator/index.ts")} --schema ${join(target, "AOTSchema.def")} --rust-out ${codegenDir}`.quiet();
+}
+// Read, not imported: importing webkit.ts alone runs into a cycle among Bun's build scripts.
+const webkitTs = await Bun.file(join(dir, "scripts/build/deps/webkit.ts")).text();
+const webkitCommit = webkitTs.match(/WEBKIT_VERSION = "autobuild-([0-9a-f]{40})"/)?.[1];
+if (!webkitCommit) throw new Error("bun-prepare: no WEBKIT_VERSION commit in scripts/build/deps/webkit.ts");
+await webkitAotSchema(webkitCommit);
 
 // Minimal install; letting rust-toolchain.toml auto-install pulls ~11 cross targets, miri and clippy.
 const toolchains = await $`rustup toolchain list`.text();

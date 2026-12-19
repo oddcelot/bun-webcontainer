@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Stefan Kopco <hey@oddcelot.dev>
+Date: Wed, 28 Oct 2026 18:28:22 +0100
+Subject: [PATCH] resolver: compile on wasm
+
+---
+ src/resolver/lib.rs      | 6 +++++-
+ src/resolver/resolver.rs | 2 +-
+ 2 files changed, 6 insertions(+), 2 deletions(-)
+
+diff --git a/src/resolver/lib.rs b/src/resolver/lib.rs
+index 44a44ca09..3893afb26 100644
+--- a/src/resolver/lib.rs
++++ b/src/resolver/lib.rs
+@@ -1720,7 +1720,11 @@ pub mod cache {
+                 fs_mod::FileSystem::get().fs.need_to_close_files() && file_handle.is_none();
+ 
+             let file = if let Some(f) = file_handle {
+-                bun_sys::lseek(f, 0, libc::SEEK_SET).map_err(crate::Error::from)?;
++                #[cfg(not(target_family = "wasm"))]
++                const SEEK_SET: i32 = libc::SEEK_SET;
++                #[cfg(target_family = "wasm")] // wasm-experiment: libc crate lacks it here
++                const SEEK_SET: i32 = 0;
++                bun_sys::lseek(f, 0, SEEK_SET).map_err(crate::Error::from)?;
+                 bun_sys::MaybeOwnedFile::Borrowed(f)
+             } else if feature_flags::STORE_FILE_DESCRIPTORS && dirname_fd.is_valid() {
+                 match bun_sys::File::openat(
+diff --git a/src/resolver/resolver.rs b/src/resolver/resolver.rs
+index 95e498661..c5b07e71a 100644
+--- a/src/resolver/resolver.rs
++++ b/src/resolver/resolver.rs
+@@ -4240,7 +4240,7 @@ impl<'a> Resolver<'a> {
+                     let prev_char = path[nul_at];
+                     let sentinel = bun_core::ZStr::nul_terminate(path, nul_at);
+ 
+-                    #[cfg(unix)]
++                    #[cfg(not(windows))] // wasm-experiment: was cfg(unix)
+                     let open_req: crate::CrateResult<FD> = {
+                         bun_sys::open_dir_absolute_z(
+                             sentinel,

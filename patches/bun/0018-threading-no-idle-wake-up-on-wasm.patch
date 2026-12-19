@@ -8,10 +8,10 @@ Subject: [PATCH] threading: no idle wake-up on wasm
  1 file changed, 2 insertions(+), 1 deletion(-)
 
 diff --git a/src/threading/ThreadPool.rs b/src/threading/ThreadPool.rs
-index 5943282b..70568d34 100644
+index badb7127b..dbeb3ce2d 100644
 --- a/src/threading/ThreadPool.rs
 +++ b/src/threading/ThreadPool.rs
-@@ -299,7 +299,8 @@ impl ThreadPool {
+@@ -366,7 +366,8 @@ impl ThreadPool {
      }
  
      pub fn wake_for_idle_events(&self) {

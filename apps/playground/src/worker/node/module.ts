@@ -256,7 +256,7 @@ export function createModule(
       resolve: (s: string) => g.__importMetaResolve(file, s),
       require: makeRequire(file),
     };
-    const hmr: { exports?: object } & Record<string, unknown> = {
+    const hmr: { namespace?: object; exportStar?: string[] } & Record<string, unknown> = {
       importMeta,
       require: importMeta.require,
       importSync: (s: string) => importSync(s, file),
@@ -272,8 +272,13 @@ export function createModule(
       claim("fail");
       throw e;
     }
-    // The exports as a namespace has them: sorted, live (getters), not extensible.
-    const descs = Object.getOwnPropertyDescriptors(hmr.exports ?? {});
+    // The exports as a namespace has them: sorted, live (getters), not extensible. `hmr.namespace` holds the module's
+    // own; `export * from` adds the names of `hmr.exportStar`'s modules but `default` and the module's own.
+    const descs: Record<string, PropertyDescriptor> = Object.getOwnPropertyDescriptors(hmr.namespace ?? {});
+    for (const spec of hmr.exportStar ?? []) {
+      const star = importSync(spec, file) as Record<string, unknown>;
+      for (const k of Object.keys(star)) if (k !== "default" && !(k in descs)) descs[k] = { get: () => star[k] };
+    }
     for (const k of Object.keys(descs).sort()) {
       const d = descs[k];
       Object.defineProperty(ns, k, d.get ? { get: d.get, enumerable: true } : { value: d.value, enumerable: true, writable: true });

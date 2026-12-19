@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Stefan Kopco <hey@oddcelot.dev>
+Date: Wed, 28 Oct 2026 19:19:07 +0100
+Subject: [PATCH] watcher: inert Watcher stub on wasm for the bundler
+
+---
+ src/watcher/lib.rs | 34 +++++++++++++++++++++++++++++++++-
+ 1 file changed, 33 insertions(+), 1 deletion(-)
+
+diff --git a/src/watcher/lib.rs b/src/watcher/lib.rs
+index 0d34ba0bc..9dac1aa05 100644
+--- a/src/watcher/lib.rs
++++ b/src/watcher/lib.rs
+@@ -39,6 +39,36 @@ pub mod watcher_impl {
+         pub(crate) callback: fn(*mut (), dir_path: &[u8], dir_fd: Fd),
+     }
+ 
++    // wasm-experiment: inert Watcher so `bun_bundler` and `bun_resolver` compile; nothing is watched.
++    pub const REQUIRES_FILE_DESCRIPTORS: bool = false;
++    pub const WATCH_OPEN_FLAGS: i32 = 0;
++    pub struct Watcher(());
++    impl Watcher {
++        pub fn add_file(
++            &self,
++            _file: Option<bun_sys::File>,
++            _file_path: &[u8],
++            _hash: u32,
++        ) -> bun_sys::Result<()> {
++            Ok(())
++        }
++
++        pub fn add_file_static(
++            &self,
++            _file: Option<bun_sys::File>,
++            _file_path: &'static [u8],
++            _hash: u32,
++        ) -> bun_sys::Result<()> {
++            Ok(())
++        }
++
++        pub fn add_file_by_path_slow(&self, _file_path: &[u8]) -> bool {
++            false
++        }
++
++        pub fn on_maybe_watch_directory(&self, _file_path: &'static [u8]) {}
++    }
++
+     impl AnyResolveWatcher {
+         #[inline]
+         pub fn watch(self, dir_path: &[u8], dir_fd: Fd) {
+@@ -63,4 +93,6 @@ pub use watcher_impl::{
+ };
+ 
+ #[cfg(target_family = "wasm")]
+-pub use watcher_impl::AnyResolveWatcher;
++pub use watcher_impl::{
++    AnyResolveWatcher, REQUIRES_FILE_DESCRIPTORS, WATCH_OPEN_FLAGS, Watcher,
++};

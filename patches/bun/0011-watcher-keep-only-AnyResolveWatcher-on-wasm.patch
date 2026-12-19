@@ -8,7 +8,7 @@ Subject: [PATCH] watcher: keep only AnyResolveWatcher on wasm
  1 file changed, 27 insertions(+)
 
 diff --git a/src/watcher/lib.rs b/src/watcher/lib.rs
-index 5b2edfcf..7160d85b 100644
+index d512f7b5e..0d34ba0bc 100644
 --- a/src/watcher/lib.rs
 +++ b/src/watcher/lib.rs
 @@ -19,21 +19,48 @@ pub mod kevent_watcher;
@@ -53,9 +53,9 @@ index 5b2edfcf..7160d85b 100644
  pub use WatchItemKind as Kind;
 +#[cfg(not(target_family = "wasm"))]
  pub use watcher_impl::{
-     AnyResolveWatcher, ChangedFilePath, Event, FdOwnership, HashType, MAX_COUNT, Op, PackageJSON,
-     REQUIRES_FILE_DESCRIPTORS, WATCH_OPEN_FLAGS, WATCHES_BY_PATH, WatchEvent, WatchItemColumns,
-     WatchItemIndex, WatchItemKind, WatchList, Watcher, WatcherContext,
+     Event, Evictions, HashType, Op, OwnedWatcher, REQUIRES_FILE_DESCRIPTORS, WATCH_OPEN_FLAGS,
+     WATCHES_BY_PATH, WatchEvent, WatchItemColumns, WatchItemIndex, WatchItemKind, WatchList,
+     Watcher, WatcherContext,
  };
 +
 +#[cfg(target_family = "wasm")]

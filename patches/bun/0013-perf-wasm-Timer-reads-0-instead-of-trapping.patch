@@ -8,11 +8,11 @@ Subject: [PATCH] perf: wasm Timer reads 0 instead of trapping
  1 file changed, 4 insertions(+), 5 deletions(-)
 
 diff --git a/src/perf/system_timer.rs b/src/perf/system_timer.rs
-index aa0e9e2a..e998effa 100644
+index a8712f340..ef6effd0a 100644
 --- a/src/perf/system_timer.rs
 +++ b/src/perf/system_timer.rs
 @@ -10,18 +10,17 @@ impl Timer {
-         Ok(Self)
+         Self
      }
  
 -    // Tracing is never enabled in WASM; keep the fn signatures and trap at

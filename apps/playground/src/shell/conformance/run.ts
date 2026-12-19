@@ -15,6 +15,7 @@ const shims: Record<string, string> = {
   bun: "bun.ts",
   "bun:test": "bun-test.ts",
   harness: "harness.ts",
+  registry: "registry.ts",
   "bun:ffi": "skip.ts",
   "bun:internal-for-testing": "skip.ts",
 };

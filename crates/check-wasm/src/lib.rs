@@ -89,7 +89,7 @@ fn style<'a>(options: &Options, colors: bool, cwd: &'a [u8], report: &Report) ->
         layout,
         color: layout == Layout::Pretty && colors,
         cwd,
-        is_case_sensitive: report.is_case_sensitive,
+        case_sensitivity: report.case_sensitivity,
         github_annotations: false,
         width: 0,
         show_all: options.all,

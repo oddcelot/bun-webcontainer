@@ -11,10 +11,10 @@ Bun__visibleWidthExcludeANSI_utf8; the stand-in counted the escapes.
  1 file changed, 54 insertions(+), 2 deletions(-)
 
 diff --git a/src/sema/standalone/native.rs b/src/sema/standalone/native.rs
-index 6ae5399c..b1f8f173 100644
+index d9757b537..4db8428da 100644
 --- a/src/sema/standalone/native.rs
 +++ b/src/sema/standalone/native.rs
-@@ -900,11 +900,55 @@ fn width_of(c: char) -> usize {
+@@ -928,11 +928,55 @@ fn width_of(c: char) -> usize {
      }
  }
  
@@ -71,7 +71,7 @@ index 6ae5399c..b1f8f173 100644
  }
  
  #[unsafe(no_mangle)]
-@@ -919,11 +963,19 @@ unsafe extern "C" fn Bun__visibleWidthExcludeANSI_utf8IndexAtWidth(
+@@ -947,11 +991,19 @@ unsafe extern "C" fn Bun__visibleWidthExcludeANSI_utf8IndexAtWidth(
          return len.min(max_width);
      };
      let mut width = 0;

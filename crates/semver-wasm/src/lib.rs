@@ -43,7 +43,7 @@ pub unsafe extern "C" fn semver_order(a: *const u8, a_len: usize, b: *const u8, 
     }
     let l = Version::parse(SlicedString::init(left, left));
     let r = Version::parse(SlicedString::init(right, right));
-    if !l.valid || !r.valid {
+    if !l.is_valid() || !r.is_valid() {
         return 2;
     }
     match l.version.max().order_without_build(r.version.max(), left, right) {
@@ -53,7 +53,7 @@ pub unsafe extern "C" fn semver_order(a: *const u8, a_len: usize, b: *const u8, 
     }
 }
 
-/// 1 if `version` satisfies `range`, 0 if not, -1 on allocation failure.
+/// 1 if `version` satisfies `range`, 0 if not.
 ///
 /// # Safety
 /// Both ranges must be readable.
@@ -66,9 +66,7 @@ pub unsafe extern "C" fn semver_satisfies(v: *const u8, v_len: usize, r: *const 
     let Some(parsed) = Version::parse_exact(SlicedString::init(version, version)) else {
         return 0;
     };
-    let Ok(group) = query::parse(range, SlicedString::init(range, range)) else {
-        return -1;
-    };
+    let group = query::parse(range, SlicedString::init(range, range));
     let ok = match group.get_exact_version() {
         Some(exact) => parsed.eql(exact),
         None => group.satisfies(parsed, range, version),

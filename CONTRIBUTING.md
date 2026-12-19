@@ -36,7 +36,6 @@ Bun's JSC-independent Rust crates (transpiler, bundler, resolver, `bun fmt`, sem
 | `crates/tsrs-ls-wasm/` | [tsrs](https://github.com/oxc-project/tsrs)'s language service, for the editor's diagnostics and hovers (wasm32-wasip1) |
 | `crates/sys-host/`, `crates/sys-wasm/` | The `bun_sys` host imports, served by the VFS, and a probe of them |
 | `crates/wasm-stubs/` | Stand-ins for the C/C++ symbols (JSC, WebKit, ICU) the Rust crates link against |
-| `crates/shim-test/` | Native tests for the wasm mimalloc shim |
 | `packages/embed/`, `packages/astro/`, `packages/connect/` | `@runbun/embed`, `@runbun/astro` and `@runbun/connect` on npm |
 | `packages/ui/`, `packages/vfs/` | Private: shared tokens and Solid components; the VFS and its `bun_sys` host |
 | `packages/astro-solid*/` | `@astrojs/solid-js` v8 for Solid 2, vendored until it is on npm |

@@ -72,7 +72,7 @@ export function runtimeOptions(o: Record<string, unknown>, nodeEnv: string | und
   };
   const ignored: string[] = [];
 
-  // define: the user's, then Bun's defaults for the keys they don't set.
+  // define: the user's, then Bun's defaults for the keys they don't set. The wasm side sorts them by key, as Bun does.
   const defines = new Map<string, string>();
   if (o.define !== undefined && o.define !== null) {
     if (typeof o.define !== "object") throw new TypeError("define must be an object");
@@ -83,14 +83,16 @@ export function runtimeOptions(o: Record<string, unknown>, nodeEnv: string | und
   }
   const target = typeof o.target === "string" && ["browser", "bun", "node", "bun_macro"].includes(o.target) ? o.target : "browser";
   const nodeEnvValue = quoteNodeEnv(nodeEnv);
+  for (const [k, v] of defines) record("d", k, v);
+  // Bun's own (`D`: only `a.b` matches them, not `a["b"]`), for the keys the user doesn't set.
   for (const [k, v] of [
     ["process.env.NODE_ENV", nodeEnvValue],
     ["process.env.BUN_ENV", nodeEnvValue],
     ["process.browser", target === "browser" ? "true" : "false"],
   ]) {
-    if (!defines.has(k)) defines.set(k, v);
+    if (!defines.has(k)) record("D", k, v);
   }
-  for (const [k, v] of defines) record("d", k, v);
+  if (target === "bun") record("B");
   if (nodeEnv === "production") record("P");
 
   let flags = 0;

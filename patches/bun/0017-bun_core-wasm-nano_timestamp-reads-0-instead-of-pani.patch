@@ -8,11 +8,11 @@ Subject: [PATCH] bun_core: wasm nano_timestamp reads 0 instead of panicking
  1 file changed, 6 insertions(+), 1 deletion(-)
 
 diff --git a/src/bun_core/util.rs b/src/bun_core/util.rs
-index 937d87d9..298f817d 100644
+index 43189fd34..e0e060b24 100644
 --- a/src/bun_core/util.rs
 +++ b/src/bun_core/util.rs
-@@ -2826,7 +2826,12 @@ pub mod time {
-             super::clock_gettime(libc::CLOCK_REALTIME, &mut ts);
+@@ -2489,7 +2489,12 @@ pub mod time {
+             crate::ffi::clock_gettime(libc::CLOCK_REALTIME, &mut ts);
              (ts.tv_sec as i128) * NS_PER_S as i128 + (ts.tv_nsec as i128)
          }
 -        #[cfg(not(unix))]

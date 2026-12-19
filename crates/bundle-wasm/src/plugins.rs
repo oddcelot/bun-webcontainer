@@ -66,36 +66,51 @@ fn error(file: &[u8], text: &[u8]) -> bun_ast::Msg {
 /// # Safety
 /// The slices are valid for the call (bun's bundler passes live slices).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn JSBundlerPlugin__wasmAnyMatches(
+pub unsafe extern "C" fn JSBundlerPlugin__wasmAnyLoadMatches(
     _this: &Plugin,
     namespace: *const u8,
     namespace_len: usize,
     path: *const u8,
     path_len: usize,
-    is_on_load: bool,
 ) -> bool {
-    unsafe { host_any_matches(is_on_load as u32, namespace, namespace_len, path, path_len) != 0 }
+    unsafe { host_any_matches(1, namespace, namespace_len, path, path_len) != 0 }
 }
 
 /// # Safety
-/// As `JSBundlerPlugin__wasmAnyMatches`; `context` is the live `*mut Resolve` the request belongs to.
+/// As `JSBundlerPlugin__wasmAnyLoadMatches`. A filter's namespace is the importer's for `onResolve`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn JSBundlerPlugin__wasmAnyResolveMatches(
+    _this: &Plugin,
+    importer_namespace: *const u8,
+    importer_namespace_len: usize,
+    path: *const u8,
+    path_len: usize,
+) -> bool {
+    unsafe { host_any_matches(0, importer_namespace, importer_namespace_len, path, path_len) != 0 }
+}
+
+/// # Safety
+/// As `JSBundlerPlugin__wasmAnyLoadMatches`; `request` is the bundler's `Box<Resolve>`, handed over
+/// for its one answer.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn JSBundlerPlugin__wasmMatchOnResolve(
-    _this: &mut Plugin,
+    _this: &Plugin,
     namespace: *const u8,
     namespace_len: usize,
     path: *const u8,
     path_len: usize,
     importer: *const u8,
     importer_len: usize,
-    context: *mut core::ffi::c_void,
+    _resolve_dir: *const u8,
+    _resolve_dir_len: usize,
+    request: *mut core::ffi::c_void,
     kind: *const u8,
     kind_len: usize,
 ) {
     let len = unsafe { host_resolve(namespace, namespace_len, path, path_len, importer, importer_len, kind, kind_len) };
     let answer = take(len);
-    // SAFETY: the bundler hands over its request; this is its one answer.
-    let resolve = unsafe { &mut *context.cast::<Resolve>() };
+    // SAFETY: the bundler's `Box::into_raw`; this takes it back once.
+    let mut resolve = unsafe { Box::from_raw(request.cast::<Resolve>()) };
     resolve.value = match answer.first() {
         Some(1) if answer.len() >= 6 => {
             let n = u32::from_le_bytes(answer[2..6].try_into().unwrap()) as usize;
@@ -103,42 +118,49 @@ pub unsafe extern "C" fn JSBundlerPlugin__wasmMatchOnResolve(
                 external: answer[1] != 0,
                 path: Box::from(&answer[6..6 + n]),
                 namespace: Box::from(&answer[6 + n..]),
+                suffix: Box::default(),
+                is_side_effect_free: false,
             })
         }
-        Some(2) => ResolveValue::Err(error(&resolve.import_record.source_file, &answer[1..])),
+        Some(2) => ResolveValue::Err(error(resolve.import_record.source_file, &answer[1..])),
         _ => ResolveValue::NoMatch,
     };
     // SAFETY: `bv2` outlives every request of its pass.
-    unsafe { &mut *resolve.bv2 }.on_resolve_async(resolve);
+    let bv2 = unsafe { &*resolve.bv2 };
+    bv2.on_resolve_async(resolve);
 }
 
 /// # Safety
-/// As `JSBundlerPlugin__wasmAnyMatches`; `context` is the live `*mut Load` the request belongs to.
+/// As `JSBundlerPlugin__wasmMatchOnResolve`, for a `Box<Load>`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn JSBundlerPlugin__wasmMatchOnLoad(
-    _this: &mut Plugin,
+    _this: &Plugin,
     namespace: *const u8,
     namespace_len: usize,
     path: *const u8,
     path_len: usize,
-    context: *mut core::ffi::c_void,
+    request: *mut core::ffi::c_void,
     default_loader: u8,
-    is_server_side: bool,
+    graph: u8,
 ) {
-    let len = unsafe { host_load(namespace, namespace_len, path, path_len, default_loader as u32, is_server_side as u32) };
+    // `bake_types::Graph`: 0 is the client.
+    let server_side = (graph != 0) as u32;
+    let len = unsafe { host_load(namespace, namespace_len, path, path_len, default_loader as u32, server_side) };
     let answer = take(len);
     // SAFETY: as `JSBundlerPlugin__wasmMatchOnResolve`.
-    let load = unsafe { &mut *context.cast::<Load>() };
+    let mut load = unsafe { Box::from_raw(request.cast::<Load>()) };
+    let file = load.owner.path().text.to_vec();
     load.value = match answer.first() {
         Some(1) if answer.len() >= 2 => match loader(answer[1]) {
-            Some(loader) => LoadValue::Success(LoadSuccess { loader, source_code: Box::from(&answer[2..]) }),
-            None => LoadValue::Err(error(&load.path, format!("Loader {} is not supported.", answer[1]).as_bytes())),
+            Some(loader) => LoadValue::Success(LoadSuccess { loader, source_code: Box::from(&answer[2..]), ..Default::default() }),
+            None => LoadValue::Err(error(&file, format!("Loader {} is not supported.", answer[1]).as_bytes())),
         },
-        Some(2) => LoadValue::Err(error(&load.path, &answer[1..])),
+        Some(2) => LoadValue::Err(error(&file, &answer[1..])),
         _ => LoadValue::NoMatch,
     };
     // SAFETY: as `JSBundlerPlugin__wasmMatchOnResolve`.
-    unsafe { &mut *load.bv2 }.on_load_async(load);
+    let bv2 = unsafe { &*load.bv2 };
+    bv2.on_load_async(load);
 }
 
 fn loader(id: u8) -> Option<bun_ast::Loader> {
@@ -172,7 +194,7 @@ fn loader(id: u8) -> Option<bun_ast::Loader> {
 
 // `.defer()` is refused by the host (one request runs at a time), so there is never a batch to drain.
 #[unsafe(no_mangle)]
-pub extern "C" fn JSBundlerPlugin__drainDeferred(_this: &mut Plugin, _rejected: bool) {}
+pub extern "C" fn JSBundlerPlugin__drainDeferred(_this: &Plugin, _rejected: bool) {}
 
 // No native (`onBeforeParse`) plugins in the browser.
 #[unsafe(no_mangle)]

@@ -10,13 +10,13 @@ already uses. // wasm-experiment
  1 file changed, 10 insertions(+), 10 deletions(-)
 
 diff --git a/src/shell_parser/parse.rs b/src/shell_parser/parse.rs
-index eb923e7b..3e386af9 100644
+index e8d76a11b..681f0065f 100644
 --- a/src/shell_parser/parse.rs
 +++ b/src/shell_parser/parse.rs
-@@ -497,25 +497,25 @@ pub mod ast {
-             // against those exact values. Using `libc::O_CREAT` (0x100) /
-             // `libc::O_APPEND` (0x8) on Windows silently dropped CREAT/APPEND
-             // through `from_bun_o`, so `> file` failed to create the target.
+@@ -491,25 +491,25 @@ pub mod ast {
+             // `bun_sys::O`; mirror those constants here. On POSIX `bun.O.*` is
+             // `libc::O_*`. On Windows `bun.O.*` is the *Linux-shaped octal*
+             // values — NOT MSVCRT `_O_*`.
 -            #[cfg(not(windows))]
 +            #[cfg(not(any(windows, target_family = "wasm")))] // wasm-experiment: no O_* in libc on wasm
              const O_RDONLY: i32 = libc::O_RDONLY;

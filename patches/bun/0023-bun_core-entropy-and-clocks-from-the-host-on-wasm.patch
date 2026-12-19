@@ -12,11 +12,11 @@ zero clock). wasm-only; native builds are unchanged.
  1 file changed, 33 insertions(+), 7 deletions(-)
 
 diff --git a/src/bun_core/util.rs b/src/bun_core/util.rs
-index 298f817d..3b01040c 100644
+index e0e060b24..04d9c97e7 100644
 --- a/src/bun_core/util.rs
 +++ b/src/bun_core/util.rs
-@@ -2612,6 +2612,24 @@ pub fn is_writable(fd: Fd) -> Pollable {
-     }
+@@ -2217,6 +2217,24 @@ pub fn is_writable(_fd: Fd) -> Pollable {
+     unimplemented!("is_writable on wasm");
  }
  
 +// wasm-experiment: entropy and clocks come from the host, through two more of the `bun_sys_host_*`
@@ -40,26 +40,27 @@ index 298f817d..3b01040c 100644
  // ── os_entropy ────────────────────────────────────────────────────────────
  // Raw OS entropy source: getrandom(2) on Linux, getentropy on Darwin/BSD,
  // RtlGenRandom on Windows. bun_core sits below boringssl_sys in the crate
-@@ -2620,10 +2638,14 @@ pub fn is_writable(fd: Fd) -> Pollable {
- // must use `bun_boringssl_sys::rand_bytes` (userspace DRBG, no syscall per
- // call).
- fn os_entropy(bytes: &mut [u8]) {
+@@ -2227,11 +2245,15 @@ pub fn is_writable(_fd: Fd) -> Pollable {
+ /// Returns whether the system filled `bytes`.
+ #[must_use]
+ pub fn os_entropy(bytes: &mut [u8]) -> bool {
 -    // wasm-experiment: wasm64-unknown-unknown has no entropy source; seed from a fixed value.
 +    // wasm-experiment: wasm64-unknown-unknown has no entropy source of its own; the host's
 +    // (crypto.getRandomValues), else a fixed seed.
      #[cfg(target_family = "wasm")]
--    for (i, b) in bytes.iter_mut().enumerate() {
--        *b = (i as u8).wrapping_mul(0x9d) ^ 0x5a;
-+    // SAFETY: writes exactly `bytes.len()` bytes into the slice.
-+    if unsafe { wasm_host::bun_sys_host_random(bytes.as_mut_ptr(), bytes.len()) } < 0 {
-+        for (i, b) in bytes.iter_mut().enumerate() {
-+            *b = (i as u8).wrapping_mul(0x9d) ^ 0x5a;
-+        }
-     }
-     #[cfg(any(target_os = "linux", target_os = "android"))]
      {
-@@ -2826,10 +2848,10 @@ pub mod time {
-             super::clock_gettime(libc::CLOCK_REALTIME, &mut ts);
+-        for (i, b) in bytes.iter_mut().enumerate() {
+-            *b = (i as u8).wrapping_mul(0x9d) ^ 0x5a;
++        // SAFETY: writes exactly `bytes.len()` bytes into the slice.
++        if unsafe { wasm_host::bun_sys_host_random(bytes.as_mut_ptr(), bytes.len()) } < 0 {
++            for (i, b) in bytes.iter_mut().enumerate() {
++                *b = (i as u8).wrapping_mul(0x9d) ^ 0x5a;
++            }
+         }
+         true
+     }
+@@ -2489,10 +2511,10 @@ pub mod time {
+             crate::ffi::clock_gettime(libc::CLOCK_REALTIME, &mut ts);
              (ts.tv_sec as i128) * NS_PER_S as i128 + (ts.tv_nsec as i128)
          }
 -        // wasm-experiment: no clock on wasm (std's SystemTime::now panics there); like `clock_gettime`, reads 0.
@@ -71,7 +72,7 @@ index 298f817d..3b01040c 100644
          }
          #[cfg(all(not(unix), not(target_family = "wasm")))]
          {
-@@ -4893,9 +4915,13 @@ impl Timespec {
+@@ -4540,9 +4562,13 @@ impl Timespec {
                  nsec: ts.tv_nsec,
              }
          }

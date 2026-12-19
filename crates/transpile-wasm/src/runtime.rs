@@ -8,9 +8,7 @@
 use bun_alloc::Arena;
 use bun_ast::{E, ExprData, Ref};
 use bun_ast::runtime::{ReplaceableExport, ReplaceableExportMap};
-use bun_js_parser::defines::{Define, DefineData, Flags, Options as DefineOptions};
-use bun_js_parser::defines_table::{GLOBAL_NO_SIDE_EFFECT_FUNCTION_CALLS_SAFE_FOR_TO_STRING, GLOBAL_NO_SIDE_EFFECT_PROPERTY_ACCESSES};
-use bun_js_parser::lexer as js_lexer;
+use bun_js_parser::defines::{Define, DefineData, DefineExpr, DefineFlags, parse_global_name, parse_non_json_define_expr};
 
 /// `Bun.Transpiler`'s define table and export replacements, as `options_c` set them.
 pub struct Runtime {
@@ -51,7 +49,9 @@ impl Drop for Taken {
 
 /// The `options_c` input: records of length-prefixed fields (`u32` little-endian length, then the bytes). Each record
 /// is a one-byte tag field and then its fields:
-/// - `d` key value: a define, as Bun takes it (a JSON value, an identifier path, or else a string)
+/// - `d` key value: the user's define, as Bun takes it (a JSON value, an identifier path, or else a string)
+/// - `D` key value: one of Bun's own defines (`process.env.NODE_ENV`, …), which only `a.b` matches, not `a["b"]`
+/// - `B`: the target is Bun, where `window` is not a known global
 /// - `e` name: `exports.eliminate`
 /// - `r` name value: `exports.replace` with a value (`value_expr`'s format)
 /// - `i` name inject value: `exports.replace` with `[inject, value]`
@@ -77,7 +77,7 @@ pub fn set(bytes: &[u8]) -> Result<(), bun_ast::Log> {
         return Ok(());
     }
     let Some(fields) = fields(bytes) else {
-        let mut log = bun_ast::Log::init();
+        let log = bun_ast::Log::init();
         log.add_error_fmt(None, bun_ast::Loc::EMPTY, format_args!("malformed Bun.Transpiler options"));
         return Err(log);
     };
@@ -85,34 +85,35 @@ pub fn set(bytes: &[u8]) -> Result<(), bun_ast::Log> {
     let mut ast_alloc = bun_ast::ASTMemoryAllocator::borrowing(&arena);
     let scope = ast_alloc.enter();
     let mut log = bun_ast::Log::init();
-    let mut defines: Vec<(&[u8], DefineData)> = Vec::new();
+    // Sorted, as Bun sorts them, so that of two spellings of one key the same one always wins.
+    let mut defines = std::collections::BTreeMap::<&[u8], (&[u8], DefineFlags)>::new();
+    let mut target_bun = false;
     let mut replace_exports = ReplaceableExportMap::default();
     let mut production = false;
     let mut it = fields.into_iter();
     let malformed = |log: &mut bun_ast::Log| log.add_error_fmt(None, bun_ast::Loc::EMPTY, format_args!("malformed Bun.Transpiler options"));
     while let Some(tag) = it.next() {
         match tag {
-            b"d" => {
+            b"d" | b"D" => {
                 let (Some(key), Some(value)) = (it.next(), it.next()) else { malformed(&mut log); break };
-                match parse_define(key, value, &mut log, &arena) {
-                    Some(data) => defines.push((key, data)),
-                    None => break,
-                }
+                let flags = if tag == b"D" { DefineFlags::ONLY_MATCHES_PLAIN_DOT } else { DefineFlags::empty() };
+                defines.insert(key, (value, flags));
             }
+            b"B" => target_bun = true,
             b"e" => {
                 let Some(name) = it.next() else { malformed(&mut log); break };
-                let _ = replace_exports.entries.put(name, ReplaceableExport::Delete);
+                replace_exports.put(name.into(), ReplaceableExport::Delete);
             }
             b"r" => {
                 let (Some(name), Some(Some(value))) = (it.next(), it.next().map(|v| value_expr(v, &arena))) else { malformed(&mut log); break };
-                let _ = replace_exports.entries.put(name, ReplaceableExport::Replace(value));
+                replace_exports.put(name.into(), ReplaceableExport::Replace(value));
             }
             b"i" => {
                 let (Some(name), Some(inject), Some(Some(value))) = (it.next(), it.next(), it.next().map(|v| value_expr(v, &arena))) else {
                     malformed(&mut log);
                     break;
                 };
-                let _ = replace_exports.entries.put(name, ReplaceableExport::Inject { name: inject.into(), value });
+                replace_exports.put(name.into(), ReplaceableExport::Inject { name: inject.into(), value });
             }
             b"P" => production = true,
             _ => {
@@ -121,18 +122,19 @@ pub fn set(bytes: &[u8]) -> Result<(), bun_ast::Log> {
             }
         }
     }
-    if log.errors > 0 {
+    if log.errors.get() > 0 {
         return Err(log);
     }
-    let define = define_table(defines);
+    let Some(define) = define_table(defines, target_bun, &log, &arena) else {
+        return Err(log);
+    };
     // As `configure_defines`: an explicit "development" wins over the environment, "production" from either sets it.
-    match define.dots_for(b"NODE_ENV").and_then(|d| d.iter().find(|d| d.parts.iter().map(|p| &**p).eq([&b"process"[..], b"env", b"NODE_ENV"]))) {
-        Some(d) => match d.data.value.e_string() {
-            Some(s) if s.eql_comptime(b"production") => production = true,
-            Some(s) if s.eql_comptime(b"development") => production = false,
-            _ => {}
-        },
-        None => {}
+    if let Some(DefineData { expr: Some(DefineExpr::Constant(ExprData::EString(s))), .. }) = define.get(&[b"process", b"env", b"NODE_ENV"]) {
+        if s.eql_comptime(b"production") {
+            production = true;
+        } else if s.eql_comptime(b"development") {
+            production = false;
+        }
     }
     drop(scope);
     drop(ast_alloc);
@@ -154,31 +156,30 @@ fn value_expr(v: &[u8], arena: &Arena) -> Option<bun_ast::Expr> {
     Some(bun_ast::Expr { data, loc })
 }
 
-/// `DefineData::parse` (bun_bundler `defines.rs`) for a user define (not valueless, no `drop`). None after logging an
-/// error. Invalid keys are logged by Bun but not fatal (`Bun.Transpiler` ignores them), so they're accepted here.
-fn parse_define(_key: &[u8], value: &[u8], log: &mut bun_ast::Log, arena: &Arena) -> Option<DefineData> {
-    let original_name = (!value.is_empty()).then(|| Box::<[u8]>::from(value));
-    let is_ident = value.split(|&b| b == b'.').all(|part| js_lexer::is_identifier(part) && js_lexer::keyword(part).is_none());
-    if is_ident {
-        let value = if value == b"undefined" {
-            ExprData::EUndefined(E::Undefined)
-        } else {
-            ExprData::EIdentifier(E::Identifier::init(Ref::NONE).with_can_be_removed_if_unused(true))
-        };
-        return Some(DefineData { value, original_name, flags: Flags::new(false, true, E::CallUnwrap::Never, false) });
+/// `parse_define_expr` (bun_bundler `defines.rs`): text that is neither JavaScript nor JSON is a string. The nodes live
+/// in `arena`. None after logging an error.
+fn parse_define_expr(text: &[u8], log: &bun_ast::Log, arena: &Arena) -> Option<DefineData> {
+    match text {
+        b"true" | b"false" => return Some(DefineData::init_boolean(text == b"true")),
+        _ => {}
     }
-    let path = {
-        let mut p = bun_paths::fs::Path::init(b"defines.json");
-        p.namespace = b"internal";
-        p
+    if let Some(expr) = parse_non_json_define_expr(text, arena) {
+        return Some(DefineData::init(expr));
+    }
+    bun_ast::Expr::data_store_create();
+    bun_ast::Stmt::data_store_create();
+    let source = bun_ast::Source {
+        contents: std::borrow::Cow::Borrowed(arena.alloc_slice_copy(text)),
+        path: bun_paths::fs::Path::init_with_namespace(b"defines.json", b"internal"),
+        ..Default::default()
     };
-    let contents: &[u8] = arena.alloc_slice_copy(value);
-    let source = bun_ast::Source { contents: std::borrow::Cow::Borrowed(contents), path, ..Default::default() };
     let expr = bun_parsers::json_parser::parse_env_json(&source, log, arena).ok()?;
     let mut expr = bun_parsers::json_parser::clone_out_of_store(&expr, &source, log, arena).ok()?;
     clear_locs(&mut expr);
-    let removable = bun_ast::expr::Tag::is_primitive_literal(expr.data.tag());
-    Some(DefineData { value: expr.data, original_name, flags: Flags::new(false, removable, E::CallUnwrap::Never, false) })
+    Some(match expr.data.tag().is_primitive_literal() {
+        true => DefineData::init_constant(expr.data),
+        false => DefineData::init(DefineExpr::Injected(expr.data)),
+    })
 }
 
 /// The positions are in the text of the define, and the printer takes them for ones in the file (`defines.rs`).
@@ -204,31 +205,24 @@ fn clear_locs(expr: &mut bun_ast::Expr) {
     }
 }
 
-/// `Define::init` (bun_bundler `defines.rs`): the side-effect-free globals, then the user's defines in order. Calls to
-/// the to-string-safe globals aren't unwrapped (`omit_unused_global_calls` needs `minify_syntax` and DCE, which
-/// `Bun.Transpiler` passes as false: its `BundleOptions` have `minify_syntax` unset when the define table is built).
-fn define_table(user: Vec<(&[u8], DefineData)>) -> Box<Define> {
-    let mut define = Box::new(Define::default());
-    define.dots.reserve(124);
-    let global = DefineData::init(DefineOptions {
-        value: ExprData::EUndefined(E::Undefined),
-        valueless: true,
-        can_be_removed_if_unused: true,
-        ..Default::default()
-    });
-    for parts in GLOBAL_NO_SIDE_EFFECT_PROPERTY_ACCESSES.iter().chain(GLOBAL_NO_SIDE_EFFECT_FUNCTION_CALLS_SAFE_FOR_TO_STRING.iter()) {
-        let key = parts[parts.len() - 1];
-        define.dots_filter.insert(key);
-        let dot = bun_js_parser::defines::DotDefine { parts: parts.iter().map(|p| Box::<[u8]>::from(*p)).collect(), data: global.clone() };
-        match define.dots.get_mut(key) {
-            Some(existing) => existing.push(dot),
-            None => define.dots.put_assume_capacity(key, vec![dot]),
+/// `defines_from_transform_options` (bun_bundler `options.rs`) for what `Bun.Transpiler` gives it: no environment
+/// file and no `drop`. Calls to the to-string-safe globals aren't unwrapped (`omit_unused_global_calls` needs
+/// `minify_syntax` and DCE, which `Bun.Transpiler` passes as false: its `BundleOptions` have `minify_syntax` unset when
+/// the define table is built). None after logging an error.
+fn define_table(user: std::collections::BTreeMap<&[u8], (&[u8], DefineFlags)>, target_bun: bool, log: &bun_ast::Log, arena: &Arena) -> Option<Box<Define>> {
+    let mut define = Define::with_pure_globals(false);
+    if target_bun {
+        // Not a known global here: reading it throws
+        define.insert(&[b"window"], DefineData::default());
+    }
+    for (key, (value, flags)) in user {
+        let data = DefineData { flags, ..parse_define_expr(value, log, arena)? };
+        // Bun logs a key that isn't a name or a property chain; `Bun.Transpiler` goes on without it.
+        if let Some(parts) = parse_global_name(key) {
+            define.insert(&parts.iter().map(|part| &**part).collect::<Vec<_>>(), data);
         }
     }
-    for (key, data) in user {
-        let _ = define.insert(key, data);
-    }
-    define
+    Some(define)
 }
 
 /// Bun's data loaders (`Bun.Transpiler#transformSync(code, loader)`), by `transpile_flags_c` loader number.
@@ -289,7 +283,7 @@ pub fn data_ast<'a>(loader: Data, source: &'a bun_ast::Source<'a>, log: &mut bun
         expr = p::json::materialize(&expr, source, log, arena).ok()?;
     }
 
-    let mut symbols: Vec<bun_ast::Symbol> = Vec::new();
+    let mut symbols: Vec<bun_ast::Symbol<'a>> = Vec::new();
     let mut parts = None;
     if let Some(obj) = expr.data.e_object_mut() {
         let properties: &mut [bun_ast::G::Property] = &mut obj.properties[..];
@@ -313,9 +307,9 @@ pub fn data_ast<'a>(loader: Data, source: &'a bun_ast::Source<'a>, log: &mut bun
             }
             let count = decls.len();
             seen.insert(name.to_vec(), count);
-            let identifier = bun_core::MutableString::ensure_valid_identifier(name).ok()?;
-            symbols.push(bun_ast::Symbol { original_name: bun_ast::StoreStr::new(arena.alloc_slice_copy(&identifier)), ..Default::default() });
-            let ref_ = Ref::init(count as u32, 0, false);
+            let identifier = bun_core::MutableString::ensure_valid_identifier(name);
+            symbols.push(bun_ast::Symbol { original_name: arena.alloc_slice_copy(&identifier), ..Default::default() });
+            let ref_ = Ref::new(count as u32, 0, bun_ast::RefTag::AllocatedName);
             decls.push(bun_ast::G::Decl { binding: bun_ast::Binding::alloc(arena, bun_ast::b::Identifier { r#ref: ref_ }, key_loc), value: Some(value) });
             export_clauses[count] = bun_ast::ClauseItem {
                 name: bun_ast::LocRef { ref_, loc: key_loc },
@@ -329,7 +323,7 @@ pub fn data_ast<'a>(loader: Data, source: &'a bun_ast::Source<'a>, log: &mut bun
         let count = decls.len();
         if count > 0 {
             let local = bun_ast::Stmt::alloc(
-                bun_ast::S::Local { decls: <bun_ast::G::DeclList as bun_collections::vec_ext::VecExt<_>>::move_from_list(decls), kind: bun_ast::S::Kind::KVar, ..Default::default() },
+                bun_ast::S::Local { decls: bun_alloc::AstAlloc::vec_from_iter(decls), kind: bun_ast::S::Kind::KVar, ..Default::default() },
                 bun_ast::Loc { start: 0 },
             );
             let clause = bun_ast::Stmt::alloc(

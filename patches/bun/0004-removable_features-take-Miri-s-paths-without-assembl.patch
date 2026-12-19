@@ -1,0 +1,120 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Stefan Kopco <hey@oddcelot.dev>
+Date: Sat, 19 Dec 2026 12:40:05 +0100
+Subject: [PATCH] removable_features: take Miri's paths without assembly on
+ wasm
+
+Bun 1.5's trim support records entry points and the feature state with inline and global assembly. wasm64 has neither, so the cfgs that pick Miri's no-op paths pick them on wasm too.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/trim/removable_features/entry_point.rs |  7 ++++---
+ src/trim/removable_features/state.rs       | 15 ++++++++-------
+ 2 files changed, 12 insertions(+), 10 deletions(-)
+
+diff --git a/src/trim/removable_features/entry_point.rs b/src/trim/removable_features/entry_point.rs
+index 5b8f0dd33..c650eaba9 100644
+--- a/src/trim/removable_features/entry_point.rs
++++ b/src/trim/removable_features/entry_point.rs
+@@ -1,3 +1,4 @@
++// wasm-experiment: `any(miri, target_family = "wasm")` takes the paths without assembly, which wasm lacks.
+ use crate::Feature;
+ 
+ #[cfg(target_vendor = "apple")]
+@@ -27,7 +28,7 @@ macro_rules! removable_entry_point_section {
+     };
+ }
+ 
+-#[cfg(not(miri))]
++#[cfg(not(any(miri, target_family = "wasm")))]
+ #[doc(hidden)]
+ #[macro_export]
+ macro_rules! record_removable_entry_point {
+@@ -58,7 +59,7 @@ macro_rules! record_removable_entry_point {
+     };
+ }
+ 
+-#[cfg(miri)]
++#[cfg(any(miri, target_family = "wasm"))]
+ #[doc(hidden)]
+ #[macro_export]
+ macro_rules! record_removable_entry_point {
+@@ -205,7 +206,7 @@ pub fn removable_body_entry_point<R, B: FnOnce() -> R>(body: B) -> R {
+     // The optimizer removes a call of a function that has no effect, also of one that it may not inline, and the link
+     // expects a call behind every guard.
+     // SAFETY: it emits no instruction.
+-    #[cfg(not(miri))]
++    #[cfg(not(any(miri, target_family = "wasm")))]
+     unsafe {
+         ::core::arch::asm!("", options(nomem, nostack, preserves_flags))
+     };
+diff --git a/src/trim/removable_features/state.rs b/src/trim/removable_features/state.rs
+index a126a15c1..c63f20e07 100644
+--- a/src/trim/removable_features/state.rs
++++ b/src/trim/removable_features/state.rs
+@@ -1,3 +1,4 @@
++// wasm-experiment: `any(miri, target_family = "wasm")` takes the paths without assembly, which wasm lacks.
+ use core::mem::offset_of;
+ use core::ptr;
+ use core::slice;
+@@ -39,7 +40,7 @@ const _: () = assert!(
+         && align_of::<RemovedRange>() == 8
+ );
+ 
+-#[cfg(all(not(miri), target_vendor = "apple"))]
++#[cfg(all(not(any(miri, target_family = "wasm")), target_vendor = "apple"))]
+ core::arch::global_asm!(
+     ".section __TEXT,__bun_features",
+     ".globl _Bun__removableFeatureState",
+@@ -50,7 +51,7 @@ core::arch::global_asm!(
+     ".text",
+ );
+ 
+-#[cfg(all(not(miri), windows))]
++#[cfg(all(not(any(miri, target_family = "wasm")), windows))]
+ core::arch::global_asm!(
+     ".section .bunfeat,\"dr\"",
+     ".globl Bun__removableFeatureState",
+@@ -61,7 +62,7 @@ core::arch::global_asm!(
+     ".text",
+ );
+ 
+-#[cfg(not(any(miri, target_vendor = "apple", windows)))]
++#[cfg(not(any(any(miri, target_family = "wasm"), target_vendor = "apple", windows)))]
+ core::arch::global_asm!(
+     ".section .bun_features,\"a\",@progbits",
+     ".globl Bun__removableFeatureState",
+@@ -74,13 +75,13 @@ core::arch::global_asm!(
+     ".text",
+ );
+ 
+-#[cfg(not(miri))]
++#[cfg(not(any(miri, target_family = "wasm")))]
+ unsafe extern "C" {
+     #[link_name = "Bun__removableFeatureState"]
+     static STATE: RemovableFeatureState;
+ }
+ 
+-#[cfg(not(miri))]
++#[cfg(not(any(miri, target_family = "wasm")))]
+ #[inline(always)]
+ fn state() -> &'static RemovableFeatureState {
+     // SAFETY: the symbol is defined in this file, has this layout, and nothing writes it after
+@@ -88,7 +89,7 @@ fn state() -> &'static RemovableFeatureState {
+     unsafe { &STATE }
+ }
+ 
+-#[cfg(miri)]
++#[cfg(any(miri, target_family = "wasm"))]
+ #[allow(non_upper_case_globals)]
+ #[unsafe(no_mangle)]
+ static Bun__removableFeatureState: RemovableFeatureState = RemovableFeatureState {
+@@ -99,7 +100,7 @@ static Bun__removableFeatureState: RemovableFeatureState = RemovableFeatureState
+     removal: [0; Feature::INDEX_LIMIT],
+ };
+ 
+-#[cfg(miri)]
++#[cfg(any(miri, target_family = "wasm"))]
+ #[inline(always)]
+ fn state() -> &'static RemovableFeatureState {
+     &Bun__removableFeatureState

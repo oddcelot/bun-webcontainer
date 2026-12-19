@@ -15,6 +15,7 @@ bun_ast = { path = "../../bun/src/ast" }
 bun_base64 = { path = "../../bun/src/base64" }
 bun_alloc = { path = "../../bun/src/bun_alloc" }
 bun_core = { path = "../../bun/src/bun_core" }
+bun_paths = { path = "../../bun/src/paths" }
 bun_event_loop = { path = "../../bun/src/event_loop" }
 bun_install_types = { path = "../../bun/src/install_types" }
 bun_semver = { path = "../../bun/src/semver" }

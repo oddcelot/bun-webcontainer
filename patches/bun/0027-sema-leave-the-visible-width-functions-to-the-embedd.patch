@@ -13,10 +13,10 @@ differs from upstream only by these cfg gates.
  1 file changed, 6 insertions(+), 53 deletions(-)
 
 diff --git a/src/sema/standalone/native.rs b/src/sema/standalone/native.rs
-index b1f8f173..a23273c8 100644
+index 4db8428da..089bc400d 100644
 --- a/src/sema/standalone/native.rs
 +++ b/src/sema/standalone/native.rs
-@@ -883,7 +883,10 @@ unsafe extern "C" fn simdutf__base64_encode(
+@@ -911,7 +911,10 @@ extern "C" fn simdutf__base64_decode_from_binary(
  
  // ───────────────────────────── widths ─────────────────────────────
  
@@ -27,7 +27,7 @@ index b1f8f173..a23273c8 100644
  fn width_of(c: char) -> usize {
      match c as u32 {
          0x0300..=0x036F | 0x200B..=0x200F | 0xFE00..=0xFE0F => 0,
-@@ -900,57 +903,15 @@ fn width_of(c: char) -> usize {
+@@ -928,57 +931,15 @@ fn width_of(c: char) -> usize {
      }
  }
  
@@ -87,7 +87,7 @@ index b1f8f173..a23273c8 100644
  #[unsafe(no_mangle)]
  unsafe extern "C" fn Bun__visibleWidthExcludeANSI_utf8IndexAtWidth(
      p: *const u8,
-@@ -963,19 +924,11 @@ unsafe extern "C" fn Bun__visibleWidthExcludeANSI_utf8IndexAtWidth(
+@@ -991,19 +952,11 @@ unsafe extern "C" fn Bun__visibleWidthExcludeANSI_utf8IndexAtWidth(
          return len.min(max_width);
      };
      let mut width = 0;

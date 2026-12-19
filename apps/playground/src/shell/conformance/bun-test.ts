@@ -41,7 +41,12 @@ const fmt = (name: string, row: unknown) => {
 export function test(name: string, fn: () => unknown, _timeout?: unknown) {
   cases.push({ name: [...prefix, name].join(" > "), file: currentFile, fn, skip: skipping });
 }
-const skipTest = (reason: string) => (name: string, fn: () => unknown) => cases.push({ name: [...prefix, name].join(" > "), file: currentFile, fn, skip: reason });
+const skipTest = (reason: string) =>
+  Object.assign((name: string, fn: () => unknown) => void cases.push({ name: [...prefix, name].join(" > "), file: currentFile, fn, skip: reason }), {
+    // `test.concurrent.skipIf(c).each([...])(name, fn)`
+    each: (rows: unknown[]) => (name: string, fn: (...a: any[]) => unknown) =>
+      rows.forEach((r) => cases.push({ name: [...prefix, fmt(name, r)].join(" > "), file: currentFile, fn: () => fn(...(Array.isArray(r) ? r : [r])), skip: reason })),
+  });
 test.todo = skipTest("todo");
 test.skip = skipTest("skip");
 test.failing = skipTest("failing");

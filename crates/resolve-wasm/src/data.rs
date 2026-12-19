@@ -64,8 +64,8 @@ impl Writer<'_> {
             }
             ExprData::EString(s) => {
                 let s = s.get();
-                let text = s.string(self.arena).map_err(|_| "OutOfMemory")?;
-                if let Some(kind) = s.toml_datetime {
+                let text = s.string(self.arena);
+                if let Some(kind) = s.toml_datetime() {
                     out.extend_from_slice(format!("[2,{},", kind as u8).as_bytes());
                     json_string(out, text);
                     out.push(b']');
@@ -158,8 +158,12 @@ pub fn parse(text: &[u8], format: u32) -> Result<Vec<u8>, Vec<u8>> {
         Err(e) => {
             // JSONC skips duplicate-key warnings so the message names the fatal error, as JSONCObject.rs does.
             let first = match format {
-                JSONC_FORMAT => log.msgs.iter().find(|m| m.kind == bun_ast::Kind::Err).or_else(|| log.msgs.first()),
-                _ => log.msgs.first(),
+                JSONC_FORMAT => {
+                    let msgs = log.msgs.get_mut();
+                    let at = msgs.iter().position(|m| m.kind == bun_ast::Kind::Err).unwrap_or(0);
+                    msgs.get(at)
+                }
+                _ => log.msgs.get_mut().first(),
             };
             return Err(match first {
                 Some(m) => fail(&m.data.text),

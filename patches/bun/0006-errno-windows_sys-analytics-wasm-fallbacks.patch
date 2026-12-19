@@ -13,10 +13,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  3 files changed, 14 insertions(+), 3 deletions(-)
 
 diff --git a/src/analytics/lib.rs b/src/analytics/lib.rs
-index 444c4faa..e1ebb85c 100644
+index e513d1fc9..6516c40f8 100644
 --- a/src/analytics/lib.rs
 +++ b/src/analytics/lib.rs
-@@ -433,6 +433,13 @@ pub mod generate_header {
+@@ -417,6 +417,13 @@ pub mod generate_header {
                          version: &[],
                      };
                  }
@@ -31,10 +31,10 @@ index 444c4faa..e1ebb85c 100644
          }
  
 diff --git a/src/errno/lib.rs b/src/errno/lib.rs
-index e0fb9698..a4b92f10 100644
+index d09291936..64d14b616 100644
 --- a/src/errno/lib.rs
 +++ b/src/errno/lib.rs
-@@ -186,9 +186,9 @@ pub use freebsd_errno::*;
+@@ -191,9 +191,9 @@ pub use freebsd_errno::*;
  // Android shares the Linux kernel errno space (bionic copies <asm/errno.h>),
  // so it uses the same per-errno enum. Rust splits `target_os` into
  // `linux`/`android`, so list both.
@@ -46,7 +46,7 @@ index e0fb9698..a4b92f10 100644
  pub use linux_errno::*;
  #[cfg(windows)]
  pub mod windows_errno;
-@@ -207,7 +207,7 @@ pub use windows_errno::{posix, *};
+@@ -212,7 +212,7 @@ pub use windows_errno::{posix, *};
  #[allow(non_camel_case_types)]
  pub mod posix {
      /// glibc/musl/bionic `mode_t` == `unsigned int`.
@@ -56,10 +56,10 @@ index e0fb9698..a4b92f10 100644
      /// Darwin/FreeBSD `mode_t` == `__uint16_t` in `<sys/types.h>`.
      #[cfg(any(target_os = "macos", target_os = "freebsd"))]
 diff --git a/src/windows_sys/externs.rs b/src/windows_sys/externs.rs
-index b4e9db24..dbe08e24 100644
+index 07a50e53a..ebd719004 100644
 --- a/src/windows_sys/externs.rs
 +++ b/src/windows_sys/externs.rs
-@@ -1692,6 +1692,8 @@ pub fn teb() -> *mut TEB {
+@@ -1888,6 +1888,8 @@ pub fn teb() -> *mut TEB {
          core::arch::asm!("mov {}, x18", out(reg) p, options(nostack, pure, readonly));
          p
      }
@@ -68,7 +68,7 @@ index b4e9db24..dbe08e24 100644
  }
  
  /// Reads the PEB pointer — `gs:[0x60]` (x64) / `TEB+0x60` (ARM64).
-@@ -1720,6 +1722,8 @@ pub fn peb() -> *const PEB {
+@@ -1916,6 +1918,8 @@ pub fn peb() -> *const PEB {
              .cast::<core::ffi::c_void>()
              .cast::<*const PEB>()
      }

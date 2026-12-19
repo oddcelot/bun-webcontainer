@@ -1,0 +1,945 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Stefan Kopco <hey@oddcelot.dev>
+Date: Tue, 27 Oct 2026 22:15:38 +0100
+Subject: [PATCH] io, crash_handler, spawn_sys, uws_sys: compile on wasm
+
+bun_js_parser reaches these through bun_crash_handler. Stubs only: the waker reports ENOSYS, the parent-death watchdog is a no-op, crashes abort, and socket/process types use local wasm definitions.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/crash_handler/CPUFeatures.rs     | 14 +++++-
+ src/crash_handler/build_id.rs        | 13 ++---
+ src/crash_handler/compiled_frames.rs | 22 +++++++++
+ src/crash_handler/lib.rs             | 71 ++++++++++++++++++++--------
+ src/crash_handler/stopped_builds.rs  |  4 ++
+ src/io/PipeReader.rs                 | 36 +++++++-------
+ src/io/PipeWriter.rs                 | 32 ++++++-------
+ src/io/lib.rs                        | 19 ++++++--
+ src/io/openForWriting.rs             |  2 +-
+ src/io/posix_event_loop.rs           | 12 ++++-
+ src/spawn_sys/spawn_process.rs       |  6 ++-
+ src/uws_sys/Loop.rs                  |  4 +-
+ src/uws_sys/SocketContext.rs         |  5 ++
+ src/uws_sys/WebSocket.rs             |  2 +
+ src/uws_sys/udp.rs                   |  6 ++-
+ 15 files changed, 177 insertions(+), 71 deletions(-)
+
+diff --git a/src/crash_handler/CPUFeatures.rs b/src/crash_handler/CPUFeatures.rs
+index 5736ea904..4c6813284 100644
+--- a/src/crash_handler/CPUFeatures.rs
++++ b/src/crash_handler/CPUFeatures.rs
+@@ -44,7 +44,16 @@ bitflags::bitflags! {
+     }
+ }
+ 
+-#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
++#[cfg(target_family = "wasm")] // wasm-experiment
++bitflags::bitflags! {
++    #[repr(transparent)]
++    #[derive(Copy, Clone)]
++    pub struct Flags: u8 {
++        const NONE = 1 << 0;
++    }
++}
++
++#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64", target_family = "wasm")))] // wasm-experiment
+ compile_error!("CPUFeatures: unsupported target architecture");
+ 
+ // Per-arch const table of flag names, skipping "none" and padding bits.
+@@ -67,6 +76,9 @@ const NAMED_FLAGS: &[(&str, Flags)] = &[
+     ("sve", Flags::SVE),
+ ];
+ 
++#[cfg(target_family = "wasm")] // wasm-experiment
++const NAMED_FLAGS: &[(&str, Flags)] = &[];
++
+ impl fmt::Display for CPUFeatures {
+     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+         let mut is_first = true;
+diff --git a/src/crash_handler/build_id.rs b/src/crash_handler/build_id.rs
+index 049afcf74..9dc5856d4 100644
+--- a/src/crash_handler/build_id.rs
++++ b/src/crash_handler/build_id.rs
+@@ -1,3 +1,4 @@
++// wasm-experiment: `any(miri, target_family = "wasm")` takes the paths without assembly, which wasm lacks.
+ //! The name that `bun build --compile --aot` gives an executable: 16 bytes made of the compiled program and of this build of Bun.
+ 
+ use core::sync::atomic::{AtomicU64, Ordering};
+@@ -5,7 +6,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
+ const NOTE_SIZE: usize = 32;
+ const ID_OFFSET: usize = 16;
+ 
+-#[cfg(all(not(miri), target_vendor = "apple"))]
++#[cfg(all(not(any(miri, target_family = "wasm")), target_vendor = "apple"))]
+ core::arch::global_asm!(
+     ".section __TEXT,__bun_build_id",
+     ".globl _Bun__buildIdNote",
+@@ -17,7 +18,7 @@ core::arch::global_asm!(
+     ".text",
+ );
+ 
+-#[cfg(all(not(miri), windows))]
++#[cfg(all(not(any(miri, target_family = "wasm")), windows))]
+ core::arch::global_asm!(
+     ".section .bunid,\"dr\"",
+     ".globl Bun__buildIdNote",
+@@ -30,7 +31,7 @@ core::arch::global_asm!(
+ );
+ 
+ // A note in an allocated section: `readelf -n` shows it, and `strip` keeps it.
+-#[cfg(not(any(miri, target_vendor = "apple", windows)))]
++#[cfg(not(any(any(miri, target_family = "wasm"), target_vendor = "apple", windows)))]
+ core::arch::global_asm!(
+     ".section .note.bun,\"aR\",@note",
+     ".p2align 3",
+@@ -49,20 +50,20 @@ core::arch::global_asm!(
+     ".text",
+ );
+ 
+-#[cfg(not(miri))]
++#[cfg(not(any(miri, target_family = "wasm")))]
+ unsafe extern "C" {
+     #[link_name = "Bun__buildIdNote"]
+     static NOTE: [u8; NOTE_SIZE];
+ }
+ 
+-#[cfg(not(miri))]
++#[cfg(not(any(miri, target_family = "wasm")))]
+ #[inline(always)]
+ fn note() -> &'static [u8; NOTE_SIZE] {
+     // SAFETY: the symbol is defined in this file, has this size, and nothing writes it after the executable is built.
+     unsafe { &NOTE }
+ }
+ 
+-#[cfg(miri)]
++#[cfg(any(miri, target_family = "wasm"))]
+ fn note() -> &'static [u8; NOTE_SIZE] {
+     &[0; NOTE_SIZE]
+ }
+diff --git a/src/crash_handler/compiled_frames.rs b/src/crash_handler/compiled_frames.rs
+index 8e84b5d86..07db6bb95 100644
+--- a/src/crash_handler/compiled_frames.rs
++++ b/src/crash_handler/compiled_frames.rs
+@@ -1,3 +1,4 @@
++#[cfg(not(target_family = "wasm"))] // wasm-experiment
+ use core::ffi::c_void;
+ 
+ use bun_base64::VLQ;
+@@ -9,7 +10,9 @@ use bun_removable_features::trap::TRAP_OF_REMOVED_CODE;
+ use crate::build_id::{build_id, write_hexadecimal};
+ 
+ unsafe extern "C" {
++    #[cfg(not(target_family = "wasm"))] // wasm-experiment
+     safe fn Bun__AOT__offsetInCode(address: *const c_void) -> i64;
++    #[cfg(not(target_family = "wasm"))] // wasm-experiment
+     safe fn Bun__AOT__frameAtReturnAddress(return_address: *const c_void) -> i64;
+     fn Bun__AOT__describeAddresses(
+         addresses: *const usize,
+@@ -20,6 +23,7 @@ unsafe extern "C" {
+     safe fn Bun__AOT__addressOfOffsetInCode(offset: usize) -> usize;
+ }
+ 
++#[cfg_attr(target_family = "wasm", allow(dead_code))] // wasm-experiment
+ const SECONDS_TO_DESCRIBE_FRAMES: u32 = 2;
+ /// The object of a frame in compiled code, as the link of a crash report names it.
+ pub(crate) const OBJECT_NAME: &[u8] = b"aot";
+@@ -44,6 +48,12 @@ pub(crate) fn object_name_with_build() -> Option<[u8; OBJECT_NAME.len() + ID_DIG
+ }
+ 
+ pub(crate) fn offset_in_code(address: usize) -> Option<i32> {
++    #[cfg(target_family = "wasm")] // wasm-experiment: no compiled JavaScript
++    {
++        let _ = address;
++        return None;
++    }
++    #[cfg(not(target_family = "wasm"))]
+     i32::try_from(Bun__AOT__offsetInCode(address as *const c_void))
+         .ok()
+         .filter(|offset| *offset >= 0)
+@@ -52,6 +62,12 @@ pub(crate) fn offset_in_code(address: usize) -> Option<i32> {
+ pub(crate) fn frame_at_return_address(
+     return_address: usize,
+ ) -> Option<bun_core::debug::CompiledFrame> {
++    #[cfg(target_family = "wasm")] // wasm-experiment: no compiled JavaScript
++    {
++        let _ = return_address;
++        return None;
++    }
++    #[cfg(not(target_family = "wasm"))]
+     bun_core::debug::CompiledFrame::decode(Bun__AOT__frameAtReturnAddress(
+         return_address as *const c_void,
+     ))
+@@ -83,6 +99,11 @@ fn describe_or_end_process(addresses: &[usize], buffer: &mut [u8]) -> usize {
+     length
+ }
+ 
++#[cfg(target_family = "wasm")] // wasm-experiment: no compiled JavaScript on wasm
++fn describe_or_end_process(_addresses: &[usize], _buffer: &mut [u8]) -> usize {
++    0
++}
++
+ #[cfg(windows)]
+ fn describe_or_end_process(addresses: &[usize], buffer: &mut [u8]) -> usize {
+     use bun_sys::windows::kernel32::{GetCurrentProcess, TerminateProcess};
+@@ -185,6 +206,7 @@ pub fn report_compiled_frames(report: &[u8]) -> DecodedReport {
+ 
+ /// `pc`: where the processor tried to run an instruction. The addresses of a removed range are free for later mappings, so
+ /// a fault on data there says nothing about the feature.
++#[cfg_attr(target_family = "wasm", allow(dead_code))] // wasm-experiment
+ pub(crate) fn removed_feature_entered(pc: usize) -> Option<Feature> {
+     // On ELF the compiled program can be mapped where the largest removed range was.
+     if offset_in_code(pc).is_some() {
+diff --git a/src/crash_handler/lib.rs b/src/crash_handler/lib.rs
+index 96edf31ea..47aa5b392 100644
+--- a/src/crash_handler/lib.rs
++++ b/src/crash_handler/lib.rs
+@@ -19,7 +19,10 @@
+ // non-Windows crash path (all profiles) and `breakpoint()` on Windows debug
+ // builds only. Declaring the feature where neither is compiled (Windows
+ // release) trips `unused_features`.
+-#![cfg_attr(any(not(windows), debug_assertions), feature(core_intrinsics))]
++#![cfg_attr(
++    all(not(target_family = "wasm"), any(not(windows), debug_assertions)), // wasm-experiment: neither
++    feature(core_intrinsics)
++)]
+ // `stopped_builds::end_build_where_allocation_fails`.
+ #![feature(alloc_error_hook)]
+ #![cfg_attr(windows, feature(maybe_uninit_fill))]
+@@ -111,17 +114,19 @@ pub mod debug {
+     // crash handler (lower-tier crate) gets real symbol names in debug builds
+     // and `btjs` re-exports from this module.
+     use crate::Error;
+-    #[cfg(not(windows))]
++    #[cfg(not(any(windows, target_family = "wasm")))] // wasm-experiment
+     use bun_collections::HashMap;
+     #[cfg(not(windows))]
+     use bun_core::CStrRef;
++    #[cfg(not(any(windows, target_family = "wasm")))] // wasm-experiment
++    use core::ffi::c_int;
+     #[cfg(not(windows))]
+-    use core::ffi::{c_int, c_void};
++    use core::ffi::c_void;
+ 
+     pub use bun_core::debug::{SourceLocation, SymbolInfo};
+ 
+     pub struct SelfInfo {
+-        #[cfg(not(windows))]
++        #[cfg(not(any(windows, target_family = "wasm")))] // wasm-experiment
+         address_map: HashMap<usize, Box<Module>>,
+     }
+ 
+@@ -136,6 +141,7 @@ pub mod debug {
+     }
+ 
+     #[cfg(not(windows))]
++    #[cfg_attr(target_family = "wasm", allow(dead_code))] // wasm-experiment
+     #[repr(C)]
+     #[derive(Default)]
+     struct DlInfo<'a> {
+@@ -144,10 +150,10 @@ pub mod debug {
+         dli_sname: Option<CStrRef<'a>>,
+         dli_saddr: *mut c_void,
+     }
+-    #[cfg(not(windows))]
++    #[cfg(not(any(windows, target_family = "wasm")))] // wasm-experiment
+     bun_core::assert_ffi_layout!(DlInfo<'static> = libc::Dl_info; dli_fname, dli_fbase, dli_sname, dli_saddr);
+ 
+-    #[cfg(not(windows))]
++    #[cfg(not(any(windows, target_family = "wasm")))] // wasm-experiment
+     unsafe extern "C" {
+         /// SAFETY: the object that holds `address` stays loaded for `'a`.
+         fn dladdr<'a>(address: *const c_void, info: &mut DlInfo<'a>) -> c_int;
+@@ -175,7 +181,7 @@ pub mod debug {
+             {
+                 // SelfInfo.init — non-Windows path is just an empty address_map.
+                 return Ok(SelfInfo {
+-                    #[cfg(not(windows))]
++                    #[cfg(not(any(windows, target_family = "wasm")))] // wasm-experiment
+                     address_map: HashMap::new(),
+                 });
+             }
+@@ -200,12 +206,12 @@ pub mod debug {
+             {
+                 return self.lookup_module_dyld(address);
+             }
+-            #[cfg(windows)]
++            #[cfg(any(windows, target_family = "wasm"))] // wasm-experiment
+             {
+                 let _ = address;
+                 return Err(crate::Error::MissingDebugInfo);
+             }
+-            #[cfg(not(any(target_vendor = "apple", windows)))]
++            #[cfg(not(any(target_vendor = "apple", windows, target_family = "wasm")))]
+             {
+                 return self.lookup_module_dl(address);
+             }
+@@ -218,18 +224,18 @@ pub mod debug {
+             {
+                 return lookup_module_name_dyld(address);
+             }
+-            #[cfg(windows)]
++            #[cfg(any(windows, target_family = "wasm"))] // wasm-experiment
+             {
+                 let _ = address;
+                 return None;
+             }
+-            #[cfg(not(any(target_vendor = "apple", windows)))]
++            #[cfg(not(any(target_vendor = "apple", windows, target_family = "wasm")))]
+             {
+                 return lookup_module_name_dl(address);
+             }
+         }
+ 
+-        #[cfg(not(any(target_vendor = "apple", windows)))]
++        #[cfg(not(any(target_vendor = "apple", windows, target_family = "wasm")))] // wasm-experiment
+         fn lookup_module_dl(&mut self, address: usize) -> Result<&mut Module, Error> {
+             let m =
+                 bun_sys::elf::find_loaded_module(address).ok_or(crate::Error::MissingDebugInfo)?;
+@@ -264,7 +270,7 @@ pub mod debug {
+ 
+     impl Module {
+         /// Port of `Module.getSymbolAtAddress`.
+-        #[cfg(windows)]
++        #[cfg(any(windows, target_family = "wasm"))] // wasm-experiment
+         pub fn get_symbol_at_address(&mut self, address: usize) -> SymbolInfo {
+             // Windows symbol resolution via the loaded PE's PDB
+             // (`dbghelp.dll` `SymFromAddr`) is not implemented yet, so
+@@ -281,7 +287,7 @@ pub mod debug {
+             }
+         }
+         /// Port of `Module.getSymbolAtAddress`.
+-        #[cfg(not(windows))]
++        #[cfg(not(any(windows, target_family = "wasm")))] // wasm-experiment
+         pub fn get_symbol_at_address(&mut self, address: usize) -> SymbolInfo {
+             let _ = self.base_address;
+             let mut info = DlInfo::default();
+@@ -311,7 +317,7 @@ pub mod debug {
+         }
+     }
+ 
+-    #[cfg(not(any(target_vendor = "apple", windows)))]
++    #[cfg(not(any(target_vendor = "apple", windows, target_family = "wasm")))] // wasm-experiment
+     fn lookup_module_name_dl(address: usize) -> Option<Box<[u8]>> {
+         let module = bun_sys::elf::find_loaded_module(address)?;
+         // SAFETY: an object with a frame on the stack is loaded.
+@@ -409,7 +415,11 @@ impl Write for StderrWriter {
+                 bun_sys::windows::write_after_crash(bun_sys::Fd::from_system(handle), bytes);
+             }
+         }
+-        #[cfg(not(windows))]
++        #[cfg(target_family = "wasm")] // wasm-experiment
++        {
++            let _ = bun_sys::write(bun_sys::Fd::from_native(2), bytes);
++        }
++        #[cfg(not(any(windows, target_family = "wasm")))]
+         {
+             let _ = bun_sys::write(bun_sys::Fd::stderr(), bytes);
+         }
+@@ -422,11 +432,11 @@ mod draft {
+ 
+     use core::cell::Cell;
+     use core::ffi::c_char;
+-    #[cfg(not(windows))]
++    #[cfg(not(any(windows, target_family = "wasm")))] // wasm-experiment
+     use core::ffi::c_int;
+     #[cfg(windows)]
+     use core::ffi::c_long;
+-    #[cfg(not(windows))]
++    #[cfg(not(any(windows, target_family = "wasm")))]
+     use core::ffi::c_void;
+     use core::fmt;
+     // D101: `core::fmt::Write` intentionally NOT in scope here — `bun_io::Write`
+@@ -744,6 +754,10 @@ mod draft {
+         /// Walk the current stack with no trim (the handler's own `return_address()`
+         /// is used as a best-effort trim point).
+         None,
++        /// wasm-experiment: never made; keeps `'a` in use where the variants that borrow are cfg'd away.
++        #[cfg(target_family = "wasm")]
++        #[doc(hidden)]
++        Never(core::convert::Infallible, core::marker::PhantomData<&'a ()>),
+     }
+ 
+     /// A thread that has used up its stack faults on the guard page below it: at the stack pointer, or inside the frame
+@@ -2578,6 +2592,10 @@ mod draft {
+             {
+                 b'F'
+             }
++            #[cfg(target_family = "wasm")] // wasm-experiment
++            {
++                b'z'
++            }
+         };
+     }
+ 
+@@ -2605,6 +2623,13 @@ mod draft {
+ 
+     impl<'a> StackLine<'a> {
+         /// `None` implies the trace is not known.
++        #[cfg(target_family = "wasm")] // wasm-experiment: no symbols on wasm
++        fn from_address(_addr: usize, _name_bytes: &'a mut [u8]) -> Option<StackLine<'a>> {
++            None
++        }
++
++        /// `None` implies the trace is not known.
++        #[cfg(not(target_family = "wasm"))] // wasm-experiment
+         fn from_address(addr: usize, name_bytes: &'a mut [u8]) -> Option<StackLine<'a>> {
+             if let Some(address) = crate::compiled_frames::offset_in_code(addr.saturating_sub(1)) {
+                 return Some(StackLine {
+@@ -2703,7 +2728,7 @@ mod draft {
+                 let _ = name_bytes;
+                 return None;
+             }
+-            #[cfg(not(any(windows, target_os = "macos")))]
++            #[cfg(not(any(windows, target_os = "macos", target_family = "wasm")))] // wasm-experiment
+             {
+                 let _ = name_bytes;
+                 let address = addr.saturating_sub(1);
+@@ -2945,6 +2970,10 @@ mod draft {
+             }
+             let _ = windows::start_process(cmd_line.slice());
+         }
++        #[cfg(target_family = "wasm")] // wasm-experiment
++        {
++            let _ = url;
++        }
+         #[cfg(any(
+             target_os = "macos",
+             target_os = "linux",
+@@ -2995,7 +3024,7 @@ mod draft {
+     /// for panics) so the parent sees the real fault and core dumps are
+     /// attributed correctly.
+     fn crash(reason: CrashReason<'_>) -> ! {
+-        #[cfg(not(windows))]
++        #[cfg(not(any(windows, target_family = "wasm")))] // wasm-experiment
+         {
+             let sig = reason.terminal_signal();
+ 
+@@ -3029,7 +3058,7 @@ mod draft {
+             // If we somehow get here, fall through to a guaranteed-fatal trap.
+             core::intrinsics::abort_immediate();
+         }
+-        #[cfg(windows)]
++        #[cfg(any(windows, target_family = "wasm"))] // wasm-experiment
+         {
+             let _ = reason;
+             // Node.js exits with code 134 (128 + SIGABRT) instead. We use abort() as it
+diff --git a/src/crash_handler/stopped_builds.rs b/src/crash_handler/stopped_builds.rs
+index 205662262..162b69523 100644
+--- a/src/crash_handler/stopped_builds.rs
++++ b/src/crash_handler/stopped_builds.rs
+@@ -78,6 +78,7 @@ pub(crate) fn place_of_this_thread() -> Option<PlaceInBuild> {
+     (place.length != 0).then_some(place)
+ }
+ 
++#[cfg_attr(target_family = "wasm", allow(dead_code))] // wasm-experiment
+ fn write_what_threads_are_compiling() {
+     static LINES: bun_core::RacyCell<[u8; 32 * 1024]> = bun_core::RacyCell::new([0; 32 * 1024]);
+     static LINES_ARE_IN_USE: AtomicBool = AtomicBool::new(false);
+@@ -159,6 +160,9 @@ extern "system" fn handle_interruption(_event: bun_sys::windows::DWORD) -> bun_s
+     bun_sys::windows::FALSE
+ }
+ 
++#[cfg(target_family = "wasm")] // wasm-experiment: no signals
++fn set_reports_interruptions(_reports: bool) {}
++
+ #[cfg(windows)]
+ fn set_reports_interruptions(reports: bool) {
+     let add = if reports {
+diff --git a/src/io/PipeReader.rs b/src/io/PipeReader.rs
+index 80d740ebd..00fb2e013 100644
+--- a/src/io/PipeReader.rs
++++ b/src/io/PipeReader.rs
+@@ -1,27 +1,27 @@
+ use core::cell::{Cell, OnceCell};
+ use core::mem;
+-#[cfg(unix)]
++#[cfg(any(unix, target_family = "wasm"))] // wasm-experiment
+ use core::ops::ControlFlow;
+-#[cfg(unix)]
++#[cfg(any(unix, target_family = "wasm"))] // wasm-experiment
+ use std::time::{Duration, Instant};
+ 
+ use bun_core::vec::BorrowedBuf;
+-#[cfg(unix)]
++#[cfg(any(unix, target_family = "wasm"))] // wasm-experiment
+ use bun_core::vec::BorrowedCursor;
+-#[cfg(unix)]
++#[cfg(any(unix, target_family = "wasm"))] // wasm-experiment
+ use bun_sys::Fd;
+ use bun_sys::{self as sys, MaybeOwnedFile};
+ 
+ use crate::max_buf::MaxBuf;
+-#[cfg(unix)]
++#[cfg(any(unix, target_family = "wasm"))] // wasm-experiment
+ use crate::pipe_read_scratch::PIPE_READ_BUFFER_SIZE;
+ use crate::pipes::{Chunk, ReadState};
+-#[cfg(unix)]
++#[cfg(any(unix, target_family = "wasm"))] // wasm-experiment
+ use crate::pipes::{FileType, PipeHandle};
+ #[cfg(windows)]
+ use crate::source::{Pipe, ReadSource};
+ use crate::{EventLoopHandle, IoEvent, Owner};
+-#[cfg(unix)]
++#[cfg(any(unix, target_family = "wasm"))] // wasm-experiment
+ use crate::{FilePoll, PipeReadScratchGuard, PollKind};
+ #[cfg(windows)]
+ use bun_ptr::OptionCellExt as _;
+@@ -164,7 +164,7 @@ impl BufferedReader {
+     }
+ 
+     /// Takes back the buffer a consumer was lent, unless a read from inside that delivery left bytes.
+-    #[cfg(unix)]
++    #[cfg(any(unix, target_family = "wasm"))] // wasm-experiment
+     fn reuse_buffer(&self, mut lent: Vec<u8>) {
+         lent.clear();
+         self.buffer.with_taken(|buffer| {
+@@ -207,7 +207,7 @@ impl BufferedReader {
+ // ──────────────────────────────────────────────────────────────────────────
+ 
+ /// What one turn of the event loop gives the reads of a socket, so that a writer that never lets it run dry cannot hold the loop.
+-#[cfg(unix)]
++#[cfg(any(unix, target_family = "wasm"))] // wasm-experiment
+ #[derive(Default)]
+ struct TurnBudget {
+     turn: Cell<u64>,
+@@ -219,7 +219,7 @@ struct TurnBudget {
+     chases_writer: Cell<bool>,
+ }
+ 
+-#[cfg(unix)]
++#[cfg(any(unix, target_family = "wasm"))] // wasm-experiment
+ impl TurnBudget {
+     /// As libuv: https://github.com/libuv/libuv/blob/v1.51.0/src/unix/stream.c#L1036-L1039
+     const MAX_READS: u32 = 32;
+@@ -291,7 +291,7 @@ impl TurnBudget {
+ }
+ 
+ /// Shared borrows only: a consumer of a chunk can reach the reader again.
+-#[cfg(unix)]
++#[cfg(any(unix, target_family = "wasm"))] // wasm-experiment
+ pub struct PosixBufferedReader {
+     handle: PipeHandle,
+     /// Set once `preadv2(RWF_NOWAIT)` said this fd's file type does not support it (tty), so we stop asking.
+@@ -304,7 +304,7 @@ pub struct PosixBufferedReader {
+     maxbuf: OnceCell<RefPtr<MaxBuf>>,
+ }
+ 
+-#[cfg(unix)]
++#[cfg(any(unix, target_family = "wasm"))] // wasm-experiment
+ impl PosixBufferedReader {
+     pub fn init() -> PosixBufferedReader {
+         PosixBufferedReader {
+@@ -792,7 +792,7 @@ impl PosixBufferedReader {
+ }
+ 
+ /// One `read` or `read_chunks` call.
+-#[cfg(unix)]
++#[cfg(any(unix, target_family = "wasm"))] // wasm-experiment
+ struct ReadLoop<'a> {
+     reader: &'a PosixBufferedReader,
+     ev: &'a EventLoopHandle,
+@@ -807,7 +807,7 @@ struct ReadLoop<'a> {
+     stop: Option<Stop>,
+ }
+ 
+-#[cfg(unix)]
++#[cfg(any(unix, target_family = "wasm"))] // wasm-experiment
+ impl<'a> ReadLoop<'a> {
+     fn begin(
+         reader: &'a PosixBufferedReader,
+@@ -923,7 +923,7 @@ impl<'a> ReadLoop<'a> {
+     }
+ }
+ 
+-#[cfg(unix)]
++#[cfg(any(unix, target_family = "wasm"))] // wasm-experiment
+ enum Stop {
+     Eof,
+     OverBudget,
+@@ -931,7 +931,7 @@ enum Stop {
+     Error(sys::Error),
+ }
+ 
+-#[cfg(unix)]
++#[cfg(any(unix, target_family = "wasm"))] // wasm-experiment
+ enum ReadOnce {
+     Read(usize, Option<Stop>),
+     Stop(Stop),
+@@ -1291,9 +1291,9 @@ impl WindowsBufferedReader {
+ // Platform alias
+ // ──────────────────────────────────────────────────────────────────────────
+ 
+-#[cfg(unix)]
++#[cfg(any(unix, target_family = "wasm"))] // wasm-experiment
+ pub type BufferedReader = PosixBufferedReader;
+ #[cfg(windows)]
+ pub type BufferedReader = WindowsBufferedReader;
+-#[cfg(not(any(unix, windows)))]
++#[cfg(not(any(unix, windows, target_family = "wasm")))] // wasm-experiment
+ compile_error!("Unsupported platform");
+diff --git a/src/io/PipeWriter.rs b/src/io/PipeWriter.rs
+index be2d98e2e..da0e46b47 100644
+--- a/src/io/PipeWriter.rs
++++ b/src/io/PipeWriter.rs
+@@ -10,10 +10,10 @@ use bun_ptr::{CellExt as _, VecCellExt as _};
+ use bun_sys::{self as sys, Fd, MaybeOwnedFile};
+ 
+ use crate::{EventLoopHandle, IoEvent, Owner};
+-#[cfg(unix)]
++#[cfg(any(unix, target_family = "wasm"))] // wasm-experiment
+ use crate::{FilePoll, FilePollFlag, PollKind};
+ 
+-#[cfg(unix)]
++#[cfg(any(unix, target_family = "wasm"))] // wasm-experiment
+ use crate::pipes::{FileType, PipeHandle};
+ #[cfg(windows)]
+ use crate::source::{Payload, Pipe, WriteSource};
+@@ -64,7 +64,7 @@ pub trait BufferedWriteHandler: WriteHandler {
+ // ──────────────────────────────────────────────────────────────────────────
+ 
+ /// State and syscalls shared by `PosixBufferedWriter` and `PosixStreamingWriter`.
+-#[cfg(unix)]
++#[cfg(any(unix, target_family = "wasm"))] // wasm-experiment
+ struct PosixPipeWriter {
+     handle: PipeHandle,
+     /// Set once `pwritev2(RWF_NOWAIT)` said this fd's file type does not support it, so we stop asking.
+@@ -73,7 +73,7 @@ struct PosixPipeWriter {
+     closed_without_reporting: Cell<bool>,
+ }
+ 
+-#[cfg(unix)]
++#[cfg(any(unix, target_family = "wasm"))] // wasm-experiment
+ impl Default for PosixPipeWriter {
+     fn default() -> Self {
+         Self {
+@@ -85,7 +85,7 @@ impl Default for PosixPipeWriter {
+     }
+ }
+ 
+-#[cfg(unix)]
++#[cfg(any(unix, target_family = "wasm"))] // wasm-experiment
+ impl PosixPipeWriter {
+     fn get_file_type(&self) -> FileType {
+         self.handle
+@@ -234,7 +234,7 @@ impl PosixPipeWriter {
+ 
+ /// Free fn for the blocking-pipe path; the other file types are handled
+ /// inline in `try_write` above.
+-#[cfg(unix)]
++#[cfg(any(unix, target_family = "wasm"))] // wasm-experiment
+ fn write_to_blocking_pipe(fd: Fd, buf: &[u8]) -> sys::Result<usize> {
+     match bun_core::is_writable(fd) {
+         bun_core::Pollable::Ready | bun_core::Pollable::Hup => sys::write(fd, buf),
+@@ -244,7 +244,7 @@ fn write_to_blocking_pipe(fd: Fd, buf: &[u8]) -> sys::Result<usize> {
+ 
+ /// `send(2)` stands in for `write(2)` on the socketpair behind a child's stdio,
+ /// only to pass `MSG_NOSIGNAL`. The error names `write`, as Node does.
+-#[cfg(unix)]
++#[cfg(any(unix, target_family = "wasm"))] // wasm-experiment
+ fn write_to_socket(fd: Fd, buf: &[u8]) -> sys::Result<usize> {
+     sys::send_non_block(fd, buf).map_err(|err| sys::Error {
+         syscall: sys::Tag::write,
+@@ -263,13 +263,13 @@ fn write_to_socket(fd: Fd, buf: &[u8]) -> sys::Result<usize> {
+ // ──────────────────────────────────────────────────────────────────────────
+ 
+ /// Shared borrows only: a handler can reach the writer again.
+-#[cfg(unix)]
++#[cfg(any(unix, target_family = "wasm"))] // wasm-experiment
+ #[derive(Default)]
+ pub struct PosixBufferedWriter {
+     base: PosixPipeWriter,
+ }
+ 
+-#[cfg(unix)]
++#[cfg(any(unix, target_family = "wasm"))] // wasm-experiment
+ impl PosixBufferedWriter {
+     /// # Safety
+     /// See `PosixStreamingWriter::set_owner`.
+@@ -363,7 +363,7 @@ impl PosixBufferedWriter {
+ // ──────────────────────────────────────────────────────────────────────────
+ 
+ /// Shared borrows only: a handler can reach the writer again.
+-#[cfg(unix)]
++#[cfg(any(unix, target_family = "wasm"))] // wasm-experiment
+ #[derive(Default)]
+ pub struct PosixStreamingWriter {
+     base: PosixPipeWriter,
+@@ -374,7 +374,7 @@ pub struct PosixStreamingWriter {
+     backed_up: Cell<bool>,
+ }
+ 
+-#[cfg(unix)]
++#[cfg(any(unix, target_family = "wasm"))] // wasm-experiment
+ impl PosixStreamingWriter {
+     // The smallest page size the target
+     // supports (16K on Apple Silicon, 4K elsewhere among our targets).
+@@ -1182,7 +1182,7 @@ impl StreamBufferCell {
+         }
+     }
+ 
+-    #[cfg(unix)]
++    #[cfg(any(unix, target_family = "wasm"))] // wasm-experiment
+     fn wrote(&self, amount: usize) {
+         self.cursor.set(self.cursor.get() + amount);
+     }
+@@ -1610,12 +1610,12 @@ fn write_sync(fd: Fd, bytes: &[u8]) -> WriteResult {
+ // Platform aliases
+ // ──────────────────────────────────────────────────────────────────────────
+ 
+-#[cfg(unix)]
++#[cfg(any(unix, target_family = "wasm"))] // wasm-experiment
+ pub type BufferedWriter = PosixBufferedWriter;
+-#[cfg(not(unix))]
++#[cfg(not(any(unix, target_family = "wasm")))] // wasm-experiment
+ pub type BufferedWriter = WindowsBufferedWriter;
+ 
+-#[cfg(unix)]
++#[cfg(any(unix, target_family = "wasm"))] // wasm-experiment
+ pub type StreamingWriter = PosixStreamingWriter;
+-#[cfg(not(unix))]
++#[cfg(not(any(unix, target_family = "wasm")))] // wasm-experiment
+ pub type StreamingWriter = WindowsStreamingWriter;
+diff --git a/src/io/lib.rs b/src/io/lib.rs
+index 2affeb83d..5b67031ec 100644
+--- a/src/io/lib.rs
++++ b/src/io/lib.rs
+@@ -48,6 +48,19 @@ pub use keep_alive::{JsKeepAlive, KeepAlive};
+ #[cfg(unix)]
+ #[path = "ParentDeathWatchdog.rs"]
+ pub mod parent_death_watchdog;
++#[cfg(target_family = "wasm")] // wasm-experiment
++pub mod parent_death_watchdog {
++    #[inline]
++    pub fn is_enabled() -> bool {
++        false
++    }
++    #[inline]
++    pub fn install() {}
++    #[inline]
++    pub fn enable() {}
++    #[inline]
++    pub fn ensure_kill_on_close_job() {}
++}
+ #[cfg(windows)]
+ pub mod parent_death_watchdog {
+     use core::ffi::c_void;
+@@ -249,7 +262,7 @@ pub mod file_poll {
+ 
+ #[cfg(windows)]
+ mod console_signals;
+-#[cfg(not(windows))]
++#[cfg(not(any(windows, target_family = "wasm")))] // wasm-experiment
+ pub mod fd_wait;
+ #[path = "heap.rs"]
+ pub mod heap;
+@@ -293,7 +306,7 @@ pub use open_for_writing_mod::{WriteTarget, open_for_writing, open_for_writing_i
+ // ════════════════════════════════════════════════════════════════════════════
+ 
+ pub use crate::closer::Closer;
+-#[cfg(not(windows))]
++#[cfg(not(any(windows, target_family = "wasm")))] // wasm-experiment
+ use crate::waker::Waker;
+ use bun_sys::Fd;
+ 
+@@ -326,7 +339,7 @@ pub enum PathOrFileDescriptor<'a> {
+ 
+ // ─── Waker (moved from bun_io) ──────────────────────────────────────────────
+ 
+-#[cfg(not(windows))]
++#[cfg(not(any(windows, target_family = "wasm")))] // wasm-experiment
+ mod waker {
+     use bun_sys::{Fd, File};
+ 
+diff --git a/src/io/openForWriting.rs b/src/io/openForWriting.rs
+index 08b378e61..183879799 100644
+--- a/src/io/openForWriting.rs
++++ b/src/io/openForWriting.rs
+@@ -113,7 +113,7 @@ where
+     let file = File::from_fd(result?);
+     let fd = file.fd();
+ 
+-    #[cfg(unix)]
++    #[cfg(any(unix, target_family = "wasm"))] // wasm-experiment
+     {
+         let stat = bun_sys::fstat(fd)?;
+         let target = if bun_sys::S::ISSOCK(stat.st_mode as Mode) {
+diff --git a/src/io/posix_event_loop.rs b/src/io/posix_event_loop.rs
+index 028b8a676..a954ee79c 100644
+--- a/src/io/posix_event_loop.rs
++++ b/src/io/posix_event_loop.rs
+@@ -54,12 +54,15 @@ fn kevent_change_error(data: i64) -> sys::Result<()> {
+ /// be cleared, which an error return would skip, leaving the poll claiming to
+ /// be registered and re-issuing doomed deletes on later teardown calls. libuv
+ /// ignores the same errnos for its kqueue/epoll delete operations.
++#[cfg_attr(target_family = "wasm", allow(dead_code))] // wasm-experiment
+ #[inline]
+ fn deregistration_already_gone(errno: sys::E) -> bool {
+     matches!(errno, sys::E::ENOENT | sys::E::EBADF)
+ }
+ 
+-use crate::owner::{__bun_run_io, IoEvent, Owner};
++#[cfg(not(target_family = "wasm"))] // wasm-experiment
++use crate::owner::__bun_run_io;
++use crate::owner::{IoEvent, Owner};
+ use crate::{EventLoopCtx, EventLoopCtxKind, FileType};
+ 
+ // ──────────────────────────────────────────────────────────────────────────
+@@ -166,6 +169,7 @@ impl FilePoll {
+         }
+     }
+ 
++    #[cfg_attr(target_family = "wasm", allow(dead_code))] // wasm-experiment
+     fn update_flags(&self, updated: FlagsSet) {
+         self.remove_flags(
+             Flags::Readable
+@@ -235,6 +239,7 @@ impl FilePoll {
+             || self.has_flag(Flags::PollMemoryPressure)
+     }
+ 
++    #[cfg_attr(target_family = "wasm", allow(dead_code))] // wasm-experiment
+     fn on_update(&self, size_or_offset: i64) -> IoEvent {
+         if self.has_flag(Flags::OneShot) {
+             self.set_flag(Flags::NeedsRearm);
+@@ -293,6 +298,7 @@ impl FilePoll {
+     }
+ 
+     /// Only intended to be used from EventLoop.Pollable
++    #[cfg_attr(target_family = "wasm", allow(dead_code))] // wasm-experiment
+     fn activate(&self, loop_: &Loop) {
+         if !self.has_flag(Flags::HasIncrementedPollCount) {
+             loop_.inc();
+@@ -1148,11 +1154,13 @@ impl<const FORCE_UNREGISTER: bool> Drop for OwnedFilePoll<FORCE_UNREGISTER> {
+ // `impl TypeList for (FilePoll,)`, which trips the orphan rule (foreign trait
+ // on a tuple). Since the union has exactly one variant, wrap the raw
+ // `TaggedPtr` directly with the same tag scheme (`1024 - index`).
++#[cfg_attr(target_family = "wasm", allow(dead_code))] // wasm-experiment
+ #[derive(Copy, Clone)]
+ pub(crate) struct Pollable {
+     repr: bun_collections::TaggedPtr,
+ }
+ 
++#[cfg_attr(target_family = "wasm", allow(dead_code))] // wasm-experiment
+ impl Pollable {
+     /// Tag value for `FilePoll` (index 0 → `1024 - 0`).
+     pub(crate) const FILE_POLL_TAG: u16 = 1024;
+@@ -1187,6 +1195,7 @@ impl Pollable {
+     }
+ }
+ 
++#[cfg(not(target_family = "wasm"))] // wasm-experiment: no uWS loop to call it
+ #[unsafe(no_mangle)]
+ /// # Safety
+ /// uWS C callback: `loop_` is the live per-thread `us_loop_t`; `tagged_pointer`
+@@ -1230,6 +1239,7 @@ pub(crate) enum OneShotFlag {
+     None,
+ }
+ 
++#[cfg_attr(target_family = "wasm", allow(dead_code))] // wasm-experiment
+ const INVALID_FD: Fd = Fd::INVALID;
+ 
+ #[cfg(test)]
+diff --git a/src/spawn_sys/spawn_process.rs b/src/spawn_sys/spawn_process.rs
+index 3db5dec81..2adc9d92d 100644
+--- a/src/spawn_sys/spawn_process.rs
++++ b/src/spawn_sys/spawn_process.rs
+@@ -18,7 +18,7 @@ use bun_core::Output;
+ use bun_sys::windows::process::InheritedHandles;
+ use bun_sys::{self, Fd, File};
+ 
+-#[cfg(not(windows))]
++#[cfg(unix)]
+ use crate::posix_spawn::posix_spawn;
+ #[cfg(unix)]
+ use posix_spawn::{Actions as PosixSpawnActions, Attr as PosixSpawnAttr};
+@@ -29,6 +29,8 @@ use posix_spawn::{Actions as PosixSpawnActions, Attr as PosixSpawnAttr};
+ 
+ #[cfg(unix)]
+ pub type PidT = libc::pid_t;
++#[cfg(target_family = "wasm")] // wasm-experiment
++pub type PidT = i32;
+ #[cfg(windows)]
+ pub type PidT = i32;
+ 
+@@ -90,7 +92,7 @@ pub fn process_rusage(process: bun_sys::windows::HANDLE) -> WinRusage {
+     usage_info
+ }
+ 
+-#[cfg(windows)]
++#[cfg(any(windows, target_family = "wasm"))] // wasm-experiment
+ pub type Rusage = WinRusage;
+ #[cfg(unix)]
+ pub type Rusage = libc::rusage;
+diff --git a/src/uws_sys/Loop.rs b/src/uws_sys/Loop.rs
+index fecd5fa0d..ad58cee7e 100644
+--- a/src/uws_sys/Loop.rs
++++ b/src/uws_sys/Loop.rs
+@@ -1,5 +1,5 @@
+ use core::cell::Cell;
+-#[cfg(windows)]
++#[cfg(any(windows, target_family = "wasm"))] // wasm-experiment
+ use core::ffi::c_void;
+ use core::ffi::{c_int, c_uint};
+ use core::ptr::NonNull;
+@@ -115,6 +115,8 @@ pub type EventType = libc::kevent64_s;
+ // so ready_polls is `struct kevent[1024]` there.
+ #[cfg(target_os = "freebsd")]
+ pub type EventType = libc::kevent;
++#[cfg(target_family = "wasm")] // wasm-experiment
++pub type EventType = *mut c_void;
+ 
+ impl Loop {
+     /// The epoll / kqueue descriptor.
+diff --git a/src/uws_sys/SocketContext.rs b/src/uws_sys/SocketContext.rs
+index 115420524..d64712c7a 100644
+--- a/src/uws_sys/SocketContext.rs
++++ b/src/uws_sys/SocketContext.rs
+@@ -35,6 +35,11 @@ fn stat_for_digest(path: &bun_core::ZStr) -> Option<[i64; 3]> {
+     ])
+ }
+ 
++#[cfg(target_family = "wasm")] // wasm-experiment
++fn stat_for_digest(_path: &bun_core::ZStr) -> Option<[i64; 3]> {
++    None
++}
++
+ #[cfg(windows)]
+ fn stat_for_digest(path: &bun_core::ZStr) -> Option<[i64; 3]> {
+     use bun_windows_sys as fs;
+diff --git a/src/uws_sys/WebSocket.rs b/src/uws_sys/WebSocket.rs
+index 2f78551bc..f8e0977d0 100644
+--- a/src/uws_sys/WebSocket.rs
++++ b/src/uws_sys/WebSocket.rs
+@@ -326,6 +326,7 @@ impl WebSockets {
+     }
+ }
+ 
++#[cfg(not(target_family = "wasm"))] // wasm-experiment: C++ calls it; no uSockets on wasm
+ #[unsafe(no_mangle)]
+ extern "C" fn Bun__WebSockets__close(this: &WebSockets, thread_ends: c_int) {
+     for index in 0.. {
+@@ -1227,6 +1228,7 @@ mod c {
+         pub(super) safe fn uws_res_parked_bytes(res: &Http1Response, len: &mut usize) -> *const u8;
+         /// SAFETY: called once per socket, from its `on_close` handler.
+         pub(super) fn uws_socket_on_upgraded_close(socket: &AnyWebSocket);
++        #[cfg(not(target_family = "wasm"))] // wasm-experiment
+         pub(super) safe fn uws_socket_next(socket: &us_socket_t) -> *mut us_socket_t;
+         pub(super) safe fn uws_socket_is_paused(socket: &us_socket_t) -> bool;
+         /// SAFETY: `socket` is open, or the caller uncorks it before uSockets frees it.
+diff --git a/src/uws_sys/udp.rs b/src/uws_sys/udp.rs
+index bf547c8e9..90d4b7a09 100644
+--- a/src/uws_sys/udp.rs
++++ b/src/uws_sys/udp.rs
+@@ -11,8 +11,12 @@ use crate::{LIBUS_SOCKET_DESCRIPTOR, Loop, thunk};
+ // ws2_32 shim there. Both definitions are 128-byte 8-aligned POD.
+ #[cfg(windows)]
+ pub use bun_windows_sys::ws2_32::sockaddr_storage;
+-#[cfg(not(windows))]
++#[cfg(not(any(windows, target_family = "wasm")))] // wasm-experiment
+ pub use libc::sockaddr_storage;
++#[cfg(target_family = "wasm")] // wasm-experiment
++#[repr(C, align(8))]
++#[derive(Clone, Copy)]
++pub struct sockaddr_storage([u8; 128]);
+ 
+ bun_opaque::opaque_handle! {
+     /// An open `us_udp_socket_t`. uSockets frees a closed one at the end of the tick.

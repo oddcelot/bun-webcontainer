@@ -2,11 +2,11 @@
 
 ## How native Bun runs them
 
-The bundler (bun/src/bundler/bundle_v2.rs) asks `JSBundlerPlugin__anyMatches` whether a filter matches an import or
-file. If one does, it builds a `Resolve` / `Load` request and `dispatch`es it to the JS thread
-(`enqueue_on_js_loop_for_plugins`), which calls `JSBundlerPlugin__matchOnResolve` / `__matchOnLoad` (C++, then
-`runOnResolvePlugins` / `runOnLoadPlugins` in bun/src/js/builtins/BundlerPlugin.ts). The answer comes back via
-`on_resolve_async` / `on_load_async`, which queue it on the bundle's own (Mini) loop, and `wait_for_parse` ticks that
+The bundler (bun/src/bundler/bundle_v2.rs) asks `JSBundlerPlugin__anyResolveMatches` / `__anyLoadMatches` whether a
+filter matches an import or file. If one does, it builds a `Box<Resolve>` / `Box<Load>` request and `dispatch`es it to the JS
+thread (`js_loop_for_plugins().post_boxed`), which calls `JSBundlerPlugin__matchOnResolve` / `__matchOnLoad` (C++, then
+`runOnResolvePlugins` / `runOnLoadPlugins` in bun/src/js/builtins/BundlerPlugin.ts). C++ owns the request until it hands it back with its one
+answer through `on_resolve_async` / `on_load_async`, which queue it on the bundle's own (Mini) loop, and `wait_for_parse` ticks that
 loop until no work is left. Hooks run concurrently with parsing, and async hooks just answer later.
 
 On wasm there is one thread and no JSC: no JS loop to hop to, and `BunString` needs C++.
@@ -14,8 +14,9 @@ On wasm there is one thread and no JSC: no JS loop to hop to, and `BunString` ne
 ## Design: inline requests, JSPI for async hooks
 
 - bun patch `bundler: plugin hooks over byte slices, inline on wasm` (cfg `target_family = "wasm"`):
-  - `Plugin::{has_any_matches, match_on_load, match_on_resolve}` call `JSBundlerPlugin__wasm*` with UTF-8 byte
-    slices instead of `BunString`s;
+  - `Plugin::{has_load_matches, has_resolve_matches, match_on_load, match_on_resolve}` call `JSBundlerPlugin__wasm*`
+    with UTF-8 byte slices instead of `BunString`s, and hand the request over as a raw `Box` pointer, which this crate
+    takes back to answer it;
   - `Resolve::dispatch` / `Load::dispatch` call `run_on_js_thread` right away instead of posting to a JS loop. The
     answer still goes through `on_*_async`, so it lands on the Mini loop's queue as on native;
   - `BundleV2::init` takes the plugins from `WASM_PLUGINS` (set by this crate around `generate_from_cli`).

@@ -46,8 +46,11 @@ fn flag(v: &Value, key: &str) -> bool {
 }
 
 fn log_json(log: &bun_ast::Log) -> Vec<Value> {
-    log.msgs
-        .iter()
+    log.msgs.with_taken(|msgs| log_json_of(msgs))
+}
+
+fn log_json_of(msgs: &[bun_ast::Msg]) -> Vec<Value> {
+    msgs.iter()
         .map(|m| {
             let (file, line, column) = match &m.data.location {
                 Some(l) => (String::from_utf8_lossy(&l.file).into_owned(), l.line, l.column),
@@ -77,8 +80,8 @@ pub fn bundle(config: &str) -> String {
     };
     let cwd = string(&cfg, "cwd").unwrap_or_else(|| Box::from(&b"/"[..]));
 
-    let mut log = Box::new(bun_ast::Log::init());
-    let log_ptr: *mut bun_ast::Log = &mut *log;
+    // `Transpiler<'static>` borrows it, as it does the arena below.
+    let log: &'static bun_ast::Log = Box::leak(Box::new(bun_ast::Log::init()));
 
     let mut args = api::TransformOptions::default();
     args.absolute_working_dir = Some(cwd.clone());
@@ -119,18 +122,21 @@ pub fn bundle(config: &str) -> String {
 
     let arena: &'static bun_alloc::Arena = Box::leak(Box::new(bun_alloc::Arena::new()));
     plugins::enable(flag(&cfg, "plugins"));
-    let result = run(arena, log_ptr, args, &cfg);
+    let result = run(arena, log, args, &cfg);
     plugins::enable(false);
     let (success, outputs) = match result {
         Ok(o) => (true, o),
         Err(_) => (false, Vec::new()),
     };
-    json!({"success": success && !log.has_errors(), "outputs": outputs, "logs": log_json(&log)}).to_string()
+    let report = json!({"success": success && !log.has_errors(), "outputs": outputs, "logs": log_json(log)}).to_string();
+    // The log lives as long as the arena the build borrowed it for (both leak); its messages needn't.
+    drop(log.msgs.take());
+    report
 }
 
 fn run(
     arena: &'static bun_alloc::Arena,
-    log: *mut bun_ast::Log,
+    log: &'static bun_ast::Log,
     args: api::TransformOptions,
     cfg: &Value,
 ) -> Result<Vec<Value>, bun_bundler::Error> {
@@ -192,10 +198,13 @@ fn run(
     let entries: Vec<&[u8]> = t.options.entry_points.iter().map(|s| &**s).collect();
     let root: Box<[u8]> = match string(cfg, "rootDir") {
         Some(r) => r,
-        None if entries.len() == 1 => bun_core::dirname(entries[0]).unwrap_or(b"/").into(),
+        None if entries.len() == 1 => bun_paths::dirname(entries[0]).unwrap_or(b"/").into(),
         None => bun_paths_longest(&entries),
     };
-    t.options.root_dir = root;
+    // Absolute, as the CLI's: since Bun 1.5 a file in it is named after its base name (`exports_index`, not the
+    // folder's `exports_src`), and that compares paths (ParseTask.rs `identifier_name`).
+    let cwd = string(cfg, "cwd").unwrap_or_else(|| Box::from(&b"/"[..]));
+    t.options.root_dir = bun_paths::Path::resolve(&[&cwd[..], &root[..]]).as_bytes().into();
     t.options.no_macros = true;
     // `Bun.build`'s `env` (the CLI's `--env`); unset is `Disable`: nothing is read or inlined.
     let (behavior, prefix) = match cfg.get("env").and_then(Value::as_str) {
@@ -213,30 +222,23 @@ fn run(
         let env = t.env_mut();
         for (k, v) in vars {
             if let Some(v) = v.as_str() {
-                env.map.put(k.as_bytes(), v.as_bytes())?;
+                env.map.put(k.as_bytes(), v.as_bytes());
             }
         }
     }
     t.options.compile_mode = options::CompileMode::None;
     if !t.options.production {
-        t.options.conditions.append_slice(&[b"development" as &[u8]])?;
+        t.options.conditions.append_slice(&[b"development" as &[u8]]);
     }
     t.configure_defines()?;
-    t.configure_linker();
+    // As `Bun.build` (js_bundle_completion_task.rs): the resolver reads the transpiler's environment.
+    t.resolver.env_loader = core::ptr::NonNull::new(t.env);
     t.sync_resolver_opts();
 
     let (mut reachable, mut dur, mut size) = (0usize, 0u64, 0u64);
-    let mut event_loop = bun_event_loop::AnyEventLoop::init();
-    let built = BundleV2::generate_from_cli(
-        t,
-        arena,
-        Some(core::ptr::NonNull::from(&mut event_loop)),
-        false,
-        &mut reachable,
-        &mut dur,
-        &mut size,
-        None,
-    )?;
+    let event_loop: &'static bun_event_loop::AnyEventLoop = Box::leak(Box::new(bun_event_loop::AnyEventLoop::init()));
+    let no_analysis: Option<fn(&mut bun_bundler::bundle_v2::DependenciesScannerResult<'_, '_>) -> Result<(), bun_bundler::Error>> = None;
+    let built = BundleV2::generate_from_cli(t, arena, event_loop, &mut reachable, &mut dur, &mut size, no_analysis)?;
     Ok(built
         .output_files
         .iter()
@@ -245,7 +247,7 @@ fn run(
             let (contents, value) = match &f.value {
                 Value::Buffer { bytes } => (&bytes[..], "buffer"),
                 Value::Saved(_) => (&[][..], "saved"),
-                Value::Copy(_) => (&[][..], "copy"),
+                Value::Copy => (&[][..], "copy"),
                 Value::Noop => (&[][..], "noop"),
             };
             let kind: &'static str = f.output_kind.into();
@@ -273,7 +275,7 @@ fn run(
 
 fn bun_paths_longest(entries: &[&[u8]]) -> Box<[u8]> {
     // The longest common directory, by whole path components (`/src/css` for `/src/css/a.ts` and `/src/css/b.ts`).
-    let mut it = entries.iter().map(|e| bun_core::dirname(e).unwrap_or(b"/"));
+    let mut it = entries.iter().map(|e| bun_paths::dirname(e).unwrap_or(b"/"));
     let Some(first) = it.next() else { return Box::from(&b"/"[..]) };
     let mut common: Vec<&[u8]> = first.split(|c| *c == b'/').collect();
     for d in it {
