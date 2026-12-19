@@ -6,13 +6,16 @@
 // - solid-start-devtools and solid-ssr-dashboard open on the Devtools tab, with the toolbar in the dock's frame and not
 //   over the page; Cmd+K opens its search there (and not the playground's Mod+K), Alt+Shift+D brings the tab back;
 //   a second preview tab, and a reload, keep one toolbar shown, the active tab's;
-// - nuxt-demo opens on it as well, with Nuxt DevTools' client in the dock and the page's own panel hidden;
 // - vue-demo opens on the Devtools tab too, with Vue DevTools' client in the dock showing the app's components and
 //   Pinia store, and the page's own DevTools button hidden;
 // - in the embed, the tab shows too, and after an edit (Vite reloads a start-mode page for it) the toolbar is back, on
-//   the page shown.
+//   the page shown;
+// - fixtures/nuxt-devtools (nuxt-demo with `@nuxt/devtools` ^4: Nuxt 4.7 no longer brings them) in the embed opens on
+//   it as well, with Nuxt DevTools 4's client in the dock, connected to the app, again after a reload of the page, and
+//   the page's own dock hidden; then the same with Nuxt 4.6.4, which brings DevTools 3.
 // Installs the examples from npm, so it isn't part of `test`.
 //   bun scripts/devtools-dock.ts
+//   ONLY_NUXT=1 bun scripts/devtools-dock.ts    # the Nuxt checks alone
 // Chrome: CHROME=<path to the binary>, else the usual install on macOS or Linux.
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -180,31 +183,23 @@ async function fullPlayground(page: Page) {
   });
   report("vue-demo: the page's own DevTools button is hidden", button === "none", button);
 
-  // Nuxt's devtools: their client in the dock's frame, handed the page's devtools host; the page's own panel hidden.
-  await page.goto(`${EDITOR}/?example=nuxt-demo`, { waitUntil: "domcontentloaded" });
-  s = await until(page, (s) => s.tabs.join() === "Devtools*,Console" && /Running/.test(s.status), 300_000);
-  report("nuxt-demo: the Devtools tab, forward", s.tabs.join() === "Devtools*,Console", s.tabs);
-  let nuxtClient = "";
-  for (let i = 0; i < 120 && !nuxtClient.includes("Nuxt DevTools"); i++) {
-    await Bun.sleep(1000);
-    const client = page.frames().find((f) => f.url().includes("/__nuxt_devtools__/client"));
-    nuxtClient = (await client?.evaluate(() => document.body.innerText).catch(() => "")) ?? "";
-  }
-  report("nuxt-demo: the dock shows Nuxt DevTools", nuxtClient.includes("Nuxt DevTools"), nuxtClient.slice(0, 80));
-  const nuxtPage = await (await page.$(".preview-frame:not([hidden])"))?.contentFrame();
-  const panel = await nuxtPage?.evaluate(() => {
-    const c = document.getElementById("nuxt-devtools-container");
-    return c ? getComputedStyle(c).display : "missing";
-  });
-  report("nuxt-demo: the page's own DevTools panel is hidden", panel === "none", panel);
   report("no page errors", errors.length === 0, errors.slice(0, 3).join(" | ") || "none");
 }
 
-// The embed: a host page on another origin, as solid-start.ts has it, with the example's files.
-const fixture = join(app, "examples/solid-start-devtools");
+// The embed: a host page on another origin, as solid-start.ts has it, with a project's files (one path per project).
 const walk = (dir: string): string[] =>
   readdirSync(dir).flatMap((name) => (name === "node_modules" ? [] : statSync(join(dir, name)).isDirectory() ? walk(join(dir, name)) : [join(dir, name)]));
-const files: Record<string, string> = Object.fromEntries(walk(fixture).map((p) => [relative(fixture, p), readFileSync(p, "utf8")]));
+const read = (dir: string): Record<string, string> => Object.fromEntries(walk(dir).map((p) => [relative(dir, p), readFileSync(p, "utf8")]));
+const files = read(join(app, "examples/solid-start-devtools"));
+const nuxt4 = read(join(app, "fixtures/nuxt-devtools"));
+const nuxt3Pkg = JSON.parse(nuxt4["package.json"]);
+delete nuxt3Pkg.dependencies["@nuxt/devtools"];
+nuxt3Pkg.dependencies.nuxt = "4.6.4";
+const projects: Record<string, Record<string, string>> = {
+  "/": files,
+  "/nuxt4": nuxt4,
+  "/nuxt3": { ...nuxt4, "package.json": JSON.stringify(nuxt3Pkg, null, 2) },
+};
 
 async function embed(page: Page) {
   await page.goto(`http://localhost:${HOST_PORT}/`);
@@ -227,6 +222,52 @@ async function embed(page: Page) {
   report("after an edit, the toolbar of the page shown", h1 === "Edited while the devtools watch" && s.shownIsActive && s.inFrame, { h1, reloaded: !same, shownIsActive: s.shownIsActive });
 }
 
+/** Nuxt's devtools in the embed: their client in the dock's frame, connected to the app's devtools host; the page's own panel hidden. */
+async function nuxtEmbed(page: Page, path: string, name: string) {
+  await page.goto(`http://localhost:${HOST_PORT}${path}`);
+  await page.waitForFunction(() => (window as any).events.includes("ready"), { timeout: 60_000 });
+  await page.evaluate(() => (window as any).rpc("install"));
+  void page.evaluate(() => (window as any).rpc("run")).catch(() => {});
+  const editor = page.frames().find((f) => f.url().startsWith(`${EDITOR}/embed`))!;
+  // Installs 600 packages first.
+  const s = await until(editor, (s) => s.tabs.join() === "Devtools*,Console" && /Running/.test(s.status), 900_000);
+  report(`${name}: the Devtools tab, forward`, s.tabs.join() === "Devtools*,Console", s);
+  // Connected: the client hooks into the host it gets (its `host:action:navigate`, in hookable's `_hooks`), and its
+  // overview shows the client's own data (its page load time, a number in ms or s, in any language).
+  const hooked = () =>
+    editor.evaluate(() => {
+      type Host = { hooks: { _hooks?: Record<string, unknown[] | undefined> } };
+      const page = document.querySelector<HTMLIFrameElement>("iframe.preview-frame:not([hidden])")?.contentWindow as (Window & { __NUXT_DEVTOOLS_HOST__?: Host }) | null | undefined;
+      return (page?.__NUXT_DEVTOOLS_HOST__?.hooks._hooks?.["host:action:navigate"]?.length ?? 0) > 0;
+    }).catch(() => false);
+  const connected = async () => {
+    let text = "";
+    let on = false;
+    for (let i = 0; i < 120; i++) {
+      const frame = page.frames().find((f) => f.url().includes("/__nuxt_devtools__/client"));
+      text = ((await frame?.evaluate(() => document.body.innerText).catch(() => "")) ?? "").replace(/\s+/g, " ");
+      on = /Nuxt DevTools/.test(text) && /\d\s?m?s\b/.test(text) && (await hooked());
+      if (on) break;
+      await Bun.sleep(1000);
+    }
+    return { on, text: text.slice(0, 160) };
+  };
+  let c = await connected();
+  report(`${name}: the dock shows Nuxt DevTools, connected to the app`, c.on, c.text);
+  if (!c.on) console.log(`  ${name}'s console, its end:`, ((await page.evaluate(() => ((window as any).out ?? []).join(""))) as string).slice(-3000));
+  const panel = await editor.evaluate(() => {
+    const doc = document.querySelector<HTMLIFrameElement>("iframe.preview-frame:not([hidden])")?.contentDocument;
+    const c = doc?.querySelector("#nuxt-devtools-container, devframes-dock-embedded");
+    return c ? `${c.localName}: ${getComputedStyle(c).display}` : "missing";
+  });
+  report(`${name}: the page's own DevTools panel is hidden`, / none$/.test(panel), panel);
+  // A reload brings another host; the dock's client gets it.
+  await editor.evaluate(() => document.querySelector<HTMLIFrameElement>("iframe.preview-frame:not([hidden])")?.contentWindow?.location.reload());
+  await Bun.sleep(3000);
+  c = await connected();
+  report(`${name}: after a reload of the page, connected to its new host`, c.on, c.text);
+}
+
 const vite = Bun.spawn(["bunx", "vite", "--port", String(PORT), "--strictPort"], {
   cwd: app,
   stdout: "pipe",
@@ -235,8 +276,10 @@ const vite = Bun.spawn(["bunx", "vite", "--port", String(PORT), "--strictPort"],
 });
 const host = Bun.serve({
   port: HOST_PORT,
-  fetch: () =>
-    new Response(
+  fetch: (req) => {
+    const files = projects[new URL(req.url).pathname];
+    if (!files) return new Response("not found", { status: 404 });
+    return new Response(
       `<!doctype html><body><iframe id="f" style="width:1400px;height:900px" src="${EDITOR}/embed?init=1&mode=full" allow="cross-origin-isolated"></iframe>
 <script>
   window.events = [];
@@ -251,11 +294,13 @@ const host = Bun.serve({
     if (d?.bunPlayground !== 1) return;
     if (typeof d.id === "number" && !d.event) { const p = pending.get(d.id); pending.delete(d.id); d.error !== undefined ? p.reject(new Error(d.error)) : p.resolve(d.result); return; }
     window.events.push(d.event);
+    if (d.event === "console") (window.out ??= []).push(d.data.text);
     if (d.event === "boot") window.rpc("init", { files });
   });
 </script>`,
       { headers: { "content-type": "text/html; charset=utf-8", "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Embedder-Policy": "credentialless" } },
-    ),
+    );
+  },
 });
 
 const profile = mkdtempSync(join(tmpdir(), "devtools-dock-"));
@@ -269,8 +314,12 @@ try {
   try {
     const page = await browser.newPage();
     await page.setViewport({ width: 1500, height: 950 });
-    await fullPlayground(page);
-    await embed(page);
+    if (!process.env.ONLY_NUXT) {
+      await fullPlayground(page);
+      await embed(page);
+    }
+    await nuxtEmbed(page, "/nuxt4", "Nuxt DevTools 4");
+    await nuxtEmbed(page, "/nuxt3", "Nuxt DevTools 3");
   } finally {
     await browser.close();
   }
