@@ -194,6 +194,9 @@ pub fn transpile_with(path: &[u8], source: &[u8], loader: Loader, flags: u32, re
                 if let Some(new) = resolve(record.path.text, kind) {
                     record.path.text = arena.alloc_slice_copy(&new);
                 }
+                // Since Bun 1.5 the printer keeps `with { type: "json" }` (and "css"), and a browser then wants the
+                // served file to be JSON (or CSS); the module server serves every file as a JavaScript module.
+                record.attributes = Default::default();
             }
         }
         let export_star = if flags & SYNC_ESM != 0 { export_star_line(&ast) } else { Vec::new() };

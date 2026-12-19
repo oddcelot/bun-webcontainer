@@ -382,6 +382,15 @@ if (spawnSync("bun", ["--version"]).status === 0) {
   }
   if (!fail) console.log("SOURCE_MAP: tokens map back to the source");
 }
+// A served module (transpile_resolve_c) leaves import attributes out, as the module server serves JSON and CSS as
+// JavaScript modules; Bun.Transpiler's output (transpile_flags_c) keeps them, as Bun 1.5 prints them.
+{
+  const src = 'import p from "./p.json" with { type: "json" };\nexport { default as s } from "./s.css" with { type: "css" };\nconsole.log(p);\n';
+  const served = call("transpile_resolve_c", "a.js", src, 0), kept = call("transpile_flags_c", "a.js", src, 8);
+  const ok = !served.startsWith("ERR") && !served.includes("with {") && served.includes('"./p.json"') && kept.split("with {").length === 3;
+  if (!ok) { fail++; console.log(`IMPORT_ATTRIBUTES: MISMATCH\n--- served\n${served}\n--- Bun.Transpiler\n${kept}`); }
+  else console.log("IMPORT_ATTRIBUTES: dropped from served modules, kept by Bun.Transpiler");
+}
 // Bun.markdown and Bun.XML.parse (apis-test.ts exits 1 on a mismatch).
 if (fail) process.exit(1);
 await import("./apis-test.ts");
