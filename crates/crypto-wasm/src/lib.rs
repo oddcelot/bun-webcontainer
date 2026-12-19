@@ -128,35 +128,27 @@ unsafe extern "C" {
 /// Random bytes from the host (`crypto.getRandomValues`).
 pub struct HostRng;
 
-impl rand_core::RngCore for HostRng {
-    fn next_u32(&mut self) -> u32 {
+// Infallible, so rand_core's blanket impls make it an `Rng` and a `CryptoRng` too. The key crates are built without
+// their `getrandom` features (Cargo.toml): nothing else draws randomness.
+impl rand_core::TryRng for HostRng {
+    type Error = core::convert::Infallible;
+
+    fn try_next_u32(&mut self) -> core::result::Result<u32, Self::Error> {
         let mut b = [0u8; 4];
-        self.fill_bytes(&mut b);
-        u32::from_le_bytes(b)
+        self.try_fill_bytes(&mut b)?;
+        Ok(u32::from_le_bytes(b))
     }
-    fn next_u64(&mut self) -> u64 {
+    fn try_next_u64(&mut self) -> core::result::Result<u64, Self::Error> {
         let mut b = [0u8; 8];
-        self.fill_bytes(&mut b);
-        u64::from_le_bytes(b)
+        self.try_fill_bytes(&mut b)?;
+        Ok(u64::from_le_bytes(b))
     }
-    fn fill_bytes(&mut self, dest: &mut [u8]) {
+    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> core::result::Result<(), Self::Error> {
         if !dest.is_empty() {
             unsafe { host_random(dest.as_mut_ptr(), dest.len()) }
         }
-    }
-    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> core::result::Result<(), rand_core::Error> {
-        self.fill_bytes(dest);
         Ok(())
     }
 }
 
-impl rand_core::CryptoRng for HostRng {}
-
-// rand_core's `std` feature (turned on by the key crates) pulls in getrandom, which has no wasm backend without a
-// browser's `js` glue; this one is the same host import.
-fn getrandom_host(dest: &mut [u8]) -> core::result::Result<(), getrandom::Error> {
-    rand_core::RngCore::fill_bytes(&mut HostRng, dest);
-    Ok(())
-}
-
-getrandom::register_custom_getrandom!(getrandom_host);
+impl rand_core::TryCryptoRng for HostRng {}
