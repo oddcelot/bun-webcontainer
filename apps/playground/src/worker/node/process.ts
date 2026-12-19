@@ -1,5 +1,5 @@
 import EventEmitter from "events";
-import { BUN_VERSION } from "../bunVersion";
+import { BUN_VERSION, NODE_ABI_VERSION, NODE_V8_VERSION, NODE_VERSION } from "../bunVersion";
 import { onTTYResize, WriteStream } from "./tty";
 
 /** `partial`: text that ends mid-line (no trailing newline), which the console keeps on its row for what comes next. */
@@ -104,13 +104,13 @@ const process: Record<string, any> = Object.assign(new EventEmitter(), {
   ppid: 0,
   platform: "linux",
   arch: "x64",
-  version: "v24.3.0",
-  versions: { node: "24.3.0", bun: `${BUN_VERSION}-browser`, v8: "13.6.233.10-node.18", uv: "1.51.0", modules: "137" },
+  version: `v${NODE_VERSION}`,
+  versions: { node: NODE_VERSION, bun: `${BUN_VERSION}-browser`, v8: NODE_V8_VERSION, uv: "1.48.0", modules: NODE_ABI_VERSION },
   release: { name: "node", lts: "Krypton" },
   // As on glibc Linux. A native package's loader (napi-rs) reads the libc here, and runs `ldd --version` when it can't.
   report: {
     excludeNetwork: false,
-    getReport: () => ({ header: { platform: "linux", arch: "x64", nodejsVersion: "v24.3.0", glibcVersionRuntime: "2.39", glibcVersionCompiler: "2.39" }, sharedObjects: [] as string[] }),
+    getReport: () => ({ header: { platform: "linux", arch: "x64", nodejsVersion: `v${NODE_VERSION}`, glibcVersionRuntime: "2.39", glibcVersionCompiler: "2.39" }, sharedObjects: [] as string[] }),
   },
   features: {},
   config: { variables: {} },

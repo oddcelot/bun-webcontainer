@@ -9,7 +9,7 @@ import type { VFS } from "@runbun/vfs";
 import { installPath, parseBunLock, resolutionKind, splitKey } from "./lockfile";
 import { DEFAULT_TRUSTED } from "./defaultTrusted";
 import { vfsWorkspaces } from "./workspaces";
-import { BUN_VERSION } from "./worker/bunVersion";
+import { BUN_VERSION, NODE_VERSION } from "./worker/bunVersion";
 
 type Log = (level: "log" | "error", text: string) => void;
 
@@ -101,7 +101,7 @@ function scriptEnv(event: string, script: string, dir: string, m: Manifest): Rec
     INIT_CWD: "/",
     PATH: [...bins, "/usr/local/bin", "/usr/bin", "/bin"].join(":"),
     npm_command: "install",
-    npm_config_user_agent: `bun/${BUN_VERSION} npm/? node/v24.3.0 browser wasm`,
+    npm_config_user_agent: `bun/${BUN_VERSION} npm/? node/v${NODE_VERSION} browser wasm`,
     npm_lifecycle_event: event,
     npm_lifecycle_script: script,
     npm_package_json: `/${dir ? `${dir}/` : ""}package.json`,

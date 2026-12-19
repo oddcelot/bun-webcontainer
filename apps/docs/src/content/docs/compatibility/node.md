@@ -39,7 +39,7 @@ Built-ins import with or without the `node:` prefix. Labels are explained on the
 | `os` | 🟡 Partial | Fixed values: Linux, x64, `/home/user` (in the project, but hidden in the file tree and left out of Share, zips and folders), `/tmp`, and Linux's `constants`. `cpus()` has one entry per core the browser reports, without model, speed or times; `networkInterfaces()` is empty. |
 | `path`, `path/posix`, `path/win32` | ✅ Works | POSIX only: `path.win32` and `path/win32` behave like POSIX. `matchesGlob` matches as `Bun.Glob` does. |
 | `perf_hooks` | 🟡 Partial | `performance`, `PerformanceObserver`. `monitorEventLoopDelay` reports zeros. |
-| `process` | 🟡 Partial | Reports Linux x64 and Node v24.3.0; the console is `stdin`, `stdout` and `stderr`, and exit works as in Bun. [Details](#process) |
+| `process` | 🟡 Partial | Reports Linux x64 and Node v26.12.1, as Bun 1.5 does; the console is `stdin`, `stdout` and `stderr`, and exit works as in Bun. [Details](#process) |
 | `punycode` | ✅ Works | |
 | `querystring` | ✅ Works | |
 | `readline`, `readline/promises` | 🟡 Partial | `createInterface`, `question` and `for await` work over `process.stdin`, with a terminal mode; no `completer`. [Details](#readline-readlinepromises) |
@@ -227,7 +227,7 @@ Works:
 
 Works:
 
-- Reports Linux x64 and Node v24.3.0.
+- Reports Linux x64 and Node v26.12.1 (`process.versions.modules` 147), as Bun 1.5 does.
 - `env`, `cwd`, `chdir`, `nextTick`, `hrtime`, `memoryUsage`, `uptime`, `getBuiltinModule` (`node:` and `bun:` modules, `undefined` for others).
 - `stdout`/`stderr` go to the console. `argv` is `["bun", entry]`.
 - `kill(pid, signal)` signals a child process or the program itself: a listener for the signal gets it, else the program ends by it (`SIGKILL` always ends a child).
