@@ -119,7 +119,8 @@ class RmTask {
   private async removeRoot(path: string, buf: string[]) {
     const { fs } = this.ctx;
     const abs = this.ctx.path(path);
-    const st = fs.stat(abs);
+    // shell_resolve_operand: an empty operand is ENOENT, not the working directory.
+    const st = path ? fs.stat(abs) : undefined;
     if (!st) {
       const code = missing(this.ctx, abs) ?? "ENOENT";
       if (code === "ENOENT" && this.opts.force) return this.deleted(buf, path);
@@ -221,7 +222,7 @@ export const rm: Command = async (ctx) => {
     const error = await new RmTask(ctx, opts).run(path);
     if (error) {
       failed = true;
-      await err(ctx, `rm: ${error.path}: ${error.message}\n`);
+      await err(ctx, error.path ? `rm: ${error.path}: ${error.message}\n` : `rm: ${error.message}\n`);
     }
   }
   return failed ? 1 : 0;

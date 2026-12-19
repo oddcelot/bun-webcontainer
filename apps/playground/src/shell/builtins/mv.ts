@@ -17,6 +17,8 @@ const abs = (ctx: CommandCtx, p: string) => ctx.path(p);
  */
 function rename(ctx: CommandCtx, src: string, dst: string) {
   const { fs } = ctx;
+  // An empty name is no file (not the working directory), as for renameat(2).
+  if (!src || !dst) throw new SysError("ENOENT", src);
   const from = abs(ctx, src);
   const to = abs(ctx, dst);
   const st = fs.stat(from);
@@ -46,7 +48,7 @@ function rename(ctx: CommandCtx, src: string, dst: string) {
 
 /** ShellMvBatchedTask::do_rename: `-n` leaves an existing destination alone (once the source is known to exist). */
 function doRename(ctx: CommandCtx, src: string, dst: string, noClobber: boolean) {
-  if (noClobber && ctx.fs.stat(abs(ctx, dst))) {
+  if (noClobber && dst && ctx.fs.stat(abs(ctx, dst))) {
     const from = abs(ctx, src);
     if (!ctx.fs.stat(from)) throw new SysError(missing(ctx, from) ?? "ENOENT", src);
     return;
@@ -71,7 +73,8 @@ function moveInDir(ctx: CommandCtx, target: string, src: string, noClobber: bool
   const base = basename(src);
   const shown = joinShown(target, base);
   try {
-    doRename(ctx, src, `${abs(ctx, target)}/${base}`, noClobber);
+    // A source named "", `.` or `..` has no name to take in the directory: renameat(2) gets "" (ENOENT).
+    doRename(ctx, src, base === "" || base === "." || base === ".." ? "" : `${abs(ctx, target)}/${base}`, noClobber);
   } catch (e) {
     const error = toSysError(e, shown);
     error.path = shown;
@@ -110,7 +113,7 @@ export const mv: Command = async (ctx) => {
   const target = args.at(-1)!;
   // ShellMvCheckTargetTask: open the target as a directory.
   const targetAbs = abs(ctx, target);
-  const st = ctx.fs.stat(targetAbs);
+  const st = target ? ctx.fs.stat(targetAbs) : undefined;
   let targetIsDir = false;
   if (st) targetIsDir = st.dir;
   else {
@@ -142,6 +145,6 @@ export const mv: Command = async (ctx) => {
       error ??= toSysError(e, target);
     }
   }
-  if (error) return fail(`mv: ${error.path}: ${error.message}\n`, error.errno);
+  if (error) return fail(error.path ? `mv: ${error.path}: ${error.message}\n` : `mv: ${error.message}\n`, error.errno);
   return 0;
 };

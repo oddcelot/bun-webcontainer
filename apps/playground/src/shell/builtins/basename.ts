@@ -2,9 +2,10 @@
 import type { Command } from "../interp";
 import { err, out } from "./util";
 
-const isSep = (c: string) => c === "/" || c === "\\";
+/** POSIX: `\` is part of a name (only Windows takes it as a separator). */
+const isSep = (c: string) => c === "/";
 
-/** bun_paths::resolve_path::basename: either slash separates, trailing ones are dropped, all slashes is `/`. */
+/** bun_paths::basename: trailing slashes are dropped, all slashes is `/`. */
 function basenameOf(path: string): string {
   if (!path) return "";
   let end = path.length - 1;

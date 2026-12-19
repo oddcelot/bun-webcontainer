@@ -59,7 +59,8 @@ const $ = createDollar({
   // Native programs the tests call: the browser has no processes, so those tests are skipped.
   commands: Object.fromEntries(
     // test_builder.ts's own bunExe() is process.execPath (node here).
-    ["/__native_bun__", process.execPath, "bun", "bash", "sh", "grep", "sed", "awk", "head", "tail", "wc", "sort", "uniq", "tr", "env", "printf", "node", "sleep", "onlyintool", "test", "[", "ln", "chmod", "chown"].map((name) => [
+    // `__native_bun__`: bunExe()'s basename, which tests run from $PATH.
+    ["/__native_bun__", "__native_bun__", process.execPath, "bun", "bash", "sh", "grep", "sed", "awk", "head", "tail", "wc", "sort", "uniq", "tr", "env", "printf", "node", "sleep", "onlyintool", "test", "[", "ln", "chmod", "chown"].map((name) => [
       name,
       async () => {
         throw new bunTest.SkipError(`runs the native ${name}`);
@@ -76,7 +77,8 @@ const $ = createDollar({
 (globalThis as any).Bun = {
   $,
   jest: () => bunTest,
-  file: (p: string) => ({
+  // A Blob of the file as it is now (`new Response(Bun.file(p))` reads that), whose own methods read it when called.
+  file: (p: string) => Object.assign(new Blob(nodeFs.stat(p)?.dir === false ? [readFileSync(p)] : []), {
     name: p,
     [Symbol.for("runbun.shell.filePath")]: p,
     text: async () => readFileSync(p, "utf8"),

@@ -1,10 +1,10 @@
 //! Bun's shell parser (`bun_shell_parser`) behind a pointer+length C ABI for wasm64.
 //!
 //! `shell_parse` takes the script as `Bun.$` builds it (`shell_body.rs` `shell_cmd_from_js`): template strings that
-//! need escaping are `\x08__bunstr_<i>\x08` references into `strings` (NUL-separated, as Bun forbids NUL in shell
-//! arguments), other JS values `\x08__bun_<i>\x08` references counted by `jsobjs`. The result (`result_ptr`,
-//! `result_len`) is a status byte, 0 then the AST as JSON (`json_fmt`, the shape `shellInternals.parse` prints) or 1
-//! then the error message Bun would throw.
+//! need escaping are `\x08__bunstr_<i>\x08` references into `strings` (each ended by a NUL, as Bun forbids NUL in shell
+//! arguments: a lone empty string is one NUL), other JS values `\x08__bun_<i>\x08` references counted by `jsobjs`.
+//! The result (`result_ptr`, `result_len`) is a status byte, 0 then the AST as JSON (`json_fmt`, the shape
+//! `shellInternals.parse` prints) or 1 then the error message Bun would throw.
 
 use std::alloc::{Layout, alloc as std_alloc, dealloc as std_dealloc};
 use std::cell::RefCell;
@@ -64,8 +64,10 @@ pub extern "C" fn result_len() -> usize {
 }
 
 fn parse(src: &[u8], strings: &[u8], jsobjs: u32) -> Result<String, Vec<u8>> {
-    let views: Vec<StringView<'_>> =
-        if strings.is_empty() { Vec::new() } else { strings.split(|&b| b == 0).map(StringView::borrow_utf8).collect() };
+    let views: Vec<StringView<'_>> = match strings.strip_suffix(&[0]) {
+        Some(strings) => strings.split(|&b| b == 0).map(StringView::borrow_utf8).collect(),
+        None => Vec::new(),
+    };
     let refs = StringView::as_strings(&views);
     let arena = bun_alloc::Arena::new();
     let lex = if src.is_ascii() {

@@ -89,6 +89,9 @@ function matchers(actual: any, not: boolean) {
     toBeGreaterThan: (n: number) => check(actual > n, () => `expected ${actual} > ${n}`),
     toBeGreaterThanOrEqual: (n: number) => check(actual >= n, () => `expected ${actual} >= ${n}`),
     toBeLessThan: (n: number) => check(actual < n, () => `expected ${actual} < ${n}`),
+    // Each of the expected properties, compared deeply (nested objects as a whole).
+    toMatchObject: (e: Record<string, unknown>) =>
+      check(actual != null && Object.entries(e).every(([k, v]) => isDeepStrictEqual(actual[k], v)), () => `expected ${str(actual)} to match ${JSON.stringify(e)}`),
     toHaveLength: (n: number) => check(actual?.length === n, () => `expected length ${n}, got ${actual?.length}`),
     toThrow: (e?: unknown) => {
       let threw: unknown;

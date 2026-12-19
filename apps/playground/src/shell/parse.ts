@@ -65,7 +65,8 @@ function instantiate(module: WebAssembly.Module): ShellWasm {
     parse(src) {
       const { script, strings, objs } = typeof src === "string" ? { script: src, strings: [], objs: [] } : src;
       const [sp, sl] = put(enc.encode(script));
-      const [tp, tl] = put(enc.encode(strings.join("\0")));
+      // Each string ended by a NUL, so a lone "" is one string (crates/shell-wasm).
+      const [tp, tl] = put(enc.encode(strings.map((s) => `${s}\0`).join("")));
       try {
         w.shell_parse(sp, sl, tp, tl, objs.length);
         return JSON.parse(result()) as Script;
@@ -129,8 +130,9 @@ export function templateSource(raw: readonly string[], values: readonly unknown[
       return;
     }
     if (v !== null && typeof v === "object") {
-      const raw = (v as { raw?: unknown }).raw;
-      if (raw) {
+      // An own `raw` that isn't undefined (Bun's get_own_truthy): `{ raw: "" }` adds nothing.
+      const raw = Object.hasOwn(v, "raw") ? (v as { raw?: unknown }).raw : undefined;
+      if (raw !== undefined) {
         const s = String(raw);
         if (s.includes("\0")) throw new TypeError(`The shell argument must be a string without null bytes. Received "${s}"`);
         out.script += s;

@@ -122,6 +122,9 @@ Work as in Bun:
 - Redirects (to files and to buffers)
 - `$VAR`, `$(…)`, `~`, `{a,b}` and `*`/`**` globs
 - `.text()`, `.json()`, `.lines()`, `.quiet()`, `.nothrow()`, `.cwd()`, `.env()`, `ShellError`, `$.escape` and `$.braces`
+- `< ${response}`: the command reads the Response's body as it goes; a command that doesn't run leaves it unused, and the rest is cancelled when the command ends. A used body throws `ERR_BODY_ALREADY_USED`
+- An empty argument (`${""}`) names no file: `mv`, `rm` and `ls` report "No such file or directory"
+- `which` prints `which: NAME not found` when its output is captured (`.quiet()`, `$(…)`), `NAME not found` otherwise
 
 Other commands run as child processes (see `Bun.spawn`), with their output in the pipeline; one that isn't there is `command not found`.
 

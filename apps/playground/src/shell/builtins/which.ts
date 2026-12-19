@@ -38,8 +38,10 @@ export const which: Command = async (ctx) => {
   for (const arg of args) {
     const found = search(ctx, arg);
     if (found === undefined) notFound = true;
-    // Bun's form for stdout on a terminal or a plain `$`; with `.quiet()` or in `$(…)` it says `which: NAME not found`.
-    if (!(await out(ctx, found !== undefined ? `${found}\n` : `${arg} not found\n`))) return 1;
+    // Bun's form for stdout on a file descriptor (a terminal, a pipe, a file, a plain `$`); output it keeps in memory
+    // (`.quiet()`, `$(…)`, `> ${buffer}`) says `which: NAME not found`.
+    const miss = ctx.stdout.memory ? `which: ${arg} not found\n` : `${arg} not found\n`;
+    if (!(await out(ctx, found !== undefined ? `${found}\n` : miss))) return 1;
   }
   return notFound ? 1 : 0;
 };
