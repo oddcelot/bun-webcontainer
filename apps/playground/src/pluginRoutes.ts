@@ -43,8 +43,15 @@ export function routesThroughPlugins(filters: PluginFilters | undefined, spec: s
   return filters.resolve.some((f) => f.ns === "file" && test(f, spec)) || filters.load.some((f) => f.ns === "file" && test(f, resolved));
 }
 
-/** The URL (under the VFS root) the worker's plugins serve `spec` imported from `importer` at. */
-export const pluginUrl = (importer: string, spec: string) => `__plugin/${encodeURIComponent(encodeURIComponent(importer))}/${encodeURIComponent(encodeURIComponent(spec))}`;
+/** How a module is imported, as onResolve's `args.kind` names it. */
+export type PluginImportKind = "import-statement" | "dynamic-import" | "require-call";
+
+/**
+ * The URL (under the VFS root) the worker's plugins serve `spec` imported from `importer` at; `/dynamic` after it for
+ * a literal `import()`, so the hooks see its kind.
+ */
+export const pluginUrl = (importer: string, spec: string, dynamic = false) =>
+  `__plugin/${encodeURIComponent(encodeURIComponent(importer))}/${encodeURIComponent(encodeURIComponent(spec))}${dynamic ? "/dynamic" : ""}`;
 
 /** What the worker answers for a module of its plugins (moduleServer.ts makes the module from it). */
 export type PluginAnswer =

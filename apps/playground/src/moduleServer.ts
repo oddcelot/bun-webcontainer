@@ -13,7 +13,7 @@ import { DATA_FILE, dataFormat, loadResolver, parseDataFile, resolve, type DataF
 import { dirname, isLazy, LazyMiss, norm, withLoaded, type VFS } from "@runbun/vfs";
 import hostNames, { version as hostVersion } from "virtual:host-package-names";
 import { builtinName, BUN_PACKAGE_ALIASES, exportNames, NODE_PREFIXED } from "./worker/node";
-import { pluginUrl, routesThroughPlugins, splitNamespace, type PluginAnswer, type PluginFilters } from "./pluginRoutes";
+import { pluginUrl, routesThroughPlugins, splitNamespace, type PluginAnswer, type PluginFilters, type PluginImportKind } from "./pluginRoutes";
 
 export type ModuleResponse = { status: number; body: string };
 
@@ -271,7 +271,7 @@ function resolveSpecifier(vfs: VFS, spec: string, dir: string, kind: ResolveKind
 function resolver(vfs: VFS, dir: string, importer?: string): Resolver {
   const url = specifierUrl(vfs, dir);
   // In the worker, what its runtime plugins take is theirs to serve (servePlugin).
-  if (importer !== undefined) return (spec) => (pluginRouted(vfs, spec, dir) ? `${VFS_ROOT}${pluginUrl(importer, spec)}` : url(spec));
+  if (importer !== undefined) return (spec, kind) => (pluginRouted(vfs, spec, dir) ? `${VFS_ROOT}${pluginUrl(importer, spec, kind === "dynamic")}` : url(spec));
   return (spec) => url(spec);
 }
 
@@ -631,7 +631,7 @@ export function pluginAnswered(reply: number, answer: PluginAnswer) {
 }
 
 /** Asks the worker's plugins for the module of `spec` imported from `importer` (worker/plugins.ts serve). */
-function askPlugins(importer: string, spec: string): Promise<PluginAnswer> {
+function askPlugins(importer: string, spec: string, kind: PluginImportKind): Promise<PluginAnswer> {
   const token = pluginToken;
   const post = token && pluginWorkers.get(token);
   if (!post) return Promise.resolve({ kind: "error", name: "ResolveMessage", message: `Cannot find package '${spec}' imported from ${importer}` });
@@ -642,7 +642,7 @@ function askPlugins(importer: string, spec: string): Promise<PluginAnswer> {
       clearTimeout(timer);
       resolve(answer);
     });
-    post({ type: "plugin-ask", token, id, importer, spec });
+    post({ type: "plugin-ask", token, id, importer, spec, kind });
   }).finally(() => pluginAsks.delete(id));
 }
 
@@ -651,8 +651,8 @@ function askPlugins(importer: string, spec: string): Promise<PluginAnswer> {
  * worker holds come from it; source is served as an ES module; a file no onLoad hook takes, as itself.
  */
 async function servePlugin(vfs: VFS, rawPath: string, onError: (msg: string) => void, worker: string): Promise<ModuleResponse> {
-  const [importer, spec] = rawPath.slice(9).split("/").map(decodeURIComponent);
-  const answer = await askPlugins(importer, spec);
+  const [importer, spec, dynamic] = rawPath.slice(9).split("/").map(decodeURIComponent);
+  const answer = await askPlugins(importer, spec, dynamic === "dynamic" ? "dynamic-import" : "import-statement");
   const q = JSON.stringify;
   if (answer.kind === "error") return { status: 200, body: `throw Object.assign(new Error(${q(answer.message)}), { name: ${q(answer.name)} });` };
   if (answer.kind === "file") {
@@ -669,7 +669,7 @@ export { ${named.map((n, i) => `__s${i} as ${q(n)}`).join(", ")} };` : ""}`,
     };
   }
   const { key, contents, dir, importer: self, file } = answer;
-  return serveModuleOnce(vfs, file, onError, "bun", worker, { key, url: `${VFS_ROOT}${pluginUrl(importer, spec)}`, contents, dir, importer: self });
+  return serveModuleOnce(vfs, file, onError, "bun", worker, { key, url: `${VFS_ROOT}${pluginUrl(importer, spec, dynamic === "dynamic")}`, contents, dir, importer: self });
 }
 
 /**

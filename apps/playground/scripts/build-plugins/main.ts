@@ -7,7 +7,7 @@ import type { BunPlugin } from "bun";
 const root = import.meta.dir;
 const src = `${root === "/" ? "" : root}/src`;
 /** Paths under the project as `./…`, so native Bun (a temp folder) and the playground print the same. */
-const prefix = new RegExp(`(^|[\\s"'(])${(root === "/" ? "/(?=[^/\\s])" : root.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&") + "/")}`, "g");
+const prefix = new RegExp(`(^|[\\s"'(])${(root === "/" ? "/(?=[^/\\s\"'])" : root.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&") + "/")}`, "g");
 const rel = (v: unknown): unknown =>
   typeof v === "string"
     ? v.replace(prefix, "$1./")

@@ -28,6 +28,27 @@ const notImplemented = (issue: number, feature: string) => () => {
   throw new TypeError(`${feature} is not implemented yet. See https://github.com/oven-sh/bun/issues/${issue}`);
 };
 const invalidArgs = (message: string) => Object.assign(new TypeError(message), { code: "ERR_INVALID_ARG_TYPE" });
+/** Node's validateString / validateObject message for `value`. */
+const received = (v: unknown) =>
+  v == null ? ` Received ${v}` : typeof v === "function" ? ` Received function ${v.name || "<anonymous>"}` : typeof v === "object" ? " Received an instance of " + (v.constructor?.name ?? "Object") : ` Received type ${typeof v} (${typeof v === "string" ? `'${v}'` : String(v)})`;
+const mustBe = (name: string, type: string, v: unknown) => invalidArgs(`The "${name}" argument must be of type ${type}.${received(v)}`);
+const IMPORT_KINDS = ["entry-point-run", "entry-point-build", "import-statement", "require-call", "dynamic-import", "require-resolve", "import-rule", "url-token", "internal", "html-manifest"];
+
+/**
+ * Bun 1.5's `build.resolve(path, options)` (async, so a bad argument rejects): its arguments are checked as Bun's are; resolving runs inside Bun's
+ * bundler (the other plugins' onResolve, then its resolver), which the wasm bundler doesn't offer plugins yet.
+ */
+async function buildResolve(path?: unknown, options: unknown = {}): Promise<never> {
+  if (typeof path !== "string") throw mustBe("path", "string", path);
+  if (options === null || typeof options !== "object" || Array.isArray(options)) throw mustBe("options", "object", options);
+  const { importer = "", namespace = "", resolveDir = "", kind, with: attributes = {} } = options as Record<string, unknown>;
+  for (const [name, v] of [["importer", importer], ["namespace", namespace], ["resolveDir", resolveDir]] as const)
+    if (typeof v !== "string") throw mustBe(`options.${name}`, "string", v);
+  if (attributes === null || typeof attributes !== "object" || Array.isArray(attributes)) throw mustBe("options.with", "object", attributes);
+  if (!IMPORT_KINDS.includes((kind === "entry-point" ? "entry-point-build" : kind) as string))
+    throw Object.assign(new TypeError(`The property 'options.kind' must be a kind of import, such as "import-statement". Received ${typeof kind === "string" ? `'${kind}'` : String(kind)}`), { code: "ERR_INVALID_ARG_VALUE" });
+  throw new TypeError("build.resolve() is not supported in the browser yet: the bundler doesn't let plugins call its resolver");
+}
 
 /** The answer bytes (layout: plugins.rs). */
 const noMatch = new Uint8Array([0]);
@@ -82,7 +103,7 @@ export class BuildPlugins {
       if (!(filter instanceof RegExp)) throw new TypeError("filter must be a RegExp");
       if (namespace && typeof namespace !== "string") throw new TypeError("namespace must be a string");
       if (((namespace as string | undefined)?.length ?? 0) === 0) namespace = "file";
-      if (!/^([/$a-zA-Z0-9_\\-]+)$/.test(namespace as string)) throw new TypeError("namespace can only contain $a-zA-Z0-9_\\-");
+      if (!/^([/@a-zA-Z0-9_\\-]+)$/.test(namespace as string)) throw new TypeError('namespace can only contain letters, digits, "/", "@", "_" and "-"');
       const list = map.get(namespace as string);
       if (list) list.push([filter, callback as Hook[1]]);
       else map.set(namespace as string, [[filter, callback as Hook[1]]]);
@@ -117,7 +138,7 @@ export class BuildPlugins {
         }
         return this;
       },
-      resolve: notImplemented(2771, "build.resolve()"),
+      resolve: buildResolve,
       module: () => {
         throw new TypeError("module() is not supported in Bun.build() yet. Only via Bun.plugin() at runtime");
       },
@@ -183,7 +204,8 @@ export class BuildPlugins {
   resolve(specifier: string, namespace: string, importer: string, kind: string): MaybePromise<Uint8Array> {
     const hooks = this.onResolve.get(namespace);
     if (!hooks) return noMatch;
-    const args = { path: specifier, importer, namespace, resolveDir: namespace === "file" ? dirname(importer) : undefined, kind };
+    // `with`: the import's attributes, which the wasm bundler doesn't pass on (Bun 1.5 gives `{}` for none).
+    const args = { path: specifier, importer, namespace, resolveDir: namespace === "file" ? dirname(importer) : undefined, kind, with: {} };
     return this.chain(hooks, specifier, args, (result) => {
       let { path, namespace: userNamespace = namespace, external } = result as { path?: unknown; namespace?: unknown; external?: unknown };
       if (path !== undefined && typeof path !== "string") throw new TypeError("onResolve plugins 'path' field must be a string if provided");
@@ -198,8 +220,8 @@ export class BuildPlugins {
           throw new TypeError('onResolve plugin "path" must be absolute when the namespace is "file"');
         if (userNamespace === "dataurl" && !path.startsWith("data:"))
           throw new TypeError('onResolve plugin "path" must start with "data:" when the namespace is "dataurl"');
-        if (userNamespace && userNamespace !== "file" && !this.onLoad.has(userNamespace as string))
-          throw new TypeError(`Expected onLoad plugin for namespace ${userNamespace} to exist`);
+        if (userNamespace && userNamespace !== "file" && userNamespace !== "dataurl" && !this.onLoad.has(userNamespace as string))
+          throw new TypeError(`onResolve() returned the namespace "${userNamespace}", but no onLoad() callback handles that namespace`);
       }
       const p = enc.encode(path);
       const ns = enc.encode(userNamespace as string);
@@ -237,7 +259,7 @@ export class BuildPlugins {
         throw new TypeError('onLoad plugins must return an object with "contents" as a string or Uint8Array');
       if (typeof loader !== "string") throw new TypeError('onLoad plugins must return an object with "loader" as a string');
       const id = LOADERS.indexOf(loader);
-      if (id < 0) throw new TypeError(`Loader ${loader} is not supported.`);
+      if (id < 0) throw new TypeError(`onLoad() returned the loader "${loader}", which is not supported`);
       const bytes =
         typeof contents === "string" ? enc.encode(contents) : new Uint8Array(contents.buffer, contents.byteOffset, contents.byteLength);
       const out = new Uint8Array(2 + bytes.length);

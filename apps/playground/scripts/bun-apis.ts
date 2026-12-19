@@ -17,10 +17,7 @@ const HOST_PORT = Number(process.env.HOST_PORT ?? 5561);
 const EDITOR = `http://localhost:${PORT}`;
 
 /** Lines where the playground prints something else on purpose: label -> [native Bun, playground]. */
-const DIFFERENT: Record<string, [string, string]> = {
-  // Bun 1.4.4 runs a plugin's "json" (and "toml") contents as JavaScript; the playground parses them as the loader says.
-  json2: ["threw SyntaxError Unexpected token ':'", '{"a":[1,2]}'],
-};
+const DIFFERENT: Record<string, [string, string]> = {};
 const labelOf = (line: string) => line.slice(0, line.indexOf(": "));
 
 const files: Record<string, string> = {};

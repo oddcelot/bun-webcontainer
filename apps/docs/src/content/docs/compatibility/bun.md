@@ -56,7 +56,7 @@ Reported version: `Bun.version` is `1.5.0-browser`. Labels are explained on the 
 | `Bun.markdown` | ✅ Works | Bun's Markdown parser and renderers as wasm: `html`, `ansi`, `render` and `react`. [Details](#bunmarkdown) |
 | `Bun.Cookie`, `Bun.CookieMap` | ✅ Works | A port of Bun's: parsing, `set`/`delete`/`get`, `toSetCookieHeaders`, `toJSON`, iteration, `serialize`, with Bun's validation and errors. Route handlers get one as [`req.cookies`](#bunserve). |
 | `Bun.FileSystemRouter` | ✅ Works | A port of Bun's router over the project's files, with `match()` and `reload()`. [Details](#bunfilesystemrouter) |
-| `Bun.plugin` | 🟡 Partial | Runtime plugins with `onResolve` and `onLoad`; register them in a preload file. No `xml` or `md` loader. [Details](#bunplugin) |
+| `Bun.plugin` | 🟡 Partial | Runtime plugins with `onResolve` and `onLoad`; register them in a preload file. No `css`, `xml` or `md` loader. [Details](#bunplugin) |
 | `Bun.mmap` | ❌ Missing | |
 | `HTMLRewriter` | 🟡 Partial | Bun's own `lol-html` as wasm, loaded on first use. A string or buffer handler can't return a promise. [Details](#htmlrewriter) |
 
@@ -300,9 +300,10 @@ Runtime plugins for the program's imports and requires.
 
 Supported:
 
-- `onResolve` and `onLoad` with `filter` and `namespace` (async hooks and `setup` too)
+- `onResolve` and `onLoad` with `filter` and `namespace` (async hooks and `setup` too); `onResolve` gets `path`, `importer`, `namespace`, `resolveDir` and `kind`, as in Bun 1.5
+- an `onLoad` that returns nothing leaves the file to load as usual
 - `build.module`
-- the `js`, `jsx`, `ts`, `tsx`, `object`, `json`, `toml` and `yaml` loaders
+- the `js`, `jsx`, `ts`, `tsx`, `object`, `json`, `jsonc`, `json5`, `toml`, `yaml` and `text` loaders
 - `Bun.plugin.clearAll()`, with Bun's errors (an async hook under `require()` throws as in Bun)
 
 As in Bun, a plugin applies to what is imported after it is registered, and a preloaded one to the program's entry file too. So either:
@@ -310,7 +311,7 @@ As in Bun, a plugin applies to what is imported after it is registered, and a pr
 - register it in a file `bunfig.toml`'s `preload` names, or `bun --preload <file>` (`-r`) on the command line (in the working directory, as in Bun: `preload` runs before a program's entry, then the command line's; with `bun run`, `bunfig.toml`'s replace those, as in Bun 1.5); `[test] preload` runs before `bun test`'s files; Web Workers and `worker_threads` get neither, or
 - import the plugin's users with `import()` or from a module loaded after it.
 
-Not supported: no `xml` or `md` loader.
+Not supported: no `css`, `xml` or `md` loader.
 
 ### `HTMLRewriter`
 Bun's own `lol-html` (`HTMLRewriter` is a global, as in Bun), compiled to wasm and loaded on first use.

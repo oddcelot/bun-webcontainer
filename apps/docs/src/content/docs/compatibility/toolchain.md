@@ -395,6 +395,7 @@ console.log(pc.red("invalid:"), User.safeParse({ name: "Ada", age: "old" }).succ
   The bundler waits for each hook in place. Without JSPI, only hooks that answer synchronously work.
 
   </details>
+- 🟡 `onResolve`'s `with` is always `{}`: import attributes don't reach plugins. `build.resolve()` (Bun 1.5) checks its arguments as Bun does, then rejects: plugins can't call the bundler's resolver yet. No `pluginData` or `suffix`
 - ❌ `onLoad`'s `.defer()` throws: hooks run one at a time, so there are no other files to wait for. No `onBeforeParse` (native plugins)
 
 The first run downloads the bundler:

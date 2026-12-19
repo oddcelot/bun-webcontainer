@@ -239,9 +239,21 @@ fn run(
     let event_loop: &'static bun_event_loop::AnyEventLoop = Box::leak(Box::new(bun_event_loop::AnyEventLoop::init()));
     let no_analysis: Option<fn(&mut bun_bundler::bundle_v2::DependenciesScannerResult<'_, '_>) -> Result<(), bun_bundler::Error>> = None;
     let built = BundleV2::generate_from_cli(t, arena, event_loop, &mut reachable, &mut dur, &mut size, no_analysis)?;
-    Ok(built
-        .output_files
-        .iter()
+    let files = &built.output_files;
+    // As `Bun.build` lists them (js_bundle_completion_task.rs): the source maps of stylesheets go last.
+    let mut css_map = vec![false; files.len()];
+    for f in files.iter() {
+        if f.source_map_index != u32::MAX && f.loader.is_css() {
+            if let Some(m) = css_map.get_mut(f.source_map_index as usize) {
+                *m = true;
+            }
+        }
+    }
+    let (css_maps, others): (Vec<usize>, Vec<usize>) = (0..files.len()).partition(|&i| css_map[i]);
+    Ok(others
+        .into_iter()
+        .chain(css_maps)
+        .map(|i| &files[i])
         .map(|f| {
             use bun_bundler::output_file::Value;
             let (contents, value) = match &f.value {
