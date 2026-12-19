@@ -65,6 +65,9 @@ function printAll(all: typeof cases, write: (s: string) => void, log: (...a: unk
     console.group();
     console.info([1, { b: 2 }], "s");
     console.groupEnd();
+    console.groupCollapsed("C");
+    console.log("in collapsed");
+    console.groupEnd();
     console.groupEnd();
     console.dir({ a: { b: { c: 1 } } }, { depth: 0 });
     console.dir("s");

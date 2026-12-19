@@ -72,7 +72,7 @@ export function table(data: object, properties?: string[], depth = 0): string {
 /**
  * Forwards the global console to the playground's console pane (`emit`), keeping the browser's own output. Values
  * print in Bun's format (inspect.ts), without colors since stdout isn't a TTY. Quirks follow Bun's: `group` indents
- * formatted values but not the lines inside a string and `groupCollapsed` doesn't indent; `table`, `count` and
+ * formatted values but not the lines inside a string, and `groupCollapsed` indents as `group` does (Bun 1.5); `table`, `count` and
  * `time*` aren't indented; unknown `countReset`/`timeEnd` labels are ignored.
  * `frame` rewrites a stack frame's location (`console.trace` and printed errors); `source` gives the file text for an
  * error's source preview (see setFrameMapper).
@@ -146,6 +146,7 @@ export function installConsole(emit: Emit, frame: (line: string) => string, sour
   });
   wrap("groupCollapsed", (...labels) => {
     if (labels.length) emit("log", out(labels));
+    depth++;
   });
   wrap("groupEnd", () => void (depth = Math.max(0, depth - 1)));
 
