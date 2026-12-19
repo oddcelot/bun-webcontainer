@@ -326,7 +326,9 @@ try {
 
   // ---- twins: the same command on two copies of a project, ours vs native git ---------------------------------------
   const ids = { GIT_AUTHOR_NAME: "Ada", GIT_AUTHOR_EMAIL: "ada@example.com", GIT_COMMITTER_NAME: "Ada", GIT_COMMITTER_EMAIL: "ada@example.com" };
-  const natEnv = { ...process.env, ...ids, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null", LC_ALL: "C", GIT_PAGER: "cat" };
+  // an editor that leaves the message as it is (git's no-op `:`), as ours behaves: left to the caller's environment,
+  // `tag -a` without -m can open vi and wait for a terminal that isn't there
+  const natEnv = { ...process.env, ...ids, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null", LC_ALL: "C", GIT_PAGER: "cat", GIT_EDITOR: ":" };
   const A = join(tmp, "twin-a");
   const B = join(tmp, "twin-b");
   // HEAD: its id; for new commits (whose time and zone differ) their tree, parents, author and message
