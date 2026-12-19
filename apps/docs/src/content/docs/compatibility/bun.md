@@ -47,7 +47,7 @@ Reported version: `Bun.version` is `1.5.0-browser`. Labels are explained on the 
 | `Bun.sql`, `SQL` | 🟡 Partial | Postgres runs in the tab on PGlite, kept in the project's browser storage. One connection; no network databases. [Details](#bunsql-sql) |
 | `Bun.redis` | ❌ Missing | It speaks Redis's TCP protocol, which a browser can't open. |
 | `Bun.connect`, `Bun.listen`, `Bun.udpSocket`, `Bun.dns` | ❌ Missing | No raw sockets in the browser. |
-| `Bun.gzipSync`, `Bun.gunzipSync`, `Bun.deflateSync`, `Bun.inflateSync` | 🟡 Partial | `level` is the only option read. Deflate is raw, as in Bun. |
+| `Bun.gzipSync`, `Bun.gunzipSync`, `Bun.deflateSync`, `Bun.inflateSync` | 🟡 Partial | `level` is the only option read. Deflate is raw, as in Bun. Compressed bytes can differ from Bun's but decompress anywhere. |
 | `Bun.zstdCompress`, `Bun.zstdCompressSync`, `Bun.zstdDecompress`, `Bun.zstdDecompressSync` | ✅ Works | A pure-Rust zstd as wasm. Output bytes can differ from Bun's, but each side decompresses the other's. [Details](#bunzstdcompress-bunzstdcompresssync-bunzstddecompress-bunzstddecompresssync) |
 | `Bun.YAML`, `Bun.TOML` | ✅ Works | `parse` is Bun's own parser as wasm, with Bun's values and errors. `stringify` gives Bun's output. [Details](#bunyaml-buntoml) |
 | `Bun.JSONC`, `Bun.JSON5` | ✅ Works | Bun's own parsers as wasm, with Bun's errors. No `JSONC.stringify`, as in Bun. [Details](#bunjsonc-bunjson5) |
@@ -58,6 +58,8 @@ Reported version: `Bun.version` is `1.5.0-browser`. Labels are explained on the 
 | `Bun.FileSystemRouter` | ✅ Works | A port of Bun's router over the project's files, with `match()` and `reload()`. [Details](#bunfilesystemrouter) |
 | `Bun.plugin` | 🟡 Partial | Runtime plugins with `onResolve` and `onLoad`; register them in a preload file. No `css`, `xml` or `md` loader. [Details](#bunplugin) |
 | `Bun.mmap` | ❌ Missing | |
+| `Bun.Archive`, `Bun.diff`, `Bun.Image` | ❌ Missing | Not in the playground yet. |
+| `Bun.FetchSession`, `Bun.ModuleGraph` | ❌ Missing | |
 | `HTMLRewriter` | 🟡 Partial | Bun's own `lol-html` as wasm, loaded on first use. A string or buffer handler can't return a promise. [Details](#htmlrewriter) |
 
 Try a few of them:
@@ -260,7 +262,7 @@ Differences:
 ### `Bun.zstdCompress`, `Bun.zstdCompressSync`, `Bun.zstdDecompress`, `Bun.zstdDecompressSync`
 - A pure-Rust zstd (WebAssembly, loaded on the first call): `level` 1 to 22, several frames and skippable frames, Bun's `ERR_ZSTD` errors for bad input.
 - The compressed bytes can differ from Bun's (another encoder), but each side decompresses the other's.
-- `CompressionStream` and `DecompressionStream` take `"zstd"` and `"brotli"` too.
+- `CompressionStream` and `DecompressionStream` take `"zstd"` and `"brotli"` too. `CompressionStream`'s `level` option (Bun 1.5) is ignored.
 
 ### `Bun.YAML`, `Bun.TOML`
 - `parse` is Bun's own YAML and TOML parser (`bun_parsers`, as wasm), with Bun's values and errors.
@@ -338,7 +340,7 @@ Servers answer requests from the [preview](/playground/preview/), not from the n
 | `server.url`, `port`, `hostname` | ✅ Works | `port: 0` picks a port from 40001. |
 | A port in use | ✅ Works | Throws Bun's `EADDRINUSE` error for a port the program or its children already serve. [Details](#a-port-in-use) |
 | `export default { fetch }` | ✅ Works | Served automatically, as in Bun (Hono, Elysia). |
-| Streaming responses, Server-Sent Events | ✅ Works | The head goes out with the stream's first chunk, as from Bun. [Details](#streaming-responses-server-sent-events) |
+| Streaming responses, Server-Sent Events | ✅ Works | The head goes out once the handler returns, with what the stream has ready, as from Bun 1.5. [Details](#streaming-responses-server-sent-events) |
 | Response headers | ✅ Works | Adds what Bun adds: `content-length` for known lengths and default content types. No `etag` on static routes. [Details](#response-headers) |
 | `req.cookies` | ✅ Works | A `Bun.CookieMap` in `routes` handlers; changes go out as Set-Cookie headers. [Details](#reqcookies) |
 | Cookies | ✅ Works | Kept in the browser's own cookie store under the preview's path, visible to `document.cookie` and DevTools. [Details](#cookies) |
@@ -410,7 +412,7 @@ The rest of the table rows above, in the same order.
 - Two processes that start a server on the same port at the same moment can both get it; the preview then goes to the one started first.
 
 ### Streaming responses, Server-Sent Events
-- The head goes out with the stream's first chunk (or its end), as from Bun: until then the client waits.
+- As from Bun 1.5, the head goes out once the handler's microtasks have run, with what the stream has ready then; the rest follows as it comes.
 - A stream that fails before then drops the connection, so a `fetch` from the program rejects (`ECONNRESET`) and the preview page gets a network error.
 - A later failure ends the body with that error.
 - An HTML page streams into the preview as well: a server-rendered page sent in parts (streamed SSR) shows in parts.
@@ -511,6 +513,7 @@ Differs from Bun:
 
 ### `bun:test`
 
+- ❌ Not yet Bun 1.5's Vitest support: `import … from "vitest"` (or `@jest/globals`) doesn't load, test globals without an import aren't there, top-level `vi.mock`/`jest.mock` aren't hoisted, and `vi` has a part of Bun's functions (no fixtures, `expect.soft`/`poll`, `stubEnv`/`stubGlobal`, DOM environments). Import from `bun:test`.
 - ✅ `test`/`it`/`describe` with `.skip`, `.only`, `.todo`, `.each`, `.if`, `.skipIf`, `.todoIf`, `.failing` (passes when the test throws, fails with Bun's message when it doesn't), and `.concurrent`/`.serial` (accepted; tests run one after another)
 - ✅ `beforeAll`, `beforeEach`, `afterEach`, `afterAll`, `setDefaultTimeout`. As in Bun, a `beforeAll` or `afterAll` that throws fails as a test of its own, `<describe> > (unnamed)`; after a failed `beforeAll` the rest of its `describe` doesn't run, its `afterAll` hooks do. A `beforeEach` that throws fails the test, and its `afterEach` hooks still run
 - ✅ `bunfig.toml`'s `[test] preload`: run once before the test files (a runtime plugin it registers serves their imports); its hooks are global, as in Bun (`beforeEach`/`afterEach` around every test, `beforeAll`/`afterAll` once). The top-level `preload` is for runs, not `bun test`, as in Bun 1.5
@@ -520,7 +523,7 @@ Differs from Bun:
 - ✅ Fake timers: `jest.useFakeTimers()` (also `{ now }`) and `useRealTimers`, `advanceTimersByTime`, `advanceTimersToNextTimer`, `runOnlyPendingTimers`, `runAllTimers`, `clearAllTimers`, `getTimerCount`, `isFakeTimers` and `now`, on `jest` and `vi`.
   - `setTimeout`, `setInterval`, `Date` and `Bun.sleep` run on the fake clock; `setImmediate`, `process.nextTick` and `performance.now` stay real.
   - As in Bun, the timers stay faked into the next test until `useRealTimers()`.
-  - `runAllTimers` stops with an error after 100000 timers (Bun loops on an interval nothing clears).
+  - `runAllTimers` stops with an error after 100000 timers, as Bun does (an interval nothing clears).
 - ✅ `setSystemTime(date | ms)` from `bun:test` or `jest`: `Date` is frozen at that time (or moves from it with fake timers); no argument restores the real time
 - ✅ Snapshots: `toMatchSnapshot` (with a hint and property matchers) writes `__snapshots__/<file>.snap` in the project in Bun's format, byte for byte, and `toMatchInlineSnapshot` compares and fills in the call's snapshot in the test file.
   - New snapshots are written unless the `CI` environment variable is set (in `runbun.json`'s `env`), where they fail as in Bun; `bun test -u` (`--update-snapshots`) rewrites the ones that differ.

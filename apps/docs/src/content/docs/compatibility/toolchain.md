@@ -90,7 +90,7 @@ The service loads with the first TypeScript file you open (~2.2 MB compressed, B
 
 ### `bun check`
 
-Type `bun check` in the console to run Bun's own type checker (TypeScript 7.0 ported into Bun, compiled to WebAssembly). It prints what Bun prints: the errors with the lines in question, then a summary.
+Type `bun check` in the console to run Bun's own type checker (TypeScript 7.1 ported into Bun, compiled to WebAssembly). It prints what Bun prints: the errors with the lines in question, then a summary.
 
 It reads the project like Bun reads the disk. It loads the first time (~3.3 MB compressed) and takes a fraction of a second on a small project.
 
@@ -128,8 +128,9 @@ Use **Format** (top right of the code, on hover) or <kbd>Shift</kbd>+<kbd>Alt</k
 - ✅ The editor's Format is one undoable edit, and the cursor stays where the text didn't change
 - 🟡 In a folder, files that `.prettierignore` lists count as unchanged instead of being left out of the count
 - ❌ Configs written in JavaScript (`prettier.config.js`) and Prettier plugins
-- ❌ No import sorting or Tailwind class sorting
-- ❌ No `--staged` or `--changed` (no git)
+- ✅ Import sorting, as in Bun
+- ❌ No Tailwind class sorting
+- ❌ No `--staged` or `--changed`
 
 ## Module resolution
 
@@ -150,7 +151,7 @@ Bun's own resolver, compiled to WebAssembly (~900 KB, loaded with the first modu
 - ✅ Markdown imports (`.md`, `.markdown`) with Bun's renderer, as Bun has them: the HTML is the default export; `require` returns the module's namespace
 - ✅ CSS imported from code that goes through an HTML import (bundled), or through Vite
 - <details>
-  <summary>✅ <strong>CSS from server code</strong>: <code>import "./x.css"</code> (also <code>.module.css</code>) is <code>{}</code>, as in Bun's runtime.</summary>
+  <summary>🟡 <strong>CSS from server code</strong>: <code>import "./x.css"</code> is <code>{}</code>, as in Bun's runtime; a <code>.module.css</code> is <code>{}</code> too, where Bun 1.5 gives its class names.</summary>
 
   In a page served without bundling, it is linked as a stylesheet and CSS module class names map to themselves.
 
@@ -211,15 +212,15 @@ Bun's CommonJS rules, `require` and `createRequire` work in modules and in pages
   </details>
 - ✅ `require.resolve`, `require.cache` (deleting an entry loads the file again), `require.main`
 - <details>
-  <summary>🟡 <strong>Strict mode</strong>: it follows the file, as in Bun; a function's own <code>"use strict"</code> in a sloppy file stays strict here.</summary>
+  <summary>✅ <strong>Strict mode</strong>: it follows the file, as in Bun.</summary>
 
-  A CommonJS file (TypeScript too) that starts with `"use strict"` runs strict, one without it sloppy. Bun's transpiler also drops a function's own `"use strict"` in a sloppy file, so in Bun that function runs sloppy; the playground runs plain JavaScript as written, where it stays strict.
+  A CommonJS file (TypeScript too) that starts with `"use strict"` runs strict, one without it sloppy. A function's own `"use strict"` in a sloppy file keeps that function strict, as in Bun 1.5.
 
   </details>
 - <details>
-  <summary>✅ <strong>CommonJS with JSX, decorators and <code>using</code></strong>: the playground's extra; Bun's runtime fails on such a file with a SyntaxError.</summary>
+  <summary>✅ <strong>CommonJS with JSX, decorators and <code>using</code></strong>, as in Bun 1.5.</summary>
 
-  CommonJS in TypeScript or JSX, required or imported, may use the automatic JSX runtime, legacy decorators and `using`: the imports the transpiler adds for them become requires (an ES module that `require()` loads gets them too). Bun's runtime fails on such a file (a SyntaxError); this is the playground's extra.
+  CommonJS in TypeScript or JSX, required or imported, may use the automatic JSX runtime, legacy decorators and `using`: the imports the transpiler adds for them become requires (an ES module that `require()` loads gets them too). Bun 1.5 runs such a file too.
 
   </details>
 - <details>

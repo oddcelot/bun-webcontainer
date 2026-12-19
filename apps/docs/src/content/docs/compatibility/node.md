@@ -168,7 +168,7 @@ Not supported:
 
 Works as in Bun 1.5: channels, `subscribe`, `bindStore`/`runStores` with `AsyncLocalStorage`, `tracingChannel` (`traceSync`, `tracePromise`, `traceCallback`; nothing is traced while no channel has subscribers, and `tracePromise` returns the function's own result), and `boundedChannel` (`BoundedChannel`, `withScope`, `Channel#withStoreScope`).
 
-The `http` client publishes what Bun's does: `http.client.request.created`, `.start`, `.error` and `http.client.response.finish`. `fetch()` publishes `undici:request:create` (headers a subscriber adds with `addHeader` are sent), `bodySent`, `headers`, `trailers` and `error`. Like Bun, the `http` server publishes nothing.
+The `http` client publishes what Bun's does: `http.client.request.created`, `.start`, `.error` and `http.client.response.finish`. `fetch()` publishes `undici:request:create` (headers a subscriber adds with `addHeader` are sent), `bodySent`, `headers`, `trailers` and `error`. Bun 1.5 also publishes on its own channels (`http.server.*`, `net.*`, `module.*`, `console.*`, `child_process`, `worker_threads`, `sqlite.db.query`); the playground doesn't yet.
 
 Differs from Bun:
 
