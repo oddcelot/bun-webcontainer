@@ -372,9 +372,11 @@ tasks:
     # `bun install` beyond the registry end to end (scripts/install-sources.ts): `file:` folders and tarballs, `link:`, a
     # GitHub dependency, patchedDependencies and lifecycle scripts install in the embed in headless Chrome; the scripts'
     # output, the program's, bun.lock, `bun pm untrusted`/`trust` and `bun patch --commit` match native Bun's. Needs
-    # Chrome, registry.npmjs.org and codeload.github.com, so it isn't part of `test`.
+    # Chrome, registry.npmjs.org and codeload.github.com, so it isn't part of `test`. The node toolchain: the trusted
+    # dependency's postinstall runs `node` in a temp dir, outside this repo's .prototools; PROTO_NODE_VERSION keeps proto's
+    # shim on the pinned node there instead of the global default (if that isn't installed, the native install fails).
     command: 'bun scripts/install-sources.ts'
-    toolchains: ['bun']
+    toolchains: ['bun', 'node']
     options:
       cache: false
   test-esm-require:

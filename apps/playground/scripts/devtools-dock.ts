@@ -89,6 +89,8 @@ async function typeFile(page: Page, text: string) {
 async function fullPlayground(page: Page) {
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(String(e)));
+  // Out of zen mode (on by default), which leaves the header's Debug button out.
+  await page.evaluateOnNewDocument(() => localStorage.setItem("runbun:zen", "off"));
   // A project without the devtools: the console alone, then the debugger's tab.
   await page.goto(`${EDITOR}/?example=demo`, { waitUntil: "domcontentloaded" });
   let s = await until(page, (s) => /^Running/.test(s.status), 120_000);

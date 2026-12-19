@@ -141,7 +141,10 @@ try {
   write("package.json", JSON.stringify(pkg, null, 2));
   const sh = (cmd: string[], cwd = nativeDir) => {
     const r = Bun.spawnSync(cmd, { cwd, env, stderr: "pipe" });
-    return (r.stdout.toString() + r.stderr.toString()).split("\n");
+    const out = r.stdout.toString() + r.stderr.toString();
+    // A failed native install saves no bun.lock: say why rather than fail reading it.
+    if (r.exitCode && cmd[1] === "install") throw new Error(`native \`bun install\` exited with ${r.exitCode}:\n${out}`);
+    return out.split("\n");
   };
   sh(["bun", "make-tgz.ts"]);
   sh(["bun", "link"], join(nativeDir, "linked"));
