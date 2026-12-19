@@ -31,6 +31,10 @@ export interface BundleConfig {
   envVars?: Record<string, string>;
   /** Set by `bundle` when it is given plugins: the bundler then asks the `bun_plugin` imports. */
   plugins?: boolean;
+  /** Unset builds for production unless `define` sets NODE_ENV (Bun 1.5). */
+  development?: boolean;
+  /** `/* @__PURE__ *\/` annotations; unset: unless whitespace is minified. */
+  emitDCEAnnotations?: boolean;
 }
 
 export interface BundleLog {

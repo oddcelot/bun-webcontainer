@@ -12,7 +12,9 @@
 //!   loader{".ext": "js"|"jsx"|"ts"|"tsx"|"css"|"file"|"json"|"toml"|"wasm"|"napi"|"base64"|"dataurl"|"text"|"html"|..},
 //!   packages: "bundle"|"external", drop[], rootDir, env: "inline"|"disable"|"PREFIX*" (`Bun.build`'s; "load-only" is the
 //!   CLI's `--env=disable`), envVars{} (the process env: the wasm has none of its own),
-//!   plugins: bool (the host's `bun_plugin.*` imports answer the plugin hooks, see plugins.rs)}`
+//!   plugins: bool (the host's `bun_plugin.*` imports answer the plugin hooks, see plugins.rs),
+//!   emitDCEAnnotations: bool (default: unless whitespace is minified),
+//!   development: bool (`Bun.build`'s; unset builds for production unless `define` sets NODE_ENV, as since Bun 1.5)}`
 //! Result JSON: `{success, outputs: [{path, kind, loader, inputLoader, hash, contents, encoding?}], logs: [{level,
 //!   message, file, line, column}]}`. `contents` is text, or base64 with `encoding: "base64"` when the
 //!   output isn't valid UTF-8 (images, wasm and other binary assets).
@@ -152,6 +154,8 @@ fn run(
     t.options.minify_whitespace = mw;
     t.options.minify_syntax = ms;
     t.options.minify_identifiers = mi;
+    // `/* @__PURE__ */` on calls like JSX's, unless whitespace is minified (js_bundle_completion_task.rs).
+    t.options.emit_dce_annotations = cfg.get("emitDCEAnnotations").and_then(Value::as_bool).unwrap_or(!mw);
     t.options.code_splitting = flag(cfg, "splitting");
     t.options.output_format = match cfg.get("format").and_then(Value::as_str) {
         Some("cjs") => options::Format::Cjs,
@@ -227,10 +231,17 @@ fn run(
         }
     }
     t.options.compile_mode = options::CompileMode::None;
+    // As `Bun.build` (JSBundler.rs, js_bundle_completion_task.rs `configure_bundler`): since Bun 1.5 a build is for
+    // production unless `development: true`, or a `define` of NODE_ENV says "development".
+    t.set_node_env(match cfg.get("development").and_then(Value::as_bool) {
+        Some(true) => options::RequestedNodeEnv::Development,
+        Some(false) => options::RequestedNodeEnv::Production,
+        None => options::RequestedNodeEnv::ProductionByDefault,
+    });
+    t.configure_defines()?;
     if !t.options.production {
         t.options.conditions.append_slice(&[b"development" as &[u8]]);
     }
-    t.configure_defines()?;
     // As `Bun.build` (js_bundle_completion_task.rs): the resolver reads the transpiler's environment.
     t.resolver.env_loader = core::ptr::NonNull::new(t.env);
     t.sync_resolver_opts();

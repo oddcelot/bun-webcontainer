@@ -94,7 +94,8 @@ Supported options:
 - `entrypoints`, `outdir`, `root`, `target`, `format`, `minify`, `splitting`, `sourcemap`, `naming`, `publicPath`
 - `external`, `packages`, `define`, `drop`, `loader`
 - `env`: `"inline"`, a `"PUBLIC_*"` prefix or `"disable"`; the values come from `process.env`, plus any `.env` file in the project
-- `conditions`, `banner`, `footer`, `throw`
+- `conditions`, `banner`, `footer`, `throw`, `emitDCEAnnotations`
+- `development`: as in Bun 1.5, a build is for production (`process.env.NODE_ENV` is `"production"`, React's production JSX runtime, no `development` condition) unless `development: true` or a `define` of `process.env.NODE_ENV` says `"development"`
 - `plugins` (see [Bundler](/compatibility/toolchain/#bundler))
 
 Not supported: `compile`.
@@ -390,6 +391,7 @@ The rest of the table rows above, in the same order.
 - `import page from "./index.html"` is bundled with Bun's bundler.
 - Assets are served under `/_bun/`, with inline source maps, so DevTools shows the original source.
 - Rebuilt after any file change. No HMR.
+- Differs from Bun 1.5: always a development build. Bun builds them for production (minified, without source maps) when the server isn't in development mode, which since 1.5 is the default; the playground keeps the source maps for DevTools.
 - `bunfig.toml`'s `[serve.static] plugins` apply to the bundle (their `onLoad`/`onResolve` hooks, e.g. Solid's Babel transform for `.jsx`).
 
 ### `bun ./index.html`

@@ -61,6 +61,14 @@ console.log("other", greet("o"));
   "node_modules/mathlib/esm.js": `export function sum() { return "wrong: esm"; }\n`,
   "node_modules/mathlib/cjs.js": `exports.sum = () => "wrong: cjs";\n`,
   "node_modules/mathlib/extra.js": `export default function twice(x) { return x * 2; }\nexport const named = "n";\n`,
+  // A build's mode (Bun 1.5: production unless `development: true`): NODE_ENV, the JSX runtime, the condition.
+  "src/mode.tsx": `import mode from "modepkg";\nexport const env = process.env.NODE_ENV;\nexport const el = <div id="x" />;\nexport { mode };\n`,
+  "node_modules/modepkg/package.json": JSON.stringify({ name: "modepkg", exports: { ".": { development: "./dev.js", default: "./prod.js" } } }),
+  "node_modules/modepkg/dev.js": `export default "dev condition";\n`,
+  "node_modules/modepkg/prod.js": `export default "default condition";\n`,
+  "node_modules/react/package.json": JSON.stringify({ name: "react", exports: { "./jsx-runtime": "./jsx-runtime.js", "./jsx-dev-runtime": "./jsx-dev-runtime.js" } }),
+  "node_modules/react/jsx-runtime.js": `export function jsx() { return "jsx-runtime"; }\n`,
+  "node_modules/react/jsx-dev-runtime.js": `export function jsxDEV() { return "jsx-dev-runtime"; }\n`,
 };
 const vfs = new VFS();
 for (const [p, c] of Object.entries(files)) vfs.write(p, c);
@@ -145,6 +153,20 @@ if (hasBun) {
       assert.ok(r.success, JSON.stringify(r.logs));
       const n = native(["src/index.ts", "--target=browser", ...(flags.some((f) => f.startsWith("--format")) ? [] : ["--format=esm"]), ...flags]);
       assert.equal(norm(r.outputs[0].contents), norm(n));
+    });
+  }
+  // The mode: production by default since Bun 1.5, development with `development: true` / `--development`.
+  for (const [name, config, flags, expect] of [
+    ["mode: production by default", {}, [], ["production", "jsx-runtime", "default condition"]],
+    ["mode: development", { development: true }, ["--development"], ["development", "jsx-dev-runtime", "dev condition"]],
+    ["mode: a define of NODE_ENV", { define: { "process.env.NODE_ENV": '"development"' } }, ['--define=process.env.NODE_ENV="development"'], ["development", "jsx-dev-runtime", "dev condition"]],
+  ] as [string, Record<string, unknown>, string[], string[]][]) {
+    test(`vs native bun build: ${name}`, () => {
+      const r = wasmBundle({ entryPoints: ["src/mode.tsx"], target: "browser", format: "esm", ...config });
+      assert.ok(r.success, JSON.stringify(r.logs));
+      const out = norm(r.outputs[0].contents);
+      for (const e of expect) assert.ok(out.includes(e), `${name}: no "${e}" in\n${out}`);
+      assert.equal(out, norm(native(["src/mode.tsx", "--target=browser", "--format=esm", ...flags])));
     });
   }
 }

@@ -792,7 +792,7 @@ function bundleHtml(imp: HtmlImport): Promise<HtmlBundle> {
   if (p) return p;
   p = (async (): Promise<HtmlBundle> => {
     const plugins = await BuildPlugins.setup(await staticPlugins(), { entrypoints: [imp.__htmlImport], target: "browser" });
-    const res = await bundle(vfs, { cwd: "/", entryPoints: ["/" + norm(imp.__htmlImport)], target: "browser", format: "esm", outdir: "/__bundle", publicPath: ASSET_PREFIX, sourcemap: "inline", minify: false }, plugins);
+    const res = await bundle(vfs, { cwd: "/", entryPoints: ["/" + norm(imp.__htmlImport)], target: "browser", format: "esm", outdir: "/__bundle", publicPath: ASSET_PREFIX, sourcemap: "inline", minify: false, development: true }, plugins);
     for (const l of res.logs) if (l.level === "error" || l.level === "warning") console[l.level === "error" ? "error" : "warn"](`[bundler] ${formatLog(l)}`);
     const page = res.outputs.find((o) => o.loader === "html");
     await plugins?.end({ success: res.success, outputs: [], logs: [] });
@@ -1372,6 +1372,9 @@ type BuildOptions = {
   root?: string;
   plugins?: unknown[];
   throw?: boolean;
+  /** A development build (NODE_ENV, the JSX dev runtime, the `development` condition); unset is production (Bun 1.5). */
+  development?: boolean;
+  emitDCEAnnotations?: boolean;
 };
 
 const buildLog = (l: BundleLog) =>
@@ -1428,6 +1431,8 @@ async function build(opts: BuildOptions) {
     drop: opts.drop,
     rootDir: opts.root === undefined ? undefined : "/" + norm(nodePath.resolve(opts.root)),
     ...buildEnv(opts.env),
+    development: opts.development === undefined ? undefined : !!opts.development,
+    emitDCEAnnotations: opts.emitDCEAnnotations === undefined ? undefined : !!opts.emitDCEAnnotations,
   };
   const outdir = opts.outdir ? "/" + norm(nodePath.resolve(opts.outdir)) : undefined;
   if (outdir) config.outdir = outdir;
