@@ -399,4 +399,5 @@ Differs from Node:
 
 - Brotli and zstd run in WebAssembly and compress a stream when it ends, so `flush()` emits nothing early.
 - zstd reads only the compression level (`ZSTD_c_compressionLevel`) of its parameters, and writes no checksum or dictionary.
+- As in Bun 1.5, zstd decompression of empty or truncated input throws `Z_BUF_ERROR` ("unexpected end of file"); `Bun.zstdDecompress*` of empty input returns an empty buffer.
 - The compressed bytes can differ from Node's but decompress anywhere.

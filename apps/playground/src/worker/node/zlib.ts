@@ -131,12 +131,13 @@ function brotliInflate(d: Uint8Array, o?: Options): Uint8Array {
   throw Object.assign(new Error("Decompression failed"), { code: `ERR_${name.slice("BROTLI_DECODER".length)}`, errno: r });
 }
 
-/** zstd's statuses as node:zlib's errors under Bun. Input that ends inside a frame gives no error there, just no output. */
+/** zstd's statuses as node:zlib's errors under Bun. Since Bun 1.5, input that is empty or ends inside a frame is a
+ * Z_BUF_ERROR, as in Node (Bun.zstdDecompressSync of empty input still returns an empty buffer). */
 function zstdInflate(d: Uint8Array, o?: Options): Uint8Array {
   paramEntries(o, (k) => ZSTD_DECOMPRESS_KEYS.has(k), "zstd");
-  const r = zstdDecompress(d);
+  const r = d.byteLength === 0 ? ZSTD.TRUNCATED : zstdDecompress(d);
   if (typeof r !== "number") return r;
-  if (r === ZSTD.TRUNCATED) return new Uint8Array(0);
+  if (r === ZSTD.TRUNCATED) throw Object.assign(new Error("unexpected end of file"), { code: "Z_BUF_ERROR", errno: constants.Z_BUF_ERROR });
   const [code, errno, message] =
     r === ZSTD.BAD_FRAME
       ? ["ZSTD_error_prefix_unknown", zstdConstants.ZSTD_error_prefix_unknown, "Unknown frame descriptor"]

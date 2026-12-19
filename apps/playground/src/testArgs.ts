@@ -54,10 +54,12 @@ export type TestOptions = {
 /** The options of `flags` (splitTestArgs's; coverage's are coverage/options.ts's). Throws Bun's message for a bad value. */
 export function testOptions(flags: string[]): TestOptions {
   const o: TestOptions = { update: false, todo: false, only: false };
-  /** A count as Bun parses it (an unsigned integer). */
+  /** A u32 as Bun parses it (strings::parse_int): its error's name, or the number. */
+  const u32 = (v: string): number | "Overflow" | "InvalidCharacter" => (/^\d+$/.test(v) ? (Number(v) > 0xffff_ffff ? "Overflow" : Number(v)) : /^-\d+$/.test(v) ? "Overflow" : "InvalidCharacter");
   const count = (flag: string, v: string) => {
-    if (/^\d+$/.test(v)) return Number(v);
-    throw new Error(`${flag} expects a number: ${/^-\d+$/.test(v) ? "Overflow" : "InvalidCharacter"}`);
+    const n = u32(v);
+    if (typeof n === "number") return n;
+    throw new Error(`${flag} expects a number: ${n}`);
   };
   for (const f of flags) {
     const eq = f.indexOf("=");
@@ -73,10 +75,11 @@ export function testOptions(flags: string[]): TestOptions {
         throw new Error(`--test-name-pattern expects a valid regular expression but received ${JSON.stringify(v)}`);
       }
     } else if (name === "--timeout") {
-      if (!/^\d+$/.test(v)) throw new Error(`Invalid timeout: ${JSON.stringify(v)}`);
-      o.timeout = Number(v);
+      const n = u32(v);
+      if (typeof n !== "number") throw new Error(`Invalid --timeout: ${JSON.stringify(v)}. Must be a non-negative integer (milliseconds)`);
+      o.timeout = n;
     } else if (name === "--bail") {
-      o.bail = eq < 0 ? 1 : count("--bail", v);
+      o.bail = eq < 0 || v === "" ? 1 : count("--bail", v);
       if (!o.bail) throw new Error("--bail expects a number greater than 0");
     } else if (name === "--rerun-each") o.rerunEach = count("--rerun-each", v);
   }

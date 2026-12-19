@@ -65,7 +65,11 @@ log("strings", Bun.zstdDecompressSync(Bun.zstdCompressSync("héllo wörld")).toS
 log("inputs", Bun.zstdDecompressSync(Bun.zstdCompressSync(new Uint16Array([1, 2, 3]))).length, Bun.zstdDecompressSync(Bun.zstdCompressSync(new Uint8Array([1, 2, 3]).buffer)).length);
 log("default level is 3", same(Bun.zstdCompressSync("abc".repeat(1000)), Bun.zstdCompressSync("abc".repeat(1000), { level: 3 })));
 log("concatenated frames", Bun.zstdDecompressSync(Buffer.concat([Bun.zstdCompressSync("abc"), Bun.zstdCompressSync("def")])).toString());
-log("empty", Bun.zstdDecompressSync(new Uint8Array(0)).length, zlib.zstdDecompressSync(Buffer.alloc(0)).length);
+// Empty zstd input: Bun.zstdDecompress* return an empty buffer, node:zlib's decoders throw Z_BUF_ERROR (Bun 1.5).
+attempt("zstd empty", () => Bun.zstdDecompressSync(new Uint8Array(0)));
+attempt("zstd node empty", () => zlib.zstdDecompressSync(Buffer.alloc(0)));
+await settle("async zstd empty", () => Bun.zstdDecompress(new Uint8Array(0)));
+await settle("zstd node callback empty", () => new Promise((res, rej) => zlib.zstdDecompress(Buffer.alloc(0), (e, out) => (e ? rej(e) : res(out)))));
 
 // Arguments and errors.
 for (const level of [0, -1, 23, 1.5, "3"]) attempt(`zstd level ${JSON.stringify(level)}`, () => Bun.zstdCompressSync("x", { level: level as number }));
@@ -121,6 +125,14 @@ await new Promise<void>((resolve) => {
   s.resume();
   s.end(Buffer.from("zzzzzz"));
 });
+for (const input of [Buffer.alloc(0), good.subarray(0, good.length - 3)])
+  await new Promise<void>((resolve) => {
+    const s = zlib.createZstdDecompress();
+    s.on("error", (e: Error & { code?: string; errno?: number }) => (log("zstd stream error", input.length > 0, e.code, e.errno, e.message), resolve()));
+    s.on("end", () => (log("zstd stream end", input.length > 0), resolve()));
+    s.resume();
+    s.end(input);
+  });
 for (const format of ["brotli", "zstd"] as const) {
   const input = new Blob([data.mixed as BlobPart]).stream();
   const packed = await collect(input.pipeThrough(new CompressionStream(format as never)) as ReadableStream<Uint8Array>);

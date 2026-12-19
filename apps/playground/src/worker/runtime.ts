@@ -376,12 +376,12 @@ function listen(opts: ServeOptions): Instance {
   }
   if (opts.unix) {
     if (servers.some((s) => s.unix === opts.unix))
-      throw Object.assign(new Error(`EADDRINUSE: address already in use, listen '${opts.unix}'`), { code: "EADDRINUSE", syscall: "listen", errno: 0 });
+      throw Object.assign(new Error(`EADDRINUSE: address already in use, listen '${opts.unix}'`), { code: "EADDRINUSE", path: opts.unix, syscall: "listen", errno: -48, address: opts.unix });
     return createInstance(opts);
   }
   const port = Number(opts.port ?? env.PORT ?? env.BUN_PORT ?? 3000);
   if (port !== 0 && (taken.has(port) || servers.some((s) => s.port === port)))
-    throw Object.assign(new Error(`Failed to start server. Is port ${port} in use?`), { code: "EADDRINUSE", syscall: "listen", errno: 0 });
+    throw Object.assign(new Error(`Failed to start server. Is port ${port} in use?`), { code: "EADDRINUSE", syscall: "listen", errno: -48, port });
   return createInstance(opts);
 }
 
@@ -2073,7 +2073,7 @@ async function testCoverage(flags: string[], print: (table: string) => void = (t
 /** A preload's VFS path, resolved from the working directory (a bare name is a package); throws Bun's error if none. */
 function resolvePreload(spec: string): string {
   const path = resolve(spec, norm(process.cwd()), "import", "bun");
-  if (path === null) throw new Error(`preload not found "${spec}"`);
+  if (path === null) throw new Error(`preload not found: "${spec}"`);
   return path;
 }
 
