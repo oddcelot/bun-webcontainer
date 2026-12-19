@@ -398,6 +398,13 @@ const localPeer = (hostname: string): SocketAddress => ({
   port: 49152 + Math.floor(Math.random() * 16384),
 });
 
+/**
+ * A server without `development`, as in Bun 1.5: a development one only under `bun --hot` or `--watch`, outside
+ * `bun test` and with NODE_ENV not production (ServerConfig.rs `default_development`).
+ */
+const defaultDevelopment = () =>
+  !testing && env.NODE_ENV !== "production" && (process.execArgv as string[]).some((a) => /^--(hot|watch)(=|$)/.test(a));
+
 function createInstance(opts: ServeOptions): Instance {
   const requested = Number(opts.port ?? env.PORT ?? env.BUN_PORT ?? 3000);
   // Port 0: the next one no process of the run serves.
@@ -412,8 +419,7 @@ function createInstance(opts: ServeOptions): Instance {
     ephemeral: requested === 0,
     topics: new Map(),
     error: opts.error,
-    // As in Bun: on unless asked off, or NODE_ENV is production.
-    development: opts.development === undefined ? env.NODE_ENV !== "production" : !!opts.development,
+    development: opts.development === undefined ? defaultDevelopment() : !!opts.development,
     maxBody: bodyLimit(opts.maxRequestBodySize),
     unix: opts.unix || undefined,
     server: {},
@@ -805,18 +811,27 @@ async function serveBundledHtml(imp: HtmlImport): Promise<Response> {
  * then `end`, or `error` if the body fails. A `cancel` from the other end (the page went away) cancels the body.
  */
 async function sendResponse(port: MessagePort, res: Response, setCookies: string[] = [], head = false) {
-  port.postMessage({ type: "head", status: res.status, statusText: res.statusText, headers: servedHeaders(res, setCookies, head) });
-  if (!res.body) return port.postMessage({ type: "end" });
+  const sendHead = () => port.postMessage({ type: "head", status: res.status, statusText: res.statusText, headers: servedHeaders(res, setCookies, head) });
+  if (!res.body) return sendHead(), port.postMessage({ type: "end" });
   const reader = res.body.getReader();
   port.onmessage = (e) => {
     if (e.data?.type === "cancel") reader.cancel().catch(() => {});
   };
   try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      const data = (value as Uint8Array).slice().buffer;
+    // As in Bun 1.5, the head goes out once the handler's microtasks have run, before the first chunk if that takes
+    // longer; a stream that failed by then gets an error and no head (the service worker drops the connection).
+    let { ready, done, pending } = await readyChunks(reader);
+    sendHead();
+    const send = (value: Uint8Array) => {
+      const data = value.slice().buffer;
       port.postMessage({ type: "chunk", data }, [data]);
+    };
+    ready.forEach(send);
+    while (!done) {
+      const r = await (pending ?? reader.read());
+      pending = undefined;
+      if (r.done) done = true;
+      else send(r.value);
     }
     port.postMessage({ type: "end" });
   } catch (err) {
@@ -1528,32 +1543,42 @@ const macrotask = () =>
 const connectionReset = () => fetchError("ECONNRESET", "ECONNRESET: The socket connection was closed unexpectedly");
 
 /**
- * A response body as a client of Bun.serve gets it. Bun sends the head with the first chunk, and what the stream has
- * ready without waiting along with it: a stream that fails before then drops the connection (fetch rejects), one that
- * fails later ends the body with the same error. A stream that ended by then has its length sent too, as Bun does.
+ * What a response body has ready once the handler's microtasks have run, as Bun 1.5 looks before it sends the head:
+ * the chunks, whether the stream ended, and the read still waiting if not. Throws if the stream failed by then (Bun
+ * drops the connection); a stream that fails later fails after the head.
  */
-async function eagerBody(stream: ReadableStream<Uint8Array>): Promise<{ body: ReadableStream<Uint8Array>; length?: number }> {
-  const reader = stream.getReader();
+async function readyChunks(reader: ReadableStreamDefaultReader<Uint8Array>) {
   const ready: Uint8Array[] = [];
   let pending: Promise<ReadableStreamReadResult<Uint8Array>> | undefined;
   let done = false;
-  try {
-    for (let r = await reader.read(); ; ) {
-      if (r.done) {
-        done = true;
-        break;
-      }
-      ready.push(r.value);
-      const next = reader.read();
-      const settled = await Promise.race([next, macrotask()]);
-      if (!settled) {
-        pending = next;
-        // Read later; until then a failure is this one's to report.
-        next.catch(() => {});
-        break;
-      }
-      r = settled;
+  for (;;) {
+    const next = reader.read();
+    const settled = await Promise.race([next, macrotask()]);
+    if (!settled) {
+      pending = next;
+      // Read later; until then a failure is this one's to report.
+      next.catch(() => {});
+      break;
     }
+    if (settled.done) {
+      done = true;
+      break;
+    }
+    ready.push(settled.value);
+  }
+  return { ready, done, pending };
+}
+
+/**
+ * A response body as a client of Bun.serve gets it. Bun sends the head with what the stream has ready (readyChunks),
+ * without waiting for more: a stream that failed before then drops the connection (fetch rejects), one that fails
+ * later ends the body with the same error. A stream that ended by then has its length sent too, as Bun does.
+ */
+async function eagerBody(stream: ReadableStream<Uint8Array>): Promise<{ body: ReadableStream<Uint8Array>; length?: number }> {
+  const reader = stream.getReader();
+  let ready: Uint8Array[], done: boolean, pending: Promise<ReadableStreamReadResult<Uint8Array>> | undefined;
+  try {
+    ({ ready, done, pending } = await readyChunks(reader));
   } catch {
     throw connectionReset();
   }

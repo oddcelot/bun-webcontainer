@@ -151,7 +151,8 @@ const server = Bun.serve({
       );
     return new Response("not found", { status: 404 });
   },
-  // Answers for /handled; for /throw it returns nothing, so Bun's development error page answers.
+  // Answers for /handled; for /throw it returns nothing, so Bun's default answers: "Something went wrong!", as a server
+  // without `development` is a production one in Bun 1.5 (unless run with --hot or --watch).
   error: (err) => ((err as Error).message === "handled" ? new Response("handled by error", { status: 418 }) : undefined) as never,
   websocket: {
     open(ws) {

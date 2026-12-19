@@ -22,7 +22,7 @@ export async function client(http: string, ws: string): Promise<string[]> {
   log("body of 17", await get("/body", { method: "POST", body: "x".repeat(17) }));
   log("requestIP", await get("/ip"));
 
-  // A stream's head goes out with its first chunk (or its end); one that fails before it resets the connection.
+  // Bun 1.5 sends a stream's head without waiting for its first chunk; one that has failed by then resets the connection.
   let t0 = performance.now();
   const late = await fetch(http + "/late");
   log("late: head waits for the first chunk", performance.now() - t0 >= 300, late.status, JSON.stringify(await late.text()));

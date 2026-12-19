@@ -214,8 +214,8 @@ class ConnectionReset extends Error {}
 /**
  * A preview request: resolves with the response's head and its body as a stream, fed as the server produces it
  * (`head`, `chunk`…, `end` or `error`; see sendResponse in worker/runtime.ts). Cancelling the stream tells the server.
- * As in Bun, the head waits for the first chunk (or the end): until then the page's fetch is pending, and a body that
- * fails first rejects with ConnectionReset.
+ * The worker sends the head as Bun 1.5 does, without waiting for the first chunk; a body that failed before it rejects
+ * with ConnectionReset (the page's fetch gets a network error), one that fails after it errors the body.
  */
 async function askStream(msg: Ask, owner?: Client): Promise<{ head: StreamHead; body: ReadableStream<Uint8Array> }> {
   const client = owner ?? (await host());
@@ -237,26 +237,20 @@ async function askStream(msg: Ask, owner?: Client): Promise<{ head: StreamHead; 
       ctrl.close();
       resolve({ head: { status: 504, statusText: "", headers: [["content-type", "text/plain"]] }, body });
     }, ASK_TIMEOUT);
-    // The server has answered once the head comes (no timeout after it); the page sees it with the first chunk.
-    let head: StreamHead | undefined;
-    let settled = false;
+    // The server has answered once the head comes (no timeout after it).
+    let head = false;
     port.onmessage = ({ data }: MessageEvent<StreamMessage>) => {
       if (data.type === "head") {
         clearTimeout(timer);
-        head = data;
-        return;
+        head = true;
+        return resolve({ head: data, body });
       }
-      if (data.type === "chunk") ctrl.enqueue(new Uint8Array(data.data));
-      else {
-        port.close();
-        clearTimeout(timer);
-        if (data.type === "end") ctrl.close();
-        else if (settled) ctrl.error(new Error(data.message));
-      }
-      if (settled) return;
-      settled = true;
-      if (data.type === "error" || !head) reject(new ConnectionReset(data.type === "error" ? data.message : "no head"));
-      else resolve({ head, body });
+      if (data.type === "chunk") return ctrl.enqueue(new Uint8Array(data.data));
+      port.close();
+      clearTimeout(timer);
+      if (data.type === "end" && head) ctrl.close();
+      else if (head) ctrl.error(new Error(data.type === "error" ? data.message : "ended"));
+      else reject(new ConnectionReset(data.type === "error" ? data.message : "no head"));
     };
     client.postMessage(msg, [ch.port2]);
   });

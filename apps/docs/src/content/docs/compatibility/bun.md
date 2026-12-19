@@ -343,7 +343,7 @@ Servers answer requests from the [preview](/playground/preview/), not from the n
 | TLS | ❌ Missing | |
 | `server.ref`/`unref` | ✅ Works | A server keeps the program running until it stops, unless `unref`'d. |
 | `error` | ✅ Works | Called with the error (`this` the server) when a `fetch` or route handler throws or rejects; its Response is sent. `server.reload({ error })` swaps it. |
-| `development` | ✅ Works | On unless `development: false` or `NODE_ENV` is `production`; unhandled errors answer 500 with the stack. [Details](#development) |
+| `development` | ✅ Works | As in Bun 1.5, on only when given, or when the program runs with `--hot` or `--watch`; a development server answers unhandled errors with the stack. [Details](#development) |
 | `maxRequestBodySize` | ✅ Works | 128 MiB by default; a larger body gets a 413 and the handler never runs. [Details](#maxrequestbodysize) |
 | `server.requestIP` | ✅ Works | Reports what Bun does for a client on the same machine; the port is made up. [Details](#serverrequestip) |
 | `unix` | 🟡 Partial | The server has no port and no preview (`server.url` is `unix://<path>`); the program reaches it with `fetch(url, { unix: path })`. No socket file is made. |
@@ -437,7 +437,7 @@ No `etag` on static routes.
 - `cookies` in the console lists them all, `cookies clear` deletes them.
 
 ### `development`
-- On unless `development: false` or `NODE_ENV` is `production`.
+- As in Bun 1.5: the `development` option when given; otherwise on only when the program runs with `bun --hot` or `bun --watch` (never under `bun test` or with `NODE_ENV=production`). Pressing Run is not watch mode.
 - When nothing handles an error, a development server prints it, then `GET - /path failed`, and answers 500 with an HTML page showing the stack (Bun's has its error overlay); otherwise it prints the error and answers 500 "Something went wrong!".
 - A handler that returns something other than a Response gets Bun's "Expected a Response object" error and its default answer (200 "Welcome to Bun!", or 204).
 
