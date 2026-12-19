@@ -324,7 +324,7 @@ function subset(obj: unknown, sub: unknown): boolean {
 
 // ---- matchers ----
 
-type Result = { pass: boolean; expected?: unknown; received?: unknown; label?: string; rlabel?: string; diff?: boolean; noArg?: boolean; custom?: { args: string; message: string } };
+type Result = { pass: boolean; expected?: unknown; received?: unknown; label?: string; rlabel?: string; diff?: boolean; noArg?: boolean; custom?: { args?: string; message: string } };
 type Ctx = { mode?: "resolves" | "rejects"; not?: boolean };
 const num = (v: unknown, name: string) => {
   if (typeof v !== "number" && typeof v !== "bigint") throw new TypeError(`expect(received).${name}(): received value must be a number or bigint`);
@@ -509,7 +509,8 @@ function check(name: string, recv: unknown, args: unknown[], not: boolean, ctx: 
 
 function verdict(name: string, args: unknown[], not: boolean, ctx: Ctx, res: Result) {
   if (res.pass !== not) return;
-  if (res.custom) throw new ExpectError(`expect(received).${name}(${res.custom.args})\n\n${res.custom.message}`);
+  // A matcher of expect.extend fails with its message alone (Bun 1.5); the built-in ones with their signature first.
+  if (res.custom) throw new ExpectError(res.custom.args === undefined ? res.custom.message : `expect(received).${name}(${res.custom.args})\n\n${res.custom.message}`);
   const sig = `expect(${ctx.mode ? `received).${ctx.mode}` : "received)"}${not ? ".not" : ""}.${name}(${args.length ? "expected" : ""})`;
   let detail: string;
   const label = res.label ?? "Expected";
@@ -557,32 +558,6 @@ function makeExpect(actual: unknown, not = false, mode?: Ctx["mode"]): object {
 
 // ---- expect.extend, expect.assertions ----
 
-/** The matcher's parameters after the received value, as Bun prints them in the failure's first line: `(lo, hi)`. */
-function argNames(fn: Function): string {
-  const src = Function.prototype.toString.call(fn);
-  const open = src.indexOf("(");
-  let depth = 0;
-  let end = open;
-  for (; end < src.length; end++) {
-    if ("([{".includes(src[end])) depth++;
-    else if (")]}".includes(src[end]) && --depth === 0) break;
-  }
-  const parts: string[] = [];
-  let part = "";
-  depth = 0;
-  for (const ch of src.slice(open + 1, end)) {
-    if ("([{".includes(ch)) depth++;
-    else if (")]}".includes(ch)) depth--;
-    if (ch === "," && depth === 0) (parts.push(part), (part = ""));
-    else part += ch;
-  }
-  if (part.trim()) parts.push(part);
-  return parts
-    .slice(1)
-    .map((x) => x.replace(/=[^]*$/, "").trim())
-    .join(", ");
-}
-
 /** Bun's `pretty-format` look, as `this.utils.stringify` prints: plain keys, one entry per line, trailing commas. */
 function stringify(v: unknown, ind = "", seen: unknown[] = []): string {
   if (typeof v === "string") return JSON.stringify(v);
@@ -611,13 +586,12 @@ const matcherUtils = {
 function extend(defs: Record<string, Function>) {
   for (const [name, fn] of Object.entries(defs)) {
     if (typeof fn !== "function") throw new TypeError(`expect.extend: \`${name}\` is not a valid matcher. Must be a function, is "${typeof fn}"`);
-    const names = argNames(fn);
     const self = (ctx: Ctx) => ({ isNot: !!ctx.not, promise: ctx.mode ?? "", equals: (a: unknown, b: unknown) => equals(a, b), utils: matcherUtils });
     matchers[name] = (r, ...a) => (ctx) => {
       const settle = (v: { pass: boolean; message?: string | (() => string) }): Result => {
         if (typeof v !== "object" || v === null || typeof v.pass !== "boolean") throw new TypeError("Unexpected return from matcher function.\nMatcher functions should return an object in the following format:\n  {message?: string | function, pass: boolean}");
         const msg = typeof v.message === "function" ? v.message() : v.message;
-        return { pass: v.pass, custom: { args: names, message: msg ?? "No message was specified for this matcher." } };
+        return { pass: v.pass, custom: { message: msg ?? "No message was specified for this matcher." } };
       };
       const v = fn.call(self(ctx), r, ...a);
       return v instanceof Promise ? v.then(settle) : settle(v);
@@ -893,8 +867,8 @@ const runsAny = (s: Suite, only: boolean, skipAll: boolean): boolean =>
  * Runs a suite: its `beforeAll` hooks, its tests and suites in order, its `afterAll` hooks. As in Bun, the hooks run
  * for every suite (even one without tests) unless `-t` or `.only` picks tests, and then only around a suite with a
  * test that runs. A hook that throws fails as a test of its own, `<suite> > (unnamed)`; after a `beforeAll`, nothing
- * else of the suite runs but its `afterAll` hooks. In a skipped (or todo) suite each `beforeAll`/`afterAll` counts as
- * a skipped (todo) test.
+ * else of the suite runs but its `afterAll` hooks. In a skipped (or todo) suite they don't run, and (since Bun 1.5)
+ * don't count as skipped (todo) tests either.
  */
 async function runSuite(s: Suite, only: boolean, skipAll: boolean, allHooks: boolean) {
   const ancestors: Suite[] = [];
@@ -903,22 +877,18 @@ async function runSuite(s: Suite, only: boolean, skipAll: boolean, allHooks: boo
   const hookLabel = [...names(s), "(unnamed)"].join(" > ");
   const todo = s.mode === "todo";
   const useHooks = allHooks || runsAny(s, only, skipAll);
-  const inactive = skipAll || s.mode === "skip" ? "skip" : todo && !runOpts.todo ? "todo" : undefined;
+  const inactive = skipAll || s.mode === "skip" || (todo && !runOpts.todo);
   /** The suite's `beforeAll` or `afterAll` hooks, in turn until one throws: whether none did. */
   const hooks = async (fns: Fn[]) => {
-    if (!useHooks) return true;
+    if (!useHooks || inactive) return true;
     for (const fn of fns) {
-      if (inactive === "skip") (totals.skip++, report.log(listed("skip", dim(`» ${hookLabel}`))));
-      else if (inactive === "todo") (totals.todo++, report.log(listed("todo", `\x1b[35m✎\x1b[0m ${hookLabel} ${dim("[todo]")}`)));
-      else {
-        const t0 = performance.now();
-        try {
-          await call(fn, defaultTimeout);
-        } catch (e) {
-          report.error(`${failure(e)}\n${listed("fail", `\x1b[31m✗\x1b[0m\x1b[31m ${hookLabel}\x1b[0m ${dim(`[${ms(performance.now() - t0)}]`)}`)}`);
-          countFailure();
-          return false;
-        }
+      const t0 = performance.now();
+      try {
+        await call(fn, defaultTimeout);
+      } catch (e) {
+        report.error(`${failure(e)}\n${listed("fail", `\x1b[31m✗\x1b[0m\x1b[31m ${hookLabel}\x1b[0m ${dim(`[${ms(performance.now() - t0)}]`)}`)}`);
+        countFailure();
+        return false;
       }
     }
     return true;

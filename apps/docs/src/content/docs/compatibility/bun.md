@@ -528,7 +528,7 @@ Differs from Bun:
 - 🟡 Coverage: `bun test --coverage` (with `--coverage-reporter text|lcov` and `--coverage-dir`) and `bunfig.toml`'s `[test]` `coverage`, `coverageReporter`, `coverageDir`, `coverageThreshold`, `coverageSkipTestFiles` and `coveragePathIgnorePatterns`.
   - It prints Bun's table (`% Funcs`, `% Lines`, uncovered lines) and writes `coverage/lcov.info` in the project.
   - A file below `coverageThreshold` fails the run: Bun prints nothing more and exits with 1, here the status says "Coverage below threshold".
-  - The browser has no coverage API, so for such a run the project's files are served with counters where Bun's JavaScriptCore counts (its basic blocks), and lines map back to the file through the transpiler's source map as in Bun: on the files we compared, the table and `lcov.info` are those of Bun 1.4.4, byte for byte.
+  - The browser has no coverage API, so for such a run the project's files are served with counters where Bun's JavaScriptCore counts (its basic blocks), and lines map back to the file through the transpiler's source map as in Bun: on the files we compared, the table and `lcov.info` are those of Bun 1.5.0, byte for byte.
   - Known differences: a file the coverage parser can't read is left out of the report; a newer Bun can count differently.
   - With Local Bun on, native Bun counts (`@runbun/connect` 0.4.0 or newer) and its `lcov.info` comes back into the project.
 - ✅ A failed `toEqual`, `toStrictEqual`, snapshot or `toBe` of two strings shows Bun's diff: the whole value, its object keys sorted, with `-` lines for what was expected and `+` lines for what was received (over 2 KiB, 5 lines of context around each change under `@@` headers; a line over 2 KiB loses its middle).

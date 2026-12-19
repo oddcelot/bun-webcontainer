@@ -3,6 +3,7 @@ import { add, branchy, Calc, defaults, gen, later, logic, loops, mul, outer, sw,
 import { asyncRest, Box, rest, restAfter, restNested, restObject, restPattern, resumed, strict } from "./gens";
 import { obj, once } from "./util.js";
 import { helper } from "./ignored/helper";
+import { loopHeads, loopHeadsAwait } from "./loops.js";
 const lib = require("./lib.cjs");
 const sloppy = require("./sloppy.cjs");
 
@@ -19,6 +20,8 @@ test("math", async () => {
   expect(defaults()).toBe(3);
   expect(await later(2)).toBe(2);
   gen();
+  expect(loopHeads(5)).toBeGreaterThan(0);
+  expect(await loopHeadsAwait()).toBe(6);
   outer();
 });
 
@@ -32,6 +35,8 @@ test("generators and private chains", () => {
   restObject(1, 2);
   sloppy.strictGen(1);
   sloppy.strictExpr(1, 2);
+  expect(sloppy.named.prop.name).toBe("prop");
+  expect(sloppy.named.inBlock.call(undefined).next().value).toBeUndefined();
   expect(resumed(1, 2).next().value).toBe(2);
   expect(Box.peek(undefined)).toBeUndefined();
   expect(Box.call(undefined)).toBeUndefined();
