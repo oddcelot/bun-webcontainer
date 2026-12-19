@@ -493,12 +493,13 @@ function createInstance(opts: ServeOptions): Instance {
  * standalone `Headers` keeps them, so responses get one built from their init, plus what Response adds itself
  * (a form's boundary). `instanceof Response` still holds for the browser's own responses (`fetch()` results).
  * Content types follow Bun: a string body has none until it is served (then `text/plain;charset=utf-8`, see
- * servedHeaders), bytes and a stream of a body or Blob are served as `application/octet-stream`, and `Response.json()`
- * says `application/json;charset=utf-8`.
+ * servedHeaders), bytes are served as `application/octet-stream`, a stream of a body or Blob with the type of that
+ * body (streamTypes; `application/octet-stream` if it has none), and `Response.json()` says
+ * `application/json;charset=utf-8`.
  */
 const NativeResponse = Response;
 /** What Bun.serve adds to a response it sends: a default content type, and the body's length where it is known. */
-type Served = { type?: string; implicitType?: boolean; length?: number };
+type Served = { type?: string; implicitType?: boolean; length?: number; bodyType?: string };
 const served = new WeakMap<Response, Served>();
 const REDIRECT_STATUS = new Set([301, 302, 303, 307, 308]);
 const hasType = (init?: ResponseInit) => new Headers(init?.headers).has("content-type");
@@ -506,6 +507,11 @@ const hasType = (init?: ResponseInit) => new Headers(init?.headers).has("content
 const bodyStreams = new WeakSet<ReadableStream>();
 /** The length of such a stream where its body's is known (a Response's string, bytes or Blob): Bun sends it. */
 const streamLengths = new WeakMap<ReadableStream, number>();
+/**
+ * The content type such a stream carries, as Bun's do: its body's own (a string's `text/plain;charset=utf-8`, a Blob's
+ * type; not the headers'). A Response made from the stream without a Content-Type is served with it.
+ */
+const streamTypes = new WeakMap<ReadableStream, string>();
 for (const [proto, key] of [[NativeResponse.prototype, "body"], [Request.prototype, "body"]] as const) {
   const get = Object.getOwnPropertyDescriptor(proto, key)?.get;
   if (get)
@@ -513,8 +519,9 @@ for (const [proto, key] of [[NativeResponse.prototype, "body"], [Request.prototy
       get() {
         const s = get.call(this) as ReadableStream | null;
         if (s) bodyStreams.add(s);
-        const length = served.get(this as Response)?.length;
-        if (s && length !== undefined && !(this as Response).bodyUsed) streamLengths.set(s, length);
+        const info = served.get(this as Response);
+        if (s && info?.length !== undefined && !(this as Response).bodyUsed) streamLengths.set(s, info.length);
+        if (s && info?.bodyType) streamTypes.set(s, info.bodyType);
         return s;
       },
       configurable: true,
@@ -526,6 +533,7 @@ Blob.prototype.stream = function stream(this: Blob) {
   const s = blobStream.call(this);
   bodyStreams.add(s);
   streamLengths.set(s, blobSize.call(this) as number);
+  if (this.type) streamTypes.set(s, this.type);
   return s;
 };
 const blobSize = Object.getOwnPropertyDescriptor(Blob.prototype, "size")!.get!;
@@ -546,11 +554,19 @@ class ServerResponse extends NativeResponse {
     const headers = new Headers(init?.headers);
     for (const [k, v] of super.headers) if (!headers.has(k)) headers.set(k, v);
     const info: Served = { length: knownLength(body) };
+    // The type a stream of this body carries (bodyStreams): the one Bun gives the body itself, whatever the headers say.
+    if (typeof body === "string") info.bodyType = "text/plain;charset=utf-8";
+    else if (body instanceof ReadableStream) info.bodyType = streamTypes.get(body);
+    else if (body instanceof Blob) info.bodyType = body.type || undefined;
+    else if (body instanceof URLSearchParams) info.bodyType = "application/x-www-form-urlencoded;charset=UTF-8";
+    // A form's boundary, which only the browser's own header has.
+    else if (body instanceof FormData && !hasType(init)) info.bodyType = super.headers.get("content-type") ?? undefined;
     if (!hasType(init)) {
       if (typeof body === "string") {
         headers.delete("content-type");
         info.type = "text/plain;charset=utf-8";
-      } else if (body instanceof ArrayBuffer || ArrayBuffer.isView(body) || (body instanceof ReadableStream && bodyStreams.has(body))) info.type = "application/octet-stream";
+      } else if (body instanceof ReadableStream && streamTypes.has(body)) info.type = streamTypes.get(body);
+      else if (body instanceof ArrayBuffer || ArrayBuffer.isView(body) || (body instanceof ReadableStream && bodyStreams.has(body))) info.type = "application/octet-stream";
       // A Blob's type, a form's boundary: Bun sends them, but not for HEAD.
       else if (headers.has("content-type")) info.implicitType = true;
     }
