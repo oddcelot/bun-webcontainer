@@ -52,6 +52,9 @@ const files = {
   "node_modules/pkgdual/package.json": JSON.stringify({ name: "pkgdual", exports: { ".": { import: "./i.mjs", require: "./r.cjs" } } }),
   "node_modules/pkgdual/i.mjs": "",
   "node_modules/pkgdual/r.cjs": "",
+  "node_modules/pkgsync/package.json": JSON.stringify({ name: "pkgsync", exports: { ".": { "module-sync": "./sync.mjs", default: "./d.cjs" } } }),
+  "node_modules/pkgsync/sync.mjs": "",
+  "node_modules/pkgsync/d.cjs": "",
   "node_modules/pkgcustom/package.json": JSON.stringify({ name: "pkgcustom", exports: { ".": { custom: "./custom.js", default: "./d.js" } } }),
   "node_modules/pkgcustom/custom.js": "",
   "node_modules/pkgcustom/d.js": "",
@@ -141,6 +144,11 @@ const cases: [string, string, Record<string, string>, string | null, number, num
   ["pkgcond/feat/one", "/src", {}, "/node_modules/pkgcond/features/one.js", 1, 1],
   ["pkgcond/hidden", "/src", {}, null, 1, 1], // not exported
   ["pkgcond/package.json", "/src", {}, "/node_modules/pkgcond/package.json", 1, 1],
+  // "module-sync" goes with "node" (Bun 1.5): the bun and node targets, not the browser.
+  ["pkgsync", "/src", { target: "bun" }, "/node_modules/pkgsync/sync.mjs", 1, 1],
+  ["pkgsync", "/src", { target: "bun", kind: "require" }, "/node_modules/pkgsync/sync.mjs", 0, 0],
+  ["pkgsync", "/src", { target: "node" }, "/node_modules/pkgsync/sync.mjs", 0, 0],
+  ["pkgsync", "/src", { target: "browser" }, "/node_modules/pkgsync/d.cjs", 0, 0],
   ["pkgcustom", "/src", {}, "/node_modules/pkgcustom/d.js", 0, 0],
   ["pkgcustom", "/src", { conds: "custom" }, "/node_modules/pkgcustom/custom.js", 0, 0],
   ["@scope/pkg", "/src", {}, "/node_modules/@scope/pkg/main.js", 1, 1],

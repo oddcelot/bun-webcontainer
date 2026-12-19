@@ -137,7 +137,7 @@ Bun's own resolver, compiled to WebAssembly (~900 KB, loaded with the first modu
 
 - ✅ Relative and absolute imports, with Bun's extension order (`.tsx` and `.ts` before `.js`) and `index.*`
 - ✅ Packages from `node_modules`, walking up folders: `exports` (nested conditions, arrays, `./*` patterns), then the main fields (`module`, `main` for server code; `browser`, `module`, `main` for the page)
-- ✅ Conditions: `bun`, `node`, `import` or `require`, `development`, `default` for server code; `browser`, `module`, `import`, `development`, `default` for code in the preview page
+- ✅ Conditions: `bun`, `node`, `module-sync` (Bun 1.5), `import` or `require`, `development`, `default` for server code; `browser`, `module`, `import`, `development`, `default` for code in the preview page
 - ✅ `#imports` from the nearest `package.json`
 - ✅ `tsconfig.json` `paths` and `baseUrl`
 - <details>

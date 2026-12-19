@@ -42,7 +42,7 @@ fn make_options(target: Target, extra_conditions: &[&[u8]]) -> BundleOptions {
         Target::Bun => (bun_ast::Target::Bun, &[b"bun", b"node"], MAIN_FIELDS_BUN),
         Target::Node => (bun_ast::Target::Node, &[b"node"], MAIN_FIELDS_NODE),
     };
-    // 1. defaults, 2. node-addons, 3. user conditions (as `ESMConditions::init`)
+    // 1. defaults, 2. module-sync, 3. node-addons, 4. user conditions (as `ESMConditions::init`)
     let mut import = ConditionsMap::default();
     let mut require = ConditionsMap::default();
     let mut style = ConditionsMap::default();
@@ -53,10 +53,12 @@ fn make_options(target: Target, extra_conditions: &[&[u8]]) -> BundleOptions {
         import.insert(*c, ());
         require.insert(*c, ());
     }
-    for c in defaults.iter().copied().chain([b"node-addons".as_slice()]) {
+    // "module-sync" goes with "node" (Bun 1.5): the file is an ES module that `require()` can load.
+    let module_sync: &[&[u8]] = if defaults.contains(&b"node".as_slice()) { &[b"module-sync"] } else { &[] };
+    for c in defaults.iter().copied().chain(module_sync.iter().copied()).chain([b"node-addons".as_slice()]) {
         import.insert(c, ());
         require.insert(c, ());
-        if c != b"node-addons" {
+        if c != b"node-addons" && c != b"module-sync" {
             style.insert(c, ());
         }
     }
