@@ -46,6 +46,7 @@ const WASM_CRATES: { dir: string; target: string; packages: string[] }[] = [
       "bun_resolve_wasm",
       "bun_fmt_wasm",
       "bun_check_wasm",
+      "bun_lint_wasm",
       "bun_shell_wasm",
       "bun_htmlrewriter_wasm",
       "bun_crypto_wasm",

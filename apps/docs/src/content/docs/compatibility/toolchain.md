@@ -108,7 +108,8 @@ It reads the project like Bun reads the disk. It loads the first time (~3.3 MB c
 
   </details>
 - ✅ TypeScript's `lib.*.d.ts` files built in, those of the version Bun's checker is a port of
-- ❌ `--watch`, `--threads`, `--cwd`, and a `check` script in `package.json` (`bun check` always runs the checker)
+- ✅ A `check` script in `package.json` runs instead, as in Bun; `bun check --no-script` runs the checker
+- ❌ `--watch`, `--threads`, `--cwd`
 
 ## Formatter (`bun fmt`)
 
@@ -129,7 +130,28 @@ Use **Format** (top right of the code, on hover) or <kbd>Shift</kbd>+<kbd>Alt</k
 - 🟡 In a folder, files that `.prettierignore` lists count as unchanged instead of being left out of the count
 - ❌ Configs written in JavaScript (`prettier.config.js`) and Prettier plugins
 - ✅ Import sorting, as in Bun
+- ✅ An `fmt` script in `package.json` runs instead, as in Bun; `bun fmt --no-script` runs the formatter
 - ❌ No Tailwind class sorting
+- ❌ No `--staged` or `--changed`
+
+## Linter (`bun lint`)
+
+Bun 1.5's own linter, compiled to WebAssembly: ESLint's, typescript-eslint's and oxlint's rules, run natively. Type
+`bun lint` in the console. It prints what Bun prints and exits with Bun's codes (0 clean, 1 problems, 2 failed). It loads
+the first time you lint (~7.5 MB compressed), and reads the project from the console's current folder.
+
+- ✅ `bun lint [path…]` with no config (Bun's defaults), `.oxlintrc.json`, `.eslintrc.json` (and `.eslintrc.yaml`,
+  `package.json` `eslintConfig`) or `bunfig.toml` `[lint]`; `.gitignore` and ignore patterns apply
+- ✅ `--fix`, `--fix-dry-run`, `--fix-suggestions`, `--rule`, `--quiet`, `--max-warnings`, `--cwd`, `--stdin`
+- ✅ `-f` formats: stylish, compact, unix, json, github, checkstyle, junit
+- ✅ `--type-aware`: the rules that need types, with the project's `tsconfig.json` and TypeScript's built-in libraries
+- ✅ JSON and Markdown files, with the rules Bun has for them
+- ✅ `--help`, `--help --all`, `--rules`, `--init`
+- ✅ A `lint` script in `package.json` runs instead, as in Bun; one that is just `bun lint …` is the linter, and
+  `bun lint --no-script` always is
+- ❌ Configs written in JavaScript (`eslint.config.js`, `oxlint.config.ts`) and JavaScript plugins: `bun lint` says they
+  can't run here and exits with 2 (a plugin: 1, as oxlint does)
+- ❌ `--explain` and `--rules -f json`: the rules' documentation isn't built in
 - ❌ No `--staged` or `--changed`
 
 ## Module resolution

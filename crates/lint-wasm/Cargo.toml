@@ -1,0 +1,31 @@
+[package]
+name = "bun_lint_wasm"
+version = "0.0.0"
+edition = "2024"
+# check-wasm's: TypeScript's lib.*.d.ts files for the rules that need types (OUT_DIR/libs.bin), and a 32 MB stack.
+build = "../check-wasm/build.rs"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+bun_lint_driver = { path = "../../bun/src/lint/driver" }
+bun_wasm_stubs = { path = "../wasm-stubs" }
+bun_alloc = { path = "../../bun/src/bun_alloc" }
+bun_ast = { path = "../../bun/src/ast" }
+# `bun lint --help`: the flags' names and values
+bun_clap = { path = "../../bun/src/clap" }
+bun_core = { path = "../../bun/src/bun_core" }
+bun_parsers = { path = "../../bun/src/parsers" }
+bun_sema_driver = { path = "../../bun/src/sema/driver" }
+bun_sys = { path = "../../bun/src/sys" }
+# defines the bun_sys_host_* symbols bun_sys declares, as `bun_sys.*` wasm imports served by the VFS
+bun_sys_host = { path = "../sys-host", features = ["imports"] }
+# TypeScript's lib.*.d.ts files, deflated by build.rs (zstd's C library isn't linked on wasm)
+miniz_oxide = "0.8"
+# ICU's normalization (`Bun__normalizeUTF16`), for `json/no-unnormalized-keys`
+unicode-normalization = "0.1"
+
+[build-dependencies]
+zstd = "0.13"
+miniz_oxide = "0.8"
