@@ -8,6 +8,7 @@
 import EventEmitter from "events";
 import process from "./process";
 import { Readable } from "./stream";
+import dc from "./diagnosticsChannel";
 import { fileURLToPath } from "./url";
 import { spawnThread, type Child } from "../processes";
 import { hold, release } from "../loop";
@@ -153,6 +154,9 @@ export class Thread {
   }
 }
 
+// Bun 1.5 publishes each new Worker.
+const workerThreadsChannel = dc.channel("worker_threads");
+
 class Worker extends EventEmitter {
   readonly threadId: number;
   readonly stdin = null;
@@ -181,6 +185,7 @@ class Worker extends EventEmitter {
       },
     });
     this.threadId = this.#thread.threadId;
+    if (workerThreadsChannel.hasSubscribers) workerThreadsChannel.publish({ worker: this });
   }
 
   postMessage(value: unknown, transfer?: Transfer) {

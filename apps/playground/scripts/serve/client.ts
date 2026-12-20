@@ -79,6 +79,20 @@ export async function client(http: string, ws: string): Promise<string[]> {
   a.close(4001, "bye");
   log("a closed:", await aClosed, "c:", await next(c));
   c.close();
+  // Bun 1.5: websocket.error gets what a handler throws; pause() holds what the client sends until resume().
+  const t = await open("/ws?name=t");
+  log("t:", await next(t));
+  t.send("throw");
+  log("t:", await next(t));
+  const o = await open("/ws?name=open-throws").catch((e: Error) => e.message);
+  if (typeof o !== "string") log("open-throws:", await closed(o));
+  else log("open-throws:", o);
+  log("t:", await next(t), await next(t), await next(t));
+  t.send("pause");
+  log("t:", await next(t));
+  t.send("while paused");
+  log("t:", await next(t), await next(t), await next(t));
+  t.close(4003);
   log("no upgrade:", await open("/nows").then(() => "opened", (e: Error) => e.message));
   return lines;
 }

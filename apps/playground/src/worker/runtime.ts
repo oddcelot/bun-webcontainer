@@ -79,16 +79,18 @@ import { installPromiseKeyed } from "./promiseKeyed";
 import { makeFetchSession } from "./fetchSession";
 import { diff as bunDiff } from "./diff";
 import { makeArchive } from "./archive";
+import { setClientWebSocket } from "./node/ws";
 
 type Handler = (req: Request, server: unknown) => Response | Promise<Response>;
 type HtmlImport = { __htmlImport: string };
-type RouteValue = Response | Handler | HtmlImport | Partial<Record<string, Handler | Response>>;
+type RouteValue = Response | Blob | Handler | HtmlImport | Partial<Record<string, Handler | Response | Blob>>;
 type Routes = Record<string, RouteValue>;
 type WebSocketHandlers = {
   open?(ws: ServerWebSocket): void;
   message?(ws: ServerWebSocket, message: string | Uint8Array): void;
   close?(ws: ServerWebSocket, code: number, reason: string): void;
   drain?(ws: ServerWebSocket): void;
+  error?(error: unknown, ws: ServerWebSocket): unknown;
 };
 type ErrorHandler = (this: unknown, err: unknown) => unknown;
 type ServeOptions = {
@@ -359,6 +361,34 @@ class ServerWebSocket {
   getBufferedAmount() {
     return 0;
   }
+  #paused = false;
+  /** Messages that came while paused, delivered on `resume()`. */
+  #held: (string | Uint8Array)[] = [];
+  /** Bun 1.5: stops reading from the socket; what the client sends waits until `resume()`. */
+  pause() {
+    if (this.readyState === 1) this.#paused = true;
+  }
+  resume() {
+    if (!this.#paused) return;
+    this.#paused = false;
+    // Read on the next turn, as Bun's socket is: not inside the `resume()` call.
+    if (this.#held.length) setTimeout(() => this.#drainHeld(), 0);
+  }
+  get isPaused() {
+    return this.readyState === 1 && this.#paused;
+  }
+  #drainHeld() {
+    while (this.#held.length && !this.#paused && this.readyState === 1) this.#deliver(this.#held.shift()!);
+  }
+  /** A message from the client: to `websocket.message`, or held while paused. */
+  received(data: string | Uint8Array) {
+    if (this.readyState !== 1) return;
+    if (this.#paused || this.#held.length) this.#held.push(data);
+    else this.#deliver(data);
+  }
+  #deliver(data: string | Uint8Array) {
+    wsCall(this.inst, this, () => this.inst.websocket.message?.(this, data));
+  }
   close(code = 1000, reason = "") {
     if (this.readyState !== 1) return;
     this.port.postMessage({ type: "close", code, reason });
@@ -373,8 +403,30 @@ class ServerWebSocket {
     this.readyState = 3;
     for (const t of this.#subs) this.inst.topics.get(t)?.delete(this);
     this.#subs.clear();
+    this.#held = [];
     this.port.close();
-    this.inst.websocket.close?.(this, code, reason);
+    wsCall(this.inst, this, () => this.inst.websocket.close?.(this, code, reason));
+  }
+}
+
+/**
+ * Runs a `websocket` handler as Bun does: what it throws goes to `websocket.error(error, ws)` (Bun 1.5; `this` is
+ * undefined), or is an uncaught exception if there is none. What `error` throws is uncaught too.
+ */
+function wsCall(inst: Instance, ws: ServerWebSocket, run: () => unknown, onThrow?: () => void) {
+  try {
+    run();
+  } catch (err) {
+    if (err === EXIT || halted) throw err;
+    onThrow?.();
+    const onError = inst.websocket.error;
+    if (!onError) return uncaught(err, "uncaughtException");
+    try {
+      onError.call(undefined, err, ws);
+    } catch (e) {
+      if (e === EXIT || halted) throw e;
+      uncaught(e, "uncaughtException");
+    }
   }
 }
 
@@ -484,6 +536,41 @@ function createInstance(opts: ServeOptions): Instance {
       for (const ws of subs ?? []) ws.send(message);
       return subs?.size ? size(message) : 0;
     },
+    /**
+     * Bun 1.5's `server.fetch(input, init?)`: calls the `fetch` handler directly (not the routes, nor `error`) with
+     * a Request for `input`; a path is joined to the server's own origin (`0.0.0.0` without a hostname).
+     */
+    fetch(input: unknown, init?: { method?: string; headers?: HeadersInit; body?: BodyInit | null }) {
+      const handler = inst.handler;
+      if (!handler) return Promise.reject(new Error("fetch() requires the server to have a fetch handler"));
+      let req: Request;
+      try {
+        if (input instanceof Request) req = input.clone();
+        else if (typeof input === "string" || (typeof input === "object" && input !== null)) {
+          const text = String(input);
+          if (!text) return Promise.reject(new Error("fetch() URL must not be a blank string."));
+          const own = `http://${opts.hostname ?? "0.0.0.0"}:${port}`;
+          const url = URL.canParse(text) ? text : own + text;
+          req = new Request(URL.canParse(url) ? new URL(url).href.replace(/#.*$/, "") : url, { method: init?.method, headers: init?.headers, body: init?.body });
+        } else {
+          const kind = input === undefined ? "Undefined" : input === null ? "Null" : typeof input === "number" ? "Number" : typeof input === "boolean" ? "Boolean" : typeof input === "symbol" ? "Symbol" : typeof input === "bigint" ? "BigInt" : "Object";
+          return Promise.reject(codeError(TypeError, "ERR_INVALID_ARG_TYPE", `fetch() expects a string, but received ${kind}`));
+        }
+      } catch (err) {
+        return Promise.reject(err);
+      }
+      let value: unknown;
+      try {
+        value = runIn<unknown>(inst.context, handler, inst.server, [req, inst.server]);
+      } catch (err) {
+        return Promise.reject(err);
+      }
+      if (value instanceof Error) return Promise.reject(value);
+      if (value === undefined || value === null) return Promise.reject(new Error("fetch() returned an empty value"));
+      if (value instanceof Promise) return value;
+      if (value instanceof Response) Object.defineProperty(value, "url", { value: req.url, configurable: true });
+      return Promise.resolve(value);
+    },
     subscriberCount: (topic: string) => inst.topics.get(topic)?.size ?? 0,
     get pendingWebSockets() {
       let n = 0;
@@ -520,7 +607,7 @@ function createInstance(opts: ServeOptions): Instance {
  */
 const NativeResponse = Response;
 /** What Bun.serve adds to a response it sends: a default content type, and the body's length where it is known. */
-type Served = { type?: string; implicitType?: boolean; length?: number; bodyType?: string };
+type Served = { type?: string; implicitType?: boolean; length?: number; bodyType?: string; blob?: Blob };
 const served = new WeakMap<Response, Served>();
 const REDIRECT_STATUS = new Set([301, 302, 303, 307, 308]);
 const hasType = (init?: ResponseInit) => new Headers(init?.headers).has("content-type");
@@ -578,7 +665,11 @@ class ServerResponse extends NativeResponse {
     // The type a stream of this body carries (bodyStreams): the one Bun gives the body itself, whatever the headers say.
     if (typeof body === "string") info.bodyType = "text/plain;charset=utf-8";
     else if (body instanceof ReadableStream) info.bodyType = streamTypes.get(body);
-    else if (body instanceof Blob) info.bodyType = body.type || undefined;
+    else if (body instanceof Blob) {
+      info.bodyType = body.type || undefined;
+      // A Bun.file's: sent as a 404 if the file is gone by then (see dispatch).
+      info.blob = body;
+    }
     else if (body instanceof URLSearchParams) info.bodyType = "application/x-www-form-urlencoded;charset=UTF-8";
     // A form's boundary, which only the browser's own header has.
     else if (body instanceof FormData && !hasType(init)) info.bodyType = super.headers.get("content-type") ?? undefined;
@@ -598,7 +689,10 @@ class ServerResponse extends NativeResponse {
     return x instanceof NativeResponse;
   }
   static json(data: unknown, init?: ResponseInit) {
-    const r = new ServerResponse(JSON.stringify(data), init);
+    const text = JSON.stringify(data);
+    // Bun 1.5: undefined, a function or a symbol (no JSON text) is an error, not an empty body.
+    if (text === undefined) throw new TypeError("Value is not JSON serializable");
+    const r = new ServerResponse(text, init);
     if (!hasType(init)) r.headers.set("content-type", "application/json;charset=utf-8");
     return r;
   }
@@ -739,12 +833,13 @@ async function openSocket(inst: Instance, port: MessagePort, path: string, heade
       socket.closed(m.code, m.reason);
     } else if (m.type === "message" && socket.readyState === 1) {
       const data = typeof m.data === "string" ? m.data : (builtins.buffer as { Buffer: { from(b: ArrayBuffer): Uint8Array } }).Buffer.from(m.data);
-      inst.websocket.message?.(socket, data);
+      socket.received(data);
     }
   };
   const protocol = headers.find(([k]) => k === "sec-websocket-protocol")?.[1].split(",")[0].trim();
   port.postMessage({ type: "open", protocol });
-  inst.websocket.open?.(socket);
+  // An `open` that throws drops the connection (1006, `close` runs first), then `error` gets it, as in Bun.
+  wsCall(inst, socket, () => inst.websocket.open?.(socket), () => socket.close(1006));
 }
 
 const isHtmlImport = (v: unknown): v is HtmlImport => typeof v === "object" && v !== null && "__htmlImport" in v;
@@ -918,6 +1013,12 @@ async function dispatch(inst: Instance, req: Request, bodySize?: number): Promis
       res = await failed(inst, req, err);
     }
   if (!(res instanceof Response)) res = notAResponse(inst, req, res);
+  // Bun 1.5: a Bun.file whose file doesn't exist is a 404 with no body and none of the response's headers.
+  const blob = served.get(res as Response)?.blob;
+  if (blob instanceof BunFile && !vfs.files.has(blob.name)) {
+    (res as Response).body?.cancel().catch(() => {});
+    res = new Response(null, { status: 404 });
+  }
   return { res: res as Response, setCookies: requestCookies.get(req)?.toSetCookieHeaders() ?? [] };
 }
 
@@ -966,15 +1067,101 @@ async function route(inst: Instance, req: Request): Promise<Response> {
   for (const [pattern, value] of Object.entries(routes)) {
     const params = matchRoute(pattern, path);
     if (!params) continue;
-    if (value instanceof Response) return value.clone();
+    if (value instanceof Response || value instanceof Blob) {
+      const res = await staticRoute(req, value);
+      if (res) return res;
+      continue;
+    }
     if (isHtmlImport(value)) return serveBundledHtml(value);
     if (typeof value === "function") return call(value, routeRequest(req, params), server);
     // A HEAD to a route with only GET gets GET's response, without its body (as Bun answers it).
     const byMethod = value[req.method] ?? (req.method === "HEAD" ? value.GET : undefined);
-    if (byMethod) return byMethod instanceof Response ? byMethod.clone() : call(byMethod, routeRequest(req, params), server);
+    if (byMethod instanceof Response || byMethod instanceof Blob) {
+      const res = await staticRoute(req, byMethod);
+      if (res) return res;
+      continue;
+    }
+    if (byMethod) return call(byMethod, routeRequest(req, params), server);
   }
-  if (handler) return call(handler, req, server);
+  // `this` is the server, as in Bun.
+  if (handler) return runIn<Response | Promise<Response>>(context, handler, server, [req, server]);
   return new Response("Not Found", { status: 404 });
+}
+
+/** A static route's ETag, as Bun makes it: its bytes' xxHash64 as 16 hex digits, quoted; none without bytes. */
+const routeEtags = new WeakMap<Response | Blob, Promise<string | undefined>>();
+function etagOf(value: Response | Blob) {
+  let p = routeEtags.get(value);
+  if (!p) {
+    const bytes = value instanceof Response ? value.clone().arrayBuffer() : value.arrayBuffer();
+    p = bytes.then((b) => (b.byteLength ? `"${hash.xxHash64(new Uint8Array(b)).toString(16).padStart(16, "0")}"` : undefined));
+    routeEtags.set(value, p);
+  }
+  return p;
+}
+
+/**
+ * A route whose value is a `Response`, a Blob (with an ETag) or a `Bun.file()` (read when asked, with its
+ * Last-Modified; a missing file isn't served: the request goes on to the next route or `fetch`). Any method gets it,
+ * and conditional GETs and HEADs get Bun's 304 or 412 (FileRoute.rs `status_for_preconditions`, without ranges).
+ */
+async function staticRoute(req: Request, value: Response | Blob): Promise<Response | undefined> {
+  let res: Response;
+  let etag: string | undefined;
+  let lastModified: number | undefined;
+  if (value instanceof BunFile) {
+    if (!vfs.files.has(value.name)) return;
+    lastModified = value.lastModified;
+    res = new Response(await value.bytes(), { headers: { "content-type": value.type, "last-modified": new Date(lastModified).toUTCString() } });
+  } else {
+    res = value instanceof Response ? value.clone() : new Response(value, { headers: value.type ? { "content-type": value.type } : {} });
+    etag = res.headers.get("etag") ?? (await etagOf(value));
+    if (etag && !res.headers.has("etag")) res.headers.set("etag", etag);
+  }
+  const status = precondition(req, res.status, etag, lastModified);
+  if (status === res.status) return res;
+  res.body?.cancel().catch(() => {});
+  return new Response(null, { status, headers: servedHeaders(res, []).filter(([k]) => k !== "content-length") });
+}
+
+/** An entity tag of an If-Match or If-None-Match list: its opaque tag and whether it is weak (ETag.rs `parse`). */
+function entityTag(text: string) {
+  let t = text.trim();
+  const weak = t.startsWith("W/");
+  if (weak) t = t.slice(2).trimStart();
+  if (t.length >= 2 && t.startsWith('"') && t.endsWith('"')) t = t.slice(1, -1);
+  return { tag: t, weak };
+}
+/** The entity tags of a list: a comma inside quotes is part of its tag. */
+const entityTags = (list: string) => (list.match(/(?:[^,"]|"[^"]*"?)+/g) ?? []).map(entityTag);
+
+/** RFC 9110's preconditions as Bun checks them for a static or file route: the status to answer with. */
+function precondition(req: Request, status: number, etag: string | undefined, lastModified: number | undefined): number {
+  if ((req.method !== "GET" && req.method !== "HEAD") || status !== 200) return status;
+  const header = (name: string) => req.headers.get(name) || undefined;
+  const date = (name: string) => {
+    const t = Date.parse(header(name) ?? "");
+    return Number.isNaN(t) ? undefined : t;
+  };
+  const seconds = (ms: number) => Math.floor(ms / 1000);
+  const ifMatch = header("if-match");
+  if (ifMatch !== undefined) {
+    const ours = etag === undefined ? undefined : entityTag(etag);
+    const holds = ifMatch.trim() === "*" || (!!ours && !ours.weak && entityTags(ifMatch).some((t) => !t.weak && t.tag === ours.tag));
+    if (!holds) return 412;
+  } else {
+    const since = date("if-unmodified-since");
+    if (since !== undefined && lastModified !== undefined && seconds(lastModified) > seconds(since)) return 412;
+  }
+  const ifNoneMatch = header("if-none-match");
+  if (ifNoneMatch !== undefined) {
+    const star = ifNoneMatch.trim() === "*";
+    if (star || (etag !== undefined && entityTags(ifNoneMatch).some((t) => t.tag === entityTag(etag).tag))) return 304;
+  } else {
+    const since = date("if-modified-since");
+    if (since !== undefined && lastModified !== undefined && seconds(lastModified) <= seconds(since)) return 304;
+  }
+  return status;
 }
 const fmt = (v: unknown): string => {
   if (typeof v === "string") return v;
@@ -1305,7 +1492,8 @@ class BunFile extends Blob {
     const at = (i: number | undefined, dflt: number) => (i === undefined ? dflt : i < 0 ? Math.max(size + i, 0) : Math.min(i, size));
     const from = at(start, 0);
     const to = Math.max(at(end, size), from);
-    return new BunFile("/" + this.name, type ?? "", this.#start + from, this.#start + to);
+    // A file's slice keeps its type, as in Bun (a plain Blob's doesn't).
+    return new BunFile("/" + this.name, type ?? this.type, this.#start + from, this.#start + to);
   }
   write(data: unknown) {
     return tracked(writeFile(this, data));
@@ -1657,7 +1845,9 @@ async function build(opts: BuildOptions) {
  * A relative URL is invalid, as in Bun: the worker's own URL would make it a request to the playground.
  */
 const networkFetch = globalThis.fetch;
-const loopback = new Set(["localhost", "127.0.0.1", "[::1]", "0.0.0.0"]);
+const loopbackNames = new Set(["localhost", "127.0.0.1", "[::1]", "0.0.0.0"]);
+/** A host name that reaches this machine: as of Bun 1.5 also any `*.localhost` (RFC 6761). */
+const loopback = { has: (hostname: string) => loopbackNames.has(hostname) || hostname.endsWith(".localhost") };
 const fileFetch = async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = input instanceof Request ? input.url : String(input);
   if (!URL.canParse(url)) throw Object.assign(new TypeError("fetch() URL is invalid"), { code: "ERR_INVALID_URL" });
@@ -1883,6 +2073,8 @@ if (typeof globalThis.WebSocket === "function") {
     const inst = ownServer(url.href.replace(/^ws/, "http"));
     return inst && ((headers, port) => void openSocket(inst, port, url.pathname + url.search, headers, url.href));
   });
+  // `ws`'s client wraps this one, even after a program replaces the global.
+  setClientWebSocket(globalThis.WebSocket);
 }
 
 const HTML_ESCAPES: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#x27;" };

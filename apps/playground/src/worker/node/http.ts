@@ -12,11 +12,16 @@ type Any = any;
 export const STATUS_CODES: Record<number, string> = { 100: "Continue", 101: "Switching Protocols", 102: "Processing", 103: "Early Hints", 200: "OK", 201: "Created", 202: "Accepted", 203: "Non-Authoritative Information", 204: "No Content", 205: "Reset Content", 206: "Partial Content", 300: "Multiple Choices", 301: "Moved Permanently", 302: "Found", 303: "See Other", 304: "Not Modified", 307: "Temporary Redirect", 308: "Permanent Redirect", 400: "Bad Request", 401: "Unauthorized", 402: "Payment Required", 403: "Forbidden", 404: "Not Found", 405: "Method Not Allowed", 406: "Not Acceptable", 408: "Request Timeout", 409: "Conflict", 410: "Gone", 411: "Length Required", 412: "Precondition Failed", 413: "Payload Too Large", 414: "URI Too Long", 415: "Unsupported Media Type", 416: "Range Not Satisfiable", 417: "Expectation Failed", 418: "I'm a Teapot", 421: "Misdirected Request", 422: "Unprocessable Entity", 426: "Upgrade Required", 428: "Precondition Required", 429: "Too Many Requests", 431: "Request Header Fields Too Large", 451: "Unavailable For Legal Reasons", 500: "Internal Server Error", 501: "Not Implemented", 502: "Bad Gateway", 503: "Service Unavailable", 504: "Gateway Timeout", 505: "HTTP Version Not Supported" };
 export const METHODS = ["ACL", "BIND", "CHECKOUT", "CONNECT", "COPY", "DELETE", "GET", "HEAD", "LINK", "LOCK", "M-SEARCH", "MERGE", "MKACTIVITY", "MKCALENDAR", "MKCOL", "MOVE", "NOTIFY", "OPTIONS", "PATCH", "POST", "PROPFIND", "PROPPATCH", "PURGE", "PUT", "QUERY", "REBIND", "REPORT", "SEARCH", "SOURCE", "SUBSCRIBE", "TRACE", "UNBIND", "UNLINK", "UNLOCK", "UNSUBSCRIBE"];
 
-// The diagnostics channels Bun's http client publishes (Bun publishes none for the server).
+// The diagnostics channels Bun's http client publishes.
 const onRequestCreated = dc.channel("http.client.request.created");
 const onRequestStart = dc.channel("http.client.request.start");
 const onRequestError = dc.channel("http.client.request.error");
 const onResponseFinish = dc.channel("http.client.response.finish");
+// And its server, as of Bun 1.5 (each request comes on a connection of its own here).
+const onServerSocket = dc.channel("net.server.socket");
+const onServerResponseCreated = dc.channel("http.server.response.created");
+const onServerRequestStart = dc.channel("http.server.request.start");
+const onServerResponseFinish = dc.channel("http.server.response.finish");
 
 const TOKEN = /^[\^_`a-zA-Z\-0-9!#$%&'*+.|~]+$/;
 const nullBody = (s: number) => s === 101 || s === 204 || s === 205 || s === 304 || (s >= 100 && s < 200);
@@ -266,6 +271,7 @@ export class Server extends (NetServer as Any) {
       const addr = this.address();
       const socket = new Socket();
       socket.encrypted = this.encrypted;
+      if (onServerSocket.hasSubscribers) onServerSocket.publish({ socket });
       // A loopback request has no Host header (fetch can't set one): the host it was made to, as the client sends it;
       // a preview request's URL is the playground's.
       const url = URL.canParse(req.url) ? new URL(req.url) : undefined;
@@ -284,6 +290,9 @@ export class Server extends (NetServer as Any) {
         res.once("close", () => {
           if (!res.finished) resolve(new Response(null, { status: 499 }));
         });
+        if (onServerResponseCreated.hasSubscribers) onServerResponseCreated.publish({ request: incoming, response: res });
+        if (onServerRequestStart.hasSubscribers) onServerRequestStart.publish({ request: incoming, response: res, socket, server: this });
+        res.once("finish", () => onServerResponseFinish.hasSubscribers && onServerResponseFinish.publish({ request: incoming, response: res, socket, server: this }));
         if (!runIn(context, () => this.emit("request", incoming, res), undefined, [])) resolve(new Response("No request listener", { status: 503 }));
       }).catch((e) => new Response(String(e), { status: 500 }));
     };

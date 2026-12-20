@@ -166,6 +166,7 @@ Bun's own resolver, compiled to WebAssembly (~900 KB, loaded with the first modu
 
   - Like Bun's, `undici` has `request` (its body a stream with `json()`/`text()`) and `fetch`; its `Agent`, `Pool` and `MockAgent` are empty stand-ins.
   - `node-fetch` responses have node stream bodies and `buffer()`, `headers.raw()`.
+  - As in Bun, `ws` has a client: `new WebSocket(url)` reaches the program's own servers in-process and other hosts through the browser, with ws's events, `binaryType`, `pause()`/`resume()`, close codes (1005 for `close()` without one) and errors (an `'error'` without a listener is an uncaught exception), and `createWebSocketStream`. Unlike Bun's: no handshake `headers`, no pings sent, no `'upgrade'` or `'unexpected-response'` events, no `ws+unix:`.
   - Unlike Bun's, a request with a string body gets `content-type: text/plain;charset=UTF-8`, as `fetch` in a browser does.
 
   </details>
