@@ -19,8 +19,7 @@ async function show(v: unknown): Promise<string> {
 
 export async function streamConsumersCases(t: Case, log: (line: string) => void) {
   const require = createRequire(import.meta.url);
-  // Every built-in's namespace in the playground also has `__cjs` (moduleServer.ts), whatever the module.
-  t("stream/consumers names", () => [Object.keys(consumers).filter((k) => k !== "__cjs").sort().join(), Object.keys(consumers.default).join(), NAMES.map((n) => `${n}:${consumers[n].length}`).join()].join(" | "));
+  t("stream/consumers names", () => [Object.keys(consumers).sort().join(), Object.keys(consumers.default).join(), NAMES.map((n) => `${n}:${consumers[n].length}`).join()].join(" | "));
   t("stream/consumers specifiers", () => [require("stream/consumers") === require("node:stream/consumers"), require("stream/consumers").text === consumers.text, module.isBuiltin("stream/consumers"), module.isBuiltin("node:stream/consumers"), module.builtinModules.includes("stream/consumers"), typeof process.getBuiltinModule("node:stream/consumers")?.json, require("node:stream").consumers].join());
 
   const web = (chunks: unknown[]) => new ReadableStream({ start(c) { for (const x of chunks) c.enqueue(x); c.close(); } });

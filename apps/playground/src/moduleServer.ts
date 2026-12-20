@@ -1,5 +1,5 @@
 import { BASE } from "./base";
-import { commonJSFacade, exportNames as commonJSExportNames, isCommonJS, JS_LIKE, keepUseStrict, moduleKindOf, reexports, requireRuntimeImports, stripDirname, wrapCommonJS, wrappedBodyLine } from "./cjs";
+import { cjsValue, commonJSFacade, exportNames as commonJSExportNames, isCommonJS, JS_LIKE, keepUseStrict, moduleKindOf, registerCjsValue, reexports, requireRuntimeImports, stripDirname, wrapCommonJS, wrappedBodyLine } from "./cjs";
 import { firstLineLength, insertColumns, shiftFirstColumn } from "./sourceMap";
 import bunWrap from "./bunWrap.js?raw";
 import { loadTranspiler, type Resolver } from "./transpiler";
@@ -79,7 +79,7 @@ function hoistRequires(vfs: VFS, code: string, dir: string, url: (spec: string) 
   const imports = specs.map((s, i) => `import * as __h${i} from ${JSON.stringify(url(s))};`).join("");
   const table = specs.map((s, i) => `${JSON.stringify(s)}: __h${i}`).join(", ");
   // On the module's first line, so its lines stay the transpiler's (its source map's).
-  return `${imports}const __hoisted = { ${table} }; const __withHoisted = (r) => Object.assign((id) => (id in __hoisted ? ("__cjs" in __hoisted[id] ? __hoisted[id].__cjs : /\\.(json|jsonc|json5|toml|ya?ml)$/.test(id) ? __hoisted[id].default : __hoisted[id]) : r(id)), r);${code.replace(CREATE_REQUIRE, "__withHoisted($&)")}`;
+  return `${imports}const __hoisted = { ${table} }; const __withHoisted = (r) => Object.assign((id) => (id in __hoisted ? (/\\.(json|jsonc|json5|toml|ya?ml)$/.test(id) ? __hoisted[id].default : ${cjsValue("__hoisted[id]")}) : r(id)), r);${code.replace(CREATE_REQUIRE, "__withHoisted($&)")}`;
 }
 
 /** What the transpiler starts a module that uses a free `require` with (`transpile`'s `metaRequire`), as Bun does. */
@@ -137,7 +137,7 @@ function hoistMetaRequire(vfs: VFS, code: string, path: string, dir: string, url
   return `${imports}const __metaRequire = ((t, b) => (r => globalThis.__decorateRequire?.(r, ${JSON.stringify("/" + path)}) ?? r)((id) => {
   const n = String(id).replace(/^node:/, "");
   if (n in b && (n !== id || !${JSON.stringify(NODE_PREFIXED)}.includes(n))) return b[n];
-  if (id in t) return "__cjs" in t[id] ? t[id].__cjs : t[id];
+  if (id in t) return ${cjsValue("t[id]")};
   if (Object.hasOwn(${JSON.stringify(BUN_PACKAGE_ALIASES)}, id)) return b[${JSON.stringify(BUN_PACKAGE_ALIASES)}[id]];
   if (globalThis.__cjsRequire) return globalThis.__cjsRequire(id, ${JSON.stringify("/" + path)});
   throw new Error("Can't require " + JSON.stringify(id) + ". Only installed packages and built-ins work, with a literal name.");
@@ -506,13 +506,14 @@ function rewriteMeta(code: string, path: string, bun: boolean): string {
  * a CSS module's class names map to themselves.
  */
 function cssModule(path: string, target: ModuleTarget): string {
-  if (target === "bun") return "const m = {};\nexport default m;\nexport const __esModule = true;\nexport const __cjs = m;";
+  // On the server a require() gives the namespace, as in Bun.
+  if (target === "bun") return "const m = {};\nexport default m;\nexport const __esModule = true;";
   const href = JSON.stringify(`${VFS_ROOT}${path}`);
   const names = /\.module\.css$/.test(path) ? 'new Proxy({}, { get: (_, k) => (typeof k === "string" ? k : undefined) })' : "{}";
   return `if (!document.querySelector(\`link[href=\${CSS.escape(${href})}]\`)) document.head.append(Object.assign(document.createElement("link"), { rel: "stylesheet", href: ${href} }));
 const m = ${names};
 export default m;
-export const __cjs = m;`;
+${registerCjsValue(`${VFS_ROOT}__css/${path}`, "m")}`;
 }
 
 /**
@@ -536,8 +537,7 @@ async function runtimeCssModule(vfs: VFS, path: string, onError: (msg: string) =
     body: `const m = ${q(Object.fromEntries(classes))};
 export default m;
 ${classes.map(([k], i) => `const __c${i} = m[${q(k)}];`).join("\n")}
-${classes.length ? `export { ${classes.map(([k], i) => `__c${i} as ${q(k)}`).join(", ")} };` : ""}
-export const __cjs = m;`,
+${classes.length ? `export { ${classes.map(([k], i) => `__c${i} as ${q(k)}`).join(", ")} };` : ""}`,
   };
 }
 
@@ -570,7 +570,7 @@ function builtinModule(name: string): string {
   // A built-in with `__esModule` (bun:sqlite) has its default export as `default`, as an ES module would.
   return `${pre}const m = globalThis.__nodeBuiltins[${JSON.stringify(name)}];
 export default m.__esModule ? m.default : m;
-export const __cjs = m;
+${registerCjsValue(`${VFS_ROOT}__node/${name}`, "m")}
 ${names.length ? `export const { ${names.join(", ")} } = m;` : ""}`;
 }
 
@@ -973,7 +973,7 @@ async function serveModuleOnce(vfs: VFS, rawPath: string, onError: (msg: string)
     if (JS_LIKE.test(path) && !plugin) {
       await loadTranspiler();
       TARGET = target;
-      if (moduleKindOf(vfs, path, src, entry) === "cjs") return { status: 200, body: commonJSFacade(commonJSNames(vfs, path, src), `${VFS_ROOT}__cjs/${path}`) };
+      if (moduleKindOf(vfs, path, src, entry) === "cjs") return { status: 200, body: commonJSFacade(commonJSNames(vfs, path, src), `${VFS_ROOT}__cjs/${path}`, `${VFS_ROOT}${entry ? ENTRY_PREFIX : ""}${path}`) };
     }
     // An ES module: Bun's parser finds the specifiers, as `bun build --no-bundle` does (JSX per tsconfig too).
     // In the worker, with a source map: its error printer maps stack frames back to the file's lines (worker/sourceMaps.ts).

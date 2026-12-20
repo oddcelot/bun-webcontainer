@@ -199,23 +199,28 @@ export function wrapCommonJS(path: string, source: string, depUrl: (spec: string
   });
   const imports = deps.map(([, url], i) => `import * as __req${i} from ${JSON.stringify(url)};`).join("\n");
   // A data file is its value (its default export); in the worker none is here (depUrl gives null: see dataModule).
-  const table = deps.map(([s, url], i) => `${JSON.stringify(s)}: ${/\.(json|jsonc|json5|toml|ya?ml)$/.test(url) ? `{ __cjs: __req${i}.default }` : `__req${i}`}`).join(", ");
+  const isData = (url: string) => /\.(json|jsonc|json5|toml|ya?ml)$/.test(url);
+  const table = deps.flatMap(([s, url], i) => (isData(url) ? [] : [`${JSON.stringify(s)}: __req${i}`])).join(", ");
+  const data = deps.flatMap(([s, url], i) => (isData(url) ? [`${JSON.stringify(s)}: __req${i}.default`] : [])).join(", ");
   const dir = path.split("/").slice(0, -1).join("/");
   const file = JSON.stringify("/" + path);
   // Function declarations: a require in a cycle can call __cjsModule() before this module is evaluated.
-  // Wrapped CommonJS exports __cjsModule(), built-ins __cjs; anything else is an ES namespace.
+  // Wrapped CommonJS exports __cjsModule(), built-ins register their object (registerCjsValue); anything else is an
+  // ES namespace.
   // In the worker, globalThis.__cjsLoad keeps the instance in require.cache, so a require(variable) of this file
   // (which the worker evaluates itself) gets the same one; it also gives this require resolve, cache and main.
   // Other requires go to the worker's globalThis.__cjsRequire; in a page, where neither exists, they throw.
   return `${imports}
 function require(id) {
   const required = { ${table} };
+  const data = { ${data} };
+  if (id in data) return data[id];
   if (!(id in required)) {
     if (globalThis.__cjsRequire) return globalThis.__cjsRequire(id, ${file});
     throw Object.assign(new Error("Cannot find module " + JSON.stringify(id) + " from ${path}. Only literal require() of installed modules works here."), { code: "MODULE_NOT_FOUND" });
   }
   const ns = required[id];
-  return "__cjsModule" in ns ? ns.__cjsModule().exports : "__cjs" in ns ? ns.__cjs : ns;
+  return "__cjsModule" in ns ? ns.__cjsModule().exports : ${cjsValue("ns")};
 }
 function __run(module) {
 ${CJS_FUNCTION}${source.replace(/^#!/, "//")}
@@ -231,16 +236,26 @@ export function __cjsModule() {
 }
 
 /**
+ * What a require() of a served module gives, when that isn't its namespace (a built-in's object, a CommonJS file's
+ * `module.exports`): kept out of the namespace, which then has native Bun's keys only, in `globalThis.__cjsValues` by
+ * namespace. The module imports itself (`selfUrl`, the URL it is served at) for its namespace.
+ */
+export function registerCjsValue(selfUrl: string, value: string): string {
+  return `import * as __bwcCjsSelf from ${JSON.stringify(selfUrl)};
+(globalThis.__cjsValues ??= new WeakMap()).set(__bwcCjsSelf, ${value});`;
+}
+
+/** The expression for what a require() of the module whose namespace `ns` (an expression, evaluated twice) is gives. */
+export const cjsValue = (ns: string) => `(globalThis.__cjsValues?.has(${ns}) ? globalThis.__cjsValues.get(${ns}) : ${ns})`;
+
+/**
  * What ES modules import for a CommonJS file: runs its body (`bodyUrl`, see wrapCommonJS) and exports the result,
  * `names` (exportNames, and those of re-exported modules) as named exports.
  */
-export function commonJSFacade(names: string[], bodyUrl: string): string {
+export function commonJSFacade(names: string[], bodyUrl: string, selfUrl: string): string {
   return `import * as __body from ${JSON.stringify(bodyUrl)};
 const module = __body.__cjsModule();
-export function __cjsModule() {
-  return __body.__cjsModule();
-}
-export const __cjs = module.exports;
+${registerCjsValue(selfUrl, "module.exports")}
 export default module.exports && module.exports.__esModule && "default" in module.exports ? module.exports.default : module.exports;
 ${names.length ? `const { ${names.map((n, i) => `${n}: __e${i}`).join(", ")} } = module.exports;
 export { ${names.map((n, i) => `__e${i} as ${n}`).join(", ")} };` : ""}

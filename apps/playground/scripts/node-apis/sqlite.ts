@@ -20,8 +20,7 @@ export async function sqlite(t: Case, log: (line: string) => void) {
     }
   };
   // Bun 1.5: Database and Statement (the same classes), and statement.close().
-  // (The playground's namespaces of built-in modules also have `__cjs`, which the module server adds.)
-  t("sqlite Bun 1.5 exports", () => [Object.keys(nodeSqlite).filter((k) => k !== "__cjs").sort().join(), nodeSqlite.Database === DatabaseSync, nodeSqlite.Statement === StatementSync, Object.getOwnPropertyNames(StatementSync.prototype).includes("close")]);
+  t("sqlite Bun 1.5 exports", () => [Object.keys(nodeSqlite).sort().join(), nodeSqlite.Database === DatabaseSync, nodeSqlite.Statement === StatementSync, Object.getOwnPropertyNames(StatementSync.prototype).includes("close")]);
   {
     const db = new DatabaseSync(":memory:");
     const st = db.prepare("select 1 as a");

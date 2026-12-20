@@ -267,7 +267,6 @@ Bun's CommonJS rules, `require` and `createRequire` work in modules and in pages
   - In a page (a preview's `<script type="module">`), literal `require()`s of ES modules are imported up front.
 
   </details>
-- 🟡 An ES module that imports CommonJS also sees `__cjs` and `__cjsModule` in its namespace (`import * as ns`), the playground's own exports
 - ❌ Native `.node` addons
 
 ```js playground group=cjs title="counter.cjs"
