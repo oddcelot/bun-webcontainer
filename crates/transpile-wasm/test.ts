@@ -6,7 +6,7 @@ import { spawnSync } from "node:child_process";
 
 const wasm = readFileSync(new URL("../../target/wasm64-unknown-unknown/release/bun_transpile_wasm.wasm", import.meta.url));
 const t0 = performance.now();
-const { instance } = await WebAssembly.instantiate(wasm, { env: { resolve_specifier: () => 0n } });
+const { instance } = await WebAssembly.instantiate(wasm, { env: { resolve_specifier: () => 0n }, bun_sys: new Proxy({}, { get: () => () => -38n }) /* ENOSYS: no file system */ });
 console.log(`instantiate ${(performance.now() - t0).toFixed(1)} ms, imports: ${WebAssembly.Module.imports(new WebAssembly.Module(wasm)).length}`);
 type Wasm = { memory: WebAssembly.Memory; [fn: string]: any };
 const w = instance.exports as Wasm;

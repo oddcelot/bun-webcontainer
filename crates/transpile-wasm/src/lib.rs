@@ -7,7 +7,7 @@
 
 // The C/C++ stand-ins the parser and printer link against.
 use bun_wasm_stubs as _;
-// bun_sys declares bun_sys_host_* (syscalls); this crate never calls them, the stubs fail with ENOSYS.
+// bun_sys declares bun_sys_host_* (syscalls), as `bun_sys.*` imports: only `import.meta.glob` (`IMPORT_META_GLOB`) calls them.
 use bun_sys_host as _;
 
 use bun_alloc::Arena;
@@ -90,6 +90,10 @@ pub const TARGET_BUN: u32 = 65536;
 /// Not a tsconfig option: instrument the file for the playground's step debugger (see `debug`). The output ends in
 /// a NUL byte and the probe table (JSON), after the source map's `mappings` if there are any.
 pub const DEBUG: u32 = 131072;
+/// Not a tsconfig option: expand `import.meta.glob(...)` as Bun's runtime does (`ImportMetaGlobMode::Expand`), walking
+/// the host's file system (the `bun_sys` imports; the VFS in the playground, whose root is the project's). A relative
+/// `path` is taken from the root (`/` before it), as the parser needs the importer's absolute path.
+pub const IMPORT_META_GLOB: u32 = 262144;
 
 /// tsconfig `compilerOptions` for JSX, as strings ("" = not set). Per-file pragmas still win.
 #[derive(Clone, Default, Debug)]
@@ -160,6 +164,9 @@ pub type Resolver<'r> = &'r mut dyn FnMut(&[u8], u32) -> Option<Vec<u8>>;
 /// Record kinds passed to the resolver (`bun_ast::ImportKind`).
 pub const KIND_STMT: u32 = 2;
 pub const KIND_DYNAMIC: u32 = 4;
+/// Added to the kind of a source phase import (`import source x from`, `import.source(x)`): the host's module for it must
+/// have the source as its default export.
+pub const KIND_SOURCE_PHASE: u32 = 256;
 
 /// `transpile`, with each `import`/`export ... from`/`import("x")` specifier (from Bun's import records, so
 /// never text inside strings, templates or comments) passed through `resolve` before printing.
@@ -191,6 +198,15 @@ pub fn transpile_with(path: &[u8], source: &[u8], loader: Loader, flags: u32, re
                 if (kind != KIND_STMT && kind != KIND_DYNAMIC) || record.flags.contains(bun_ast::ImportRecordFlags::IS_UNUSED) {
                     continue;
                 }
+                // A browser can't parse `import source`: printed as a plain import of a module whose default export is
+                // the source (`import.source(x)` as `import(x).then((m) => m.default)`), as Bun's browser bundles do.
+                let kind = if record.phase == bun_ast::ImportPhase::Source {
+                    record.phase = bun_ast::ImportPhase::Evaluation;
+                    record.flags.insert(bun_ast::ImportRecordFlags::IMPORTS_BUNDLED_SOURCE);
+                    kind | KIND_SOURCE_PHASE
+                } else {
+                    kind
+                };
                 if let Some(new) = resolve(record.path.text, kind) {
                     record.path.text = arena.alloc_slice_copy(&new);
                 }
@@ -595,6 +611,12 @@ fn parser_options<'r>(loader: Loader, flags: u32, rt: Option<&'r runtime::Runtim
         opts.features.hot_module_reloading = true;
         opts.tree_shaking = false;
     }
+    if flags & IMPORT_META_GLOB != 0 {
+        // The glob's `/` is the top-level directory (the cwd in Bun): the VFS root here.
+        static ROOT: std::sync::Once = std::sync::Once::new();
+        ROOT.call_once(|| _ = bun_paths::fs::FileSystem::init(b"/"));
+        opts.import_meta_glob = bun_js_parser::ImportMetaGlobMode::Expand;
+    }
     // As `bundler/transpiler.rs`: an empty map is none.
     opts.replace_exports = rt.map(|rt| &rt.replace_exports).filter(|it| !it.is_empty());
     opts
@@ -629,6 +651,13 @@ fn with_ast_opts(
     let mut ast_alloc = bun_ast::ASTMemoryAllocator::borrowing(&arena);
     let _ast_scope = ast_alloc.enter();
 
+    let absolute;
+    let path = if flags & IMPORT_META_GLOB != 0 && !path.starts_with(b"/") {
+        absolute = [b"/", path].concat();
+        &absolute[..]
+    } else {
+        path
+    };
     let src = bun_ast::Source::init_path_string(path, source);
     let mut log = bun_ast::Log::init();
 
@@ -883,7 +912,7 @@ pub unsafe extern "C" fn scan_imports_c(
 //
 // The module imports `env.resolve_specifier(ptr: usize, len: usize, kind: u32) -> usize` (usize = i64 on wasm64).
 // `ptr`/`len` is the UTF-8 specifier as written, valid only during the call; `kind` is 2 (static import or
-// `export ... from`) or 4 (`import("literal")`). The host returns 0 to keep it, or a pointer from this module's
+// `export ... from`) or 4 (`import("literal")`), plus 256 for a source phase import (`KIND_SOURCE_PHASE`). The host returns 0 to keep it, or a pointer from this module's
 // `alloc(8 + n)` holding `n` as a little-endian u64 followed by `n` bytes of UTF-8 replacement. The transpiler
 // copies the bytes and frees the buffer. Memory may grow during `alloc`, so the host must re-view `memory.buffer`.
 #[cfg(target_family = "wasm")]

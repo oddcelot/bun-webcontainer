@@ -21,5 +21,6 @@ bun_paths = { path = "../../bun/src/paths" }
 bun_collections = { path = "../../bun/src/collections" }
 # Bun.Transpiler's md loader and .md imports (render_to_html)
 bun_md = { path = "../../bun/src/md" }
-# defines the bun_sys_host_* symbols bun_sys declares, as -ENOSYS stubs (keeps the wasm import-free)
-bun_sys_host = { path = "../sys-host" }
+# defines the bun_sys_host_* symbols bun_sys declares, as `bun_sys.*` wasm imports: `import.meta.glob` walks the
+# host's file system (the VFS); a host without one answers -ENOSYS
+bun_sys_host = { path = "../sys-host", features = ["imports"] }

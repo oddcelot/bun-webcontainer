@@ -187,6 +187,14 @@ const dynamicImport = (from: string, spec: unknown, options?: ImportCallOptions)
   const file = norm(path);
   return importUrl(`${VFS_ROOT}${file.endsWith(".css") ? "__css/" : ""}${file}`, options);
 };
+/** `import.source(expr)` in served modules (see rewriteMeta): the compiled module of a `.wasm` file (moduleServer.ts sourceModule). */
+g.__importSource = (from: string, spec: unknown) => {
+  const s = String(spec);
+  const pkg = !/^(file:|\/|\.|[a-z][a-z\d+.-]*:)/i.test(s) && from.startsWith("file:") ? resolve(s, dirname(norm(decodeURIComponent(new URL(from).pathname))), "import", "bun") : null;
+  const path = pkg ?? (/^(file:|\/|\.)/.test(s) && decodeURIComponent(new URL(s, from).pathname));
+  if (!path) return Promise.reject(new TypeError(`Cannot import the source of ${JSON.stringify(s)}`));
+  return importUrl(`${VFS_ROOT}__source/${norm(path)}`).then((m) => (m as { default: unknown }).default);
+};
 /** `import.meta.resolve` in served modules (see rewriteMeta), bound to the module's path. */
 g.__importMetaResolve = importMetaResolve;
 /** A served data file's value (see moduleServer.ts dataModule). */

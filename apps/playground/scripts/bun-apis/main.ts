@@ -3,6 +3,8 @@
 // bunfig.toml's preload (preload.ts registers the plugin that serves this import).
 import greeting from "preloaded:greeting";
 import { bun15 } from "./bun15.ts";
+import { glob } from "./glob.ts";
+import { imports } from "./imports.ts";
 import { plugins } from "./plugins.ts";
 import { router } from "./router.ts";
 import { stdout } from "./stdout.ts";
@@ -17,4 +19,6 @@ await stdout(log);
 await plugins(log);
 await using(log);
 await bun15(log);
+await glob(log);
+await imports(log);
 console.log("__end__");

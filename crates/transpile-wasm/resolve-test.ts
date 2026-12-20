@@ -1,6 +1,13 @@
 // transpile_resolve_c: import specifiers come from Bun's import records and are rewritten via `env.resolve_specifier`.
-import { readFileSync } from "node:fs";
+// `import.meta.glob` (IMPORT_META_GLOB) walks a VFS through the `bun_sys` imports; its keys and errors are compared with
+// native Bun's at run time.
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import assert from "node:assert/strict";
+import { VFS } from "../../packages/vfs/vfs.ts";
+import { createSysImports } from "../../packages/vfs/sysHost.ts";
 
 const wasm = readFileSync(new URL("../../target/wasm64-unknown-unknown/release/bun_transpile_wasm.wasm", import.meta.url));
 let resolver: (spec: string, kind: number) => string | null = () => null;
@@ -21,15 +28,19 @@ const { instance } = await WebAssembly.instantiate(wasm, {
       return p;
     },
   },
+  // Each glob test sets `sys` to a VFS's; ENOSYS without one.
+  bun_sys: new Proxy({}, { get: (_, name: string) => (...args: unknown[]) => (sys ? sys[name](...args) : -38n) }),
 });
+let sys: Record<string, (...args: unknown[]) => bigint> | undefined;
 w = instance.exports as Wasm;
 const LOADERS: Record<string, number> = { js: 0, jsx: 1, ts: 2, tsx: 3 };
+const IMPORT_META_GLOB = 262144;
 
-function run(path: string, source: string, fn: typeof resolver) {
+function run(path: string, source: string, fn: typeof resolver, flags = 0) {
   resolver = fn; calls.length = 0;
   const put = (s: string): [bigint, bigint] => { const b = enc.encode(s), p = w.alloc(BigInt(b.length)); new Uint8Array(w.memory.buffer, Number(p), b.length).set(b); return [p, BigInt(b.length)]; };
   const [pp, pl] = put(path), [sp, sl] = put(source);
-  const out = w.transpile_resolve_c(pp, pl, sp, sl, LOADERS[path.split(".").pop()!], 0);
+  const out = w.transpile_resolve_c(pp, pl, sp, sl, LOADERS[path.split(".").pop()!], flags);
   const v = new DataView(w.memory.buffer);
   const status = v.getBigUint64(Number(out), true), ptr = v.getBigUint64(Number(out) + 8, true), len = v.getBigUint64(Number(out) + 16, true);
   const text = dec.decode(new Uint8Array(w.memory.buffer, Number(ptr), Number(len)));
@@ -62,4 +73,68 @@ assert.ok(!calls.some(([s]) => s === "types-only"), JSON.stringify(calls));
 // the printer escapes whatever the host returns
 out = run("e.js", `import x from "a";use(x)`, () => `/v/it's é`);
 assert.ok(out.includes(`"/v/it's é"`) || out.includes("it's \\u00E9"), out);
+
+// source phase imports: plain imports a browser can parse, the host told which they are (kind + 256)
+out = run("f.ts", `import source m from "./a.wasm"; const n = await import.source("./b.wasm"); use(m, n);`, pre);
+assert.deepEqual(calls, [["./a.wasm", 258], ["./b.wasm", 260]]);
+assert.ok(out.includes(`import m from "/v/./a.wasm"`) && out.includes(`await import("/v/./b.wasm").then((m) => m.default)`), out);
+
+// import.meta.glob: the files it finds (keys only, which need no imports) and its errors, as native Bun's runtime has them.
+const files: Record<string, string> = {
+  "src/pages/about.ts": `export const title = "about";`,
+  "src/pages/home.ts": `export const title = "home";`,
+  "src/pages/sub/deep.ts": `export const title = "deep";`,
+  "src/pages/.hidden.ts": "",
+  "src/pages/data.json": "{}",
+  "src/pages/node_modules/x.ts": "",
+  "src/other/a.ts": "",
+  "public/logo.svg": "<svg/>",
+};
+const keys = `
+const show = (f) => { try { console.log(JSON.stringify(f())); } catch (e) { console.log(e.name + ": " + e.message); } };
+show(() => Object.keys(import.meta.glob("./pages/*.ts")));
+show(() => Object.keys(import.meta.glob("./pages/**/*.ts")));
+show(() => Object.keys(import.meta.glob("./pages/**/*.ts", { exhaustive: true })));
+show(() => Object.keys(import.meta.glob(["./pages/*", "!./pages/*.json"])));
+show(() => Object.keys(import.meta.glob("./*.ts")));
+show(() => Object.keys(import.meta.glob("/public/*")));
+show(() => Object.keys(import.meta.glob("**/a.ts")));
+show(() => Object.keys(import.meta.glob("../src/other/*.ts")));
+show(() => Object.keys(import.meta.glob("./*.ts", { base: "./pages" })));
+show(() => Object.keys(import.meta.glob("./pages/{about,home}.ts", { query: { raw: true, n: 1 } })));
+show(() => Object.keys(import.meta.glob("./nope/*.ts")));
+show(() => import.meta.glob("pages/*.ts"));
+show(() => { const p = "./pages/*.ts"; return import.meta.glob(p); });
+show(() => import.meta.glob("./pages/*.ts", { foo: 1 }));
+show(() => import.meta.glob("./pages/*.ts", { eager: "yes" }));
+show(() => import.meta.glob());
+show(() => typeof import.meta.glob);
+`;
+const dir = mkdtempSync(join(tmpdir(), "glob-"));
+try {
+  for (const [p, c] of Object.entries({ ...files, "src/main.ts": keys })) {
+    mkdirSync(dirname(join(dir, p)), { recursive: true });
+    writeFileSync(join(dir, p), c);
+  }
+  const native = spawnSync("bun", ["src/main.ts"], { cwd: dir, encoding: "utf8" });
+  assert.equal(native.status, 0, native.stderr);
+  const vfs = new VFS();
+  for (const [p, c] of Object.entries(files)) vfs.write(p, c);
+  sys = createSysImports(vfs, () => w.memory).bun_sys as unknown as typeof sys;
+  const js = run("src/main.ts", keys, () => null, IMPORT_META_GLOB);
+  const ours = spawnSync(process.execPath, ["--input-type=module", "-e", js], { encoding: "utf8" });
+  assert.equal(ours.stderr, "");
+  assert.equal(ours.stdout, native.stdout);
+
+  // What the keys stand for: lazy imports (an export picked with `import`), or eager import statements, each specifier
+  // through the host's resolver.
+  out = run("src/main.ts", `export const lazy = import.meta.glob("./pages/*.ts", { import: "title" }); export const eager = import.meta.glob("./pages/*.ts", { eager: true });`, pre, IMPORT_META_GLOB);
+  assert.match(out, /"\.\/pages\/about\.ts": \(\) => import\("\/v\/\.\/pages\/about\.ts"\)\.then\(\((\w+)\) => \1\.title\)/, out);
+  assert.match(out, /^import \* as ([\w$]+) from "\/v\/\.\/pages\/about\.ts";[^]*"\.\/pages\/about\.ts": \1,/m, out);
+  // Unchanged without the flag, as `bun build --no-bundle` leaves it.
+  assert.ok(run("src/main.ts", `import.meta.glob("./pages/*.ts");`, pre).includes(`import.meta.glob("./pages/*.ts")`));
+} finally {
+  sys = undefined;
+  rmSync(dir, { recursive: true, force: true });
+}
 console.log("resolve-test: ok");

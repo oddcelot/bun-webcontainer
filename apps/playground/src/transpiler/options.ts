@@ -19,6 +19,8 @@ export const FLAGS = {
   TARGET_BUN: 65536,
   /** The step debugger's probes (src/debug.rs); the output ends in a NUL and their table. */
   DEBUG: 131072,
+  /** Expand `import.meta.glob(...)` over the host's file system (the `bun_sys` imports). */
+  IMPORT_META_GLOB: 262144,
 } as const;
 
 /** transpile-wasm's loader numbers (`Loader::from_u32`), by `Bun.Transpiler` loader name. */
