@@ -91,7 +91,7 @@ const host = Bun.serve({
     if (d.event === "console") window.lines.push(...d.data.text.split("\\n"));
   });
 </script>`,
-      { headers: { "content-type": "text/html" } },
+      { headers: { "content-type": "text/html; charset=utf-8" } },
     ),
 });
 const profile = mkdtempSync(join(tmpdir(), "bun-apis-chrome-"));
