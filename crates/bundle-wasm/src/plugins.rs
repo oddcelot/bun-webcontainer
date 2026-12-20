@@ -7,29 +7,26 @@
 //! `WebAssembly.Suspending` and `bundle_c` in `WebAssembly.promising`) while an async hook runs.
 //! They return the answer's length; `take` then copies it into memory allocated here.
 //!
-//! Answer layout: byte 0 is 0 (no match), 1 (an answer) or 2 (the hook threw; the rest is the message).
-//! `resolve`'s answer: byte 1 `external`, a u32 (LE) path length, the path, then the namespace.
-//! `load`'s answer: byte 1 the loader (`bun_ast::Loader`'s discriminant), then the contents.
+//! Answer layout: byte 0 is 0 (no match), 1 (an answer) or 2 (the hook threw; the rest is the message). After a 0
+//! or a 1: a u32 (LE) length, a JSON header that long, then (`load`'s answer) the contents. Every header can carry the
+//! `messages` the callbacks returned (`errors` / `warnings`, see `messages`).
+//! `resolve`'s header: `{path, namespace, suffix, external, sideEffects, pluginData}`.
+//! `load`'s header: `{loader (bun_ast::Loader's discriminant), resolveDir, pluginData, readsAttributes}`.
+//! `pluginData` is the host's index of the value (see `bun_resolver::PluginData`), passed back with the requests it is for.
 
 use bun_bundler::bundle_v2::api::JSBundler::{Load, LoadSuccess, LoadValue, Plugin, Resolve, ResolveSuccess, ResolveValue};
+use serde_json::{Value, json};
 
 #[link(wasm_import_module = "bun_plugin")]
 unsafe extern "C" {
     #[link_name = "any_matches"]
     fn host_any_matches(on_load: u32, namespace: *const u8, namespace_len: usize, path: *const u8, path_len: usize) -> u32;
+    /// `args`: the request's JSON (`{namespace, path, importer, resolveDir, kind, with, pluginData}`).
     #[link_name = "resolve"]
-    fn host_resolve(
-        namespace: *const u8,
-        namespace_len: usize,
-        path: *const u8,
-        path_len: usize,
-        importer: *const u8,
-        importer_len: usize,
-        kind: *const u8,
-        kind_len: usize,
-    ) -> usize;
+    fn host_resolve(args: *const u8, args_len: usize) -> usize;
+    /// `args`: `{namespace, path, loader, side, suffix, with, hidesType, pluginData}`.
     #[link_name = "load"]
-    fn host_load(namespace: *const u8, namespace_len: usize, path: *const u8, path_len: usize, default_loader: u32, server_side: u32) -> usize;
+    fn host_load(args: *const u8, args_len: usize) -> usize;
     #[link_name = "take"]
     fn host_take(dst: *mut u8);
 }
@@ -41,6 +38,12 @@ static HANDLE: u8 = 0;
 pub fn enable(on: bool) {
     let p = if on { (&raw const HANDLE).cast::<Plugin>().cast_mut() } else { core::ptr::null_mut() };
     bun_bundler::bundle_v2::WASM_PLUGINS.store(p, core::sync::atomic::Ordering::Relaxed);
+}
+
+/// The plugins of this bundle, if it has any.
+pub fn handle() -> Option<&'static Plugin> {
+    // SAFETY: `enable` stores null or the address of `HANDLE`, which the hooks never read through.
+    unsafe { bun_bundler::bundle_v2::WASM_PLUGINS.load(core::sync::atomic::Ordering::Relaxed).as_ref() }
 }
 
 fn take(len: usize) -> Vec<u8> {
@@ -61,6 +64,76 @@ fn error(file: &[u8], text: &[u8]) -> bun_ast::Msg {
         },
         ..Default::default()
     }
+}
+
+fn text(v: &Value, key: &str) -> Vec<u8> {
+    v.get(key).and_then(Value::as_str).unwrap_or_default().as_bytes().to_vec()
+}
+
+/// A message or note as `bundler_plugin.rs` `data` reads one (esbuild's: columns from 0, Bun's from 1).
+fn data(m: &Value, file: &[u8]) -> bun_ast::Data {
+    let location = m.get("location").filter(|l| l.is_object()).map(|l| {
+        let line_text = text(l, "lineText");
+        let mut column = l.get("column").and_then(Value::as_f64).unwrap_or(0.0).max(0.0);
+        if !line_text.is_empty() {
+            column = column.min(line_text.len() as f64);
+        }
+        let mut file_of = text(l, "file");
+        if file_of.is_empty() {
+            file_of = file.to_vec();
+        }
+        bun_ast::Location {
+            file: file_of.into(),
+            namespace: text(l, "namespace").into(),
+            line_text: Some(line_text.into()),
+            length: l.get("length").and_then(Value::as_f64).unwrap_or(0.0) as u32 as usize,
+            offset: 0,
+            line: l.get("line").and_then(Value::as_f64).unwrap_or(0.0).clamp(0.0, 1e9) as i32,
+            column: (column + 1.0) as i32,
+        }
+    });
+    let location = location.or_else(|| (!file.is_empty()).then(|| bun_ast::Location { file: file.into(), ..Default::default() }));
+    bun_ast::Data { text: std::borrow::Cow::Owned(text(m, "text")), location }
+}
+
+/// The `errors` and `warnings` the callbacks returned (`messages: [{error, text, location, notes}]`), warnings first as
+/// `bundler_plugin.rs` `to_log` adds them. `file`: a load's path, the file of a message without one.
+fn messages(header: &Value, file: &[u8]) -> Vec<bun_ast::Msg> {
+    let list = header.get("messages").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    let of = |error: bool| {
+        list.iter().filter(move |m| m.get("error").and_then(Value::as_bool) == Some(error)).map(move |m| bun_ast::Msg {
+            kind: if error { bun_ast::Kind::Err } else { bun_ast::Kind::Warn },
+            data: data(m, file),
+            notes: m.get("notes").and_then(Value::as_array).map(|n| n.iter().map(|n| data(n, b"")).collect()).unwrap_or_default(),
+            ..Default::default()
+        })
+    };
+    of(false).chain(of(true)).collect()
+}
+
+/// Splits an answer into its status, its header and the rest.
+fn parse(answer: &[u8]) -> (u8, Value, &[u8]) {
+    let status = answer.first().copied().unwrap_or(0);
+    if status == 2 || answer.len() < 5 {
+        return (status, Value::Null, answer.get(1..).unwrap_or_default());
+    }
+    let n = u32::from_le_bytes(answer[1..5].try_into().unwrap()) as usize;
+    let header = answer.get(5..5 + n).and_then(|h| serde_json::from_slice(h).ok()).unwrap_or(Value::Null);
+    (status, header, answer.get(5 + n..).unwrap_or_default())
+}
+
+fn plugin_data(header: &Value) -> Option<bun_resolver::PluginData> {
+    header.get("pluginData").and_then(Value::as_u64).map(|i| bun_resolver::PluginData(i as u32))
+}
+
+fn with_json(with: &[(Vec<u8>, Vec<u8>)]) -> Value {
+    Value::Object(with.iter().map(|(k, v)| (String::from_utf8_lossy(k).into_owned(), String::from_utf8_lossy(v).into_owned().into())).collect())
+}
+
+fn ask(f: unsafe extern "C" fn(*const u8, usize) -> usize, args: &Value) -> Vec<u8> {
+    let args = args.to_string();
+    // SAFETY: `args` is live for the call; the host only reads it.
+    take(unsafe { f(args.as_ptr(), args.len()) })
 }
 
 /// # Safety
@@ -89,6 +162,11 @@ pub unsafe extern "C" fn JSBundlerPlugin__wasmAnyResolveMatches(
     unsafe { host_any_matches(0, importer_namespace, importer_namespace_len, path, path_len) != 0 }
 }
 
+fn utf8<'a>(p: *const u8, n: usize) -> std::borrow::Cow<'a, str> {
+    // SAFETY: the bundler passes live slices for the call.
+    String::from_utf8_lossy(if n == 0 { &[] } else { unsafe { core::slice::from_raw_parts(p, n) } })
+}
+
 /// # Safety
 /// As `JSBundlerPlugin__wasmAnyLoadMatches`; `request` is the bundler's `Box<Resolve>`, handed over
 /// for its one answer.
@@ -101,32 +179,43 @@ pub unsafe extern "C" fn JSBundlerPlugin__wasmMatchOnResolve(
     path_len: usize,
     importer: *const u8,
     importer_len: usize,
-    _resolve_dir: *const u8,
-    _resolve_dir_len: usize,
+    resolve_dir: *const u8,
+    resolve_dir_len: usize,
     request: *mut core::ffi::c_void,
     kind: *const u8,
     kind_len: usize,
 ) {
-    let len = unsafe { host_resolve(namespace, namespace_len, path, path_len, importer, importer_len, kind, kind_len) };
-    let answer = take(len);
     // SAFETY: the bundler's `Box::into_raw`; this takes it back once.
     let mut resolve = unsafe { Box::from_raw(request.cast::<Resolve>()) };
-    resolve.value = match answer.first() {
-        Some(1) if answer.len() >= 6 => {
-            let n = u32::from_le_bytes(answer[2..6].try_into().unwrap()) as usize;
-            ResolveValue::Success(ResolveSuccess {
-                external: answer[1] != 0,
-                path: Box::from(&answer[6..6 + n]),
-                namespace: Box::from(&answer[6 + n..]),
-                suffix: Box::default(),
-                is_side_effect_free: false,
-            })
-        }
-        Some(2) => ResolveValue::Err(error(resolve.import_record.source_file, &answer[1..])),
-        _ => ResolveValue::NoMatch,
-    };
     // SAFETY: `bv2` outlives every request of its pass.
     let bv2 = unsafe { &*resolve.bv2 };
+    let record = &resolve.import_record;
+    let args = json!({
+        "namespace": utf8(namespace, namespace_len),
+        "path": utf8(path, path_len),
+        "importer": utf8(importer, importer_len),
+        "resolveDir": utf8(resolve_dir, resolve_dir_len),
+        "kind": utf8(kind, kind_len),
+        "with": with_json(&record.with),
+        "pluginData": resolve.plugin_data(&bv2.plugin_data).map(|d| d.0),
+    });
+    let answer = ask(host_resolve, &args);
+    let (status, header, rest) = parse(&answer);
+    resolve.messages = messages(&header, b"");
+    resolve.value = match status {
+        1 => {
+            resolve.returned_data = plugin_data(&header);
+            ResolveValue::Success(ResolveSuccess {
+                external: header.get("external").and_then(Value::as_bool).unwrap_or(false),
+                path: text(&header, "path").into(),
+                namespace: text(&header, "namespace").into(),
+                suffix: text(&header, "suffix").into(),
+                is_side_effect_free: header.get("sideEffects").and_then(Value::as_bool) == Some(false),
+            })
+        }
+        2 => ResolveValue::Err(error(resolve.import_record.source_file, rest)),
+        _ => ResolveValue::NoMatch,
+    };
     bv2.on_resolve_async(resolve);
 }
 
@@ -143,19 +232,39 @@ pub unsafe extern "C" fn JSBundlerPlugin__wasmMatchOnLoad(
     default_loader: u8,
     graph: u8,
 ) {
-    // `bake_types::Graph`: 0 is the client.
-    let server_side = (graph != 0) as u32;
-    let len = unsafe { host_load(namespace, namespace_len, path, path_len, default_loader as u32, server_side) };
-    let answer = take(len);
     // SAFETY: as `JSBundlerPlugin__wasmMatchOnResolve`.
     let mut load = unsafe { Box::from_raw(request.cast::<Load>()) };
+    let with = load.owner.with();
+    let hides_type = with
+        .as_ref()
+        .and_then(|w| w.iter().find(|(k, _)| k == b"type"))
+        .is_some_and(|(_, v)| load.is_redundant_type(v));
+    let args = json!({
+        "namespace": utf8(namespace, namespace_len),
+        "path": utf8(path, path_len),
+        "loader": default_loader,
+        // `bake_types::Graph`: 0 is the client.
+        "side": if graph != 0 { "server" } else { "client" },
+        "suffix": String::from_utf8_lossy(load.owner.path().ignored_suffix()),
+        "with": with.as_deref().map(with_json),
+        "hidesType": hides_type,
+        "pluginData": load.plugin_data().map(|d| d.0),
+    });
+    let answer = ask(host_load, &args);
+    let (status, header, rest) = parse(&answer);
     let file = load.owner.path().text.to_vec();
-    load.value = match answer.first() {
-        Some(1) if answer.len() >= 2 => match loader(answer[1]) {
-            Some(loader) => LoadValue::Success(LoadSuccess { loader, source_code: Box::from(&answer[2..]), ..Default::default() }),
-            None => LoadValue::Err(error(&file, format!("Loader {} is not supported.", answer[1]).as_bytes())),
-        },
-        Some(2) => LoadValue::Err(error(&file, &answer[1..])),
+    load.messages = messages(&header, &file);
+    load.reads_attributes = header.get("readsAttributes").and_then(Value::as_bool).unwrap_or(false);
+    load.value = match status {
+        1 => {
+            load.returned_data = plugin_data(&header);
+            let id = header.get("loader").and_then(Value::as_u64).unwrap_or(u64::MAX);
+            match u8::try_from(id).ok().and_then(loader) {
+                Some(loader) => LoadValue::Success(LoadSuccess { loader, source_code: Box::from(rest), resolve_dir: text(&header, "resolveDir").into() }),
+                None => LoadValue::Err(error(&file, format!("Loader {id} is not supported.").as_bytes())),
+            }
+        }
+        2 => LoadValue::Err(error(&file, rest)),
         _ => LoadValue::NoMatch,
     };
     // SAFETY: as `JSBundlerPlugin__wasmMatchOnResolve`.
@@ -188,6 +297,11 @@ fn loader(id: u8) -> Option<bun_ast::Loader> {
         19 => Json5,
         20 => Md,
         21 => Xml,
+        22 => Binary,
+        23 => Empty,
+        24 => Copy,
+        25 => LocalCss,
+        26 => GlobalCss,
         _ => return None,
     })
 }

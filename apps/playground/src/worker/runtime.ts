@@ -6,7 +6,7 @@ import { loadSemver } from "../semver";
 import { dirname, norm, VFS, type FileData } from "@runbun/vfs";
 import { readConfig } from "../projectConfig";
 import { BUN_NAMES, builtinName, builtins, compressionStreams, installAsyncContext, installTimers, setBunFetch, setExit, setFs, setWatchReport, setRawStdio, setRequire, setStdio } from "./node";
-import { BuildPlugins } from "./buildPlugins";
+import { BuildPlugins, type PluginMessage } from "./buildPlugins";
 import { bundle, type BundleConfig, type BundleLog } from "./bundler";
 import { setHostVfs } from "./hostPackages";
 import { hash } from "./hash";
@@ -1447,10 +1447,109 @@ type BuildOptions = {
   /** A development build (NODE_ENV, the JSX dev runtime, the `development` condition); unset is production (Bun 1.5). */
   development?: boolean;
   emitDCEAnnotations?: boolean;
+  ignoreDCEAnnotations?: boolean;
+  splitRequire?: boolean;
+  modulePreload?: boolean;
+  inputSourcemaps?: boolean;
+  lineLimit?: number;
+  legalComments?: "none" | "inline" | "eof" | "linked" | "external";
+  dropLabels?: string[];
+  features?: string[];
+  cssTarget?: string | string[];
+  jsx?: { runtime?: string; factory?: string; fragment?: string; importSource?: string; development?: boolean; sideEffects?: boolean };
+  tsconfig?: string;
+  tsconfigRaw?: string | object;
+  dts?: boolean;
+  check?: boolean | { runExternalCode?: boolean };
 };
 
+/**
+ * Bun 1.5's newer `Bun.build` options as the bundler takes them, checked with `Config::from_js`'s messages (JSBundler.rs).
+ * `dts` and `check` need Bun's type checker, which the bundler in the browser doesn't include: they throw, as
+ * `Bun.build` in an executable built without it does, instead of building without the check.
+ */
+function buildOptions(o: BuildOptions): Partial<BundleConfig> {
+  const invalid = (message: string) => codeError(TypeError, "ERR_INVALID_ARG_TYPE", message);
+  for (const option of ["dts", "check"] as const)
+    if (o[option]) throw invalid(`${option}: the playground's Bun.build doesn't include the type checker. Run \`bun check\` (or \`bun --check <file>\`) in the console to type check`);
+  const loose = (v: unknown) => (v === undefined || v === null ? undefined : !!v);
+  const strings = (name: "dropLabels" | "features") => {
+    const v = o[name];
+    if (v === undefined || v === null) return undefined;
+    if (!Array.isArray(v)) throw invalid(`${name} must be an array`);
+    return v.map(String);
+  };
+  let lineLimit: number | undefined;
+  if (o.lineLimit !== undefined && o.lineLimit !== null) {
+    const n = o.lineLimit as unknown;
+    if (typeof n !== "number") throw invalid(`The "lineLimit" property must be of type number. Received ${typeof n}`);
+    if (!Number.isInteger(n)) throw invalid('The "lineLimit" property must be of type integer. Received number');
+    if (n < 0 || n > 4294967295) throw codeError(RangeError, "ERR_OUT_OF_RANGE", `The value of "lineLimit" is out of range. It must be >= 0 and <= 4294967295. Received ${n}`);
+    lineLimit = n;
+  }
+  const legal = o.legalComments as unknown;
+  if (legal !== undefined && legal !== null) {
+    if (typeof legal !== "string") throw invalid("legalComments must be a string");
+    if (!["none", "inline", "eof", "linked", "external"].includes(legal)) throw invalid('legalComments must be one of "none", "inline", "eof", "linked", "external"');
+  }
+  let cssTarget: string[] | undefined;
+  if (o.cssTarget !== undefined) {
+    const list = Array.isArray(o.cssTarget) ? o.cssTarget : [o.cssTarget];
+    if (Array.isArray(o.cssTarget) && list.length === 0) throw invalid("Expected cssTarget to have at least one target");
+    if (list.some((t) => typeof t !== "string")) throw invalid("Expected cssTarget to be a string or an array of strings");
+    cssTarget = list;
+  }
+  let jsx: BundleConfig["jsx"];
+  if (o.jsx) {
+    if (typeof o.jsx !== "object") throw invalid("jsx must be an object");
+    const j = o.jsx;
+    const text = (v: unknown) => (v === undefined || v === null ? undefined : String(v));
+    const runtime = text(j.runtime);
+    const name = runtime?.toLowerCase();
+    jsx = {
+      runtime:
+        name === undefined ? undefined : name === "classic" || name === "react" ? "classic" : name === "automatic" || name === "react-jsx" || name === "react-jsxdev" ? "automatic" : name === "preserve" ? "preserve" : undefined,
+      factory: text(j.factory),
+      fragment: text(j.fragment),
+      importSource: text(j.importSource),
+      development: loose(j.development),
+      sideEffects: loose(j.sideEffects),
+    };
+    if (runtime !== undefined && !jsx.runtime)
+      throw invalid(`Invalid jsx.runtime: '${runtime}'. Must be one of: 'classic', 'automatic', 'preserve', 'react', 'react-jsx', or 'react-jsxdev'`);
+  }
+  let tsconfigRaw: string | undefined;
+  if (o.tsconfigRaw) {
+    if (o.tsconfig !== undefined) throw invalid("Cannot use both tsconfigRaw and tsconfig");
+    const raw = o.tsconfigRaw;
+    if (typeof raw === "string") tsconfigRaw = raw;
+    else if (typeof raw === "object" && !Array.isArray(raw)) tsconfigRaw = JSON.stringify(raw);
+    else throw invalid("tsconfigRaw must be a string or an object");
+  }
+  return {
+    ignoreDCEAnnotations: loose(o.ignoreDCEAnnotations),
+    splitRequire: loose(o.splitRequire),
+    modulePreload: loose(o.modulePreload),
+    inputSourcemaps: loose(o.inputSourcemaps),
+    lineLimit,
+    legalComments: legal as BundleConfig["legalComments"],
+    dropLabels: strings("dropLabels"),
+    features: strings("features"),
+    cssTarget,
+    jsx,
+    tsconfigRaw,
+    tsconfig: o.tsconfig === undefined ? undefined : "/" + norm(nodePath.resolve(String(o.tsconfig))),
+  };
+}
+
+// `level` as Bun's (`bun_ast::Kind::string`): a warning is "warn".
 const buildLog = (l: BundleLog) =>
-  Object.assign(new Error(l.message), { name: "BuildMessage", level: l.level, message: l.message, position: l.file ? { file: l.file, line: l.line, column: l.column } : null });
+  Object.assign(new Error(l.message), { name: "BuildMessage", level: l.level === "warning" ? "warn" : l.level, message: l.message, position: l.file ? { file: l.file, line: l.line, column: l.column } : null });
+/** What plugin hooks returned in `errors` / `warnings`, as `Bun.build`'s logs (bundler_plugin.rs `to_build_messages`). */
+const pluginLogs = (messages: PluginMessage[]) =>
+  messages.map((m) =>
+    buildLog({ level: m.error ? "error" : "warning", message: m.text, ...(m.location?.file !== undefined && { file: m.location.file, line: m.location.line ?? 0, column: (m.location.column ?? 0) + 1 }) }),
+  );
 const formatLog = (l: BundleLog) => `${l.level}: ${l.message}${l.file ? `\n    at ${l.file}:${l.line}:${l.column}` : ""}`;
 
 /** `Bun.build`'s `env` as the bundler takes it, with the worker's `process.env` as the variables it reads. */
@@ -1478,9 +1577,17 @@ function buildNaming(naming: BuildOptions["naming"]): BundleConfig["naming"] {
  */
 async function build(opts: BuildOptions) {
   // As Bun's `Config::from_js`: the plugins' `setup` runs first and may change the options it reads after.
-  const plugins = await BuildPlugins.setup(opts.plugins, opts as Record<string, unknown>);
-  for (const ext of Object.keys(opts.loader ?? {}))
-    if (ext.length < 2 || !ext.startsWith(".")) throw new TypeError("loader property names must be file extensions, such as '.txt'");
+  const plugins = await BuildPlugins.setup(opts.plugins, opts as Record<string, unknown>, pluginLogs);
+  let newer: Partial<BundleConfig>;
+  try {
+    for (const ext of Object.keys(opts.loader ?? {}))
+      if (ext.length < 2 || !ext.startsWith(".")) throw new TypeError("loader property names must be file extensions, such as '.txt'");
+    newer = buildOptions(opts);
+  } catch (e) {
+    // A build that fails before it starts still disposes its plugins (bundler_plugin.rs `dispose`).
+    plugins?.dispose();
+    throw e;
+  }
   const entryPoints = (opts.entrypoints ?? []).map((e) => "/" + norm(nodePath.resolve(e.startsWith("file:") ? new URL(e).pathname : e)));
   const sm = opts.sourcemap;
   const config: BundleConfig = {
@@ -1505,14 +1612,19 @@ async function build(opts: BuildOptions) {
     ...buildEnv(opts.env),
     development: opts.development === undefined ? undefined : !!opts.development,
     emitDCEAnnotations: opts.emitDCEAnnotations === undefined ? undefined : !!opts.emitDCEAnnotations,
+    ...newer,
   };
   const outdir = opts.outdir ? "/" + norm(nodePath.resolve(opts.outdir)) : undefined;
   if (outdir) config.outdir = outdir;
   const res = await bundle(vfs, config, plugins);
+  if (res.invalid !== undefined) {
+    plugins?.dispose();
+    throw codeError(TypeError, "ERR_INVALID_ARG_TYPE", res.invalid);
+  }
   const logs = res.logs.map(buildLog);
   if (!res.success) {
     const result = { success: false, outputs: [] as BuildArtifact[], logs };
-    await plugins?.end(result);
+    await plugins?.end(result, pluginLogs);
     if (opts.throw === false) return result;
     throw Object.assign(new AggregateError(logs, "Bundle failed"), { name: "AggregateError" });
   }
@@ -1526,7 +1638,9 @@ async function build(opts: BuildOptions) {
   for (const o of outputs) o.sourcemap = outputs.find((m) => m.kind === "sourcemap" && m.path === `${o.path}.map`) ?? null;
   if (outdir) for (const o of outputs) await writeFile(o.path, o);
   const result = { success: true, outputs, logs };
-  await plugins?.end(result);
+  // `runOnEndCallbacks`: an onEnd that returns errors fails the build, which then throws unless `throw: false`.
+  const ended = await plugins?.end(result, pluginLogs);
+  if (ended?.newErrors && opts.throw !== false) throw Object.assign(new AggregateError(logs, "Bundle failed"), { name: "AggregateError" });
   return result;
 }
 

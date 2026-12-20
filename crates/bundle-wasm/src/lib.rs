@@ -14,10 +14,17 @@
 //!   CLI's `--env=disable`), envVars{} (the process env: the wasm has none of its own),
 //!   plugins: bool (the host's `bun_plugin.*` imports answer the plugin hooks, see plugins.rs),
 //!   emitDCEAnnotations: bool (default: unless whitespace is minified),
-//!   development: bool (`Bun.build`'s; unset builds for production unless `define` sets NODE_ENV, as since Bun 1.5)}`
+//!   development: bool (`Bun.build`'s; unset builds for production unless `define` sets NODE_ENV, as since Bun 1.5),
+//!   ignoreDCEAnnotations, splitRequire, modulePreload, inputSourcemaps: bool, lineLimit: number,
+//!   legalComments: "none"|"inline"|"eof"|"linked"|"external", dropLabels[], features[],
+//!   cssTarget: string[] ("chrome80", "safari16.4", "es2020", "esnext"), tsconfigRaw: string, tsconfig: path,
+//!   jsx: {runtime: "classic"|"automatic"|"preserve", factory, fragment, importSource, development, sideEffects}}`
+//!   `minify` also takes `keepNames` and `restructure`. An entry point with a `*` is a glob (unless a file has that
+//!   name): it is expanded as `Bun.build` expands it, or left to a plugin whose `onResolve` filter matches it.
 //! Result JSON: `{success, outputs: [{path, kind, loader, inputLoader, hash, contents, encoding?}], logs: [{level,
-//!   message, file, line, column}]}`. `contents` is text, or base64 with `encoding: "base64"` when the
-//!   output isn't valid UTF-8 (images, wasm and other binary assets).
+//!   message, file, line, column}], invalid?}`. `contents` is text, or base64 with `encoding: "base64"` when the
+//!   output isn't valid UTF-8 (images, wasm and other binary assets). `invalid` is the message of an option that
+//!   `Bun.build` throws for (a TypeError); nothing was built.
 
 // The C/C++ stand-ins the parser and printer link against.
 use bun_wasm_stubs as _;
@@ -45,6 +52,39 @@ fn string(v: &Value, key: &str) -> Option<Box<[u8]>> {
 
 fn flag(v: &Value, key: &str) -> bool {
     v.get(key).and_then(Value::as_bool).unwrap_or(false)
+}
+
+/// `Bun.build`'s `jsx` as its Config holds it: development unless stated, the rest unstated unless given.
+fn jsx(cfg: &Value) -> api::Jsx {
+    let j = cfg.get("jsx");
+    let text = |key: &str| j.and_then(|j| string(j, key)).unwrap_or_default();
+    let stated = j.and_then(|j| j.get("development")).and_then(Value::as_bool);
+    api::Jsx {
+        factory: text("factory"),
+        fragment: text("fragment"),
+        import_source: text("importSource"),
+        runtime: match j.and_then(|j| j.get("runtime")).and_then(Value::as_str) {
+            Some("classic") => api::JsxRuntime::Classic,
+            Some("automatic") => api::JsxRuntime::Automatic,
+            _ => api::JsxRuntime::_none,
+        },
+        development: stated.unwrap_or(true),
+        development_origin: if stated.is_some() { api::JsxOrigin::Stated } else { api::JsxOrigin::Default },
+        side_effects: j.is_some_and(|j| flag(j, "sideEffects")),
+    }
+}
+
+/// `cssTarget` (JSBundler.rs): the oldest browsers to compile CSS for. The error is `Bun.build`'s TypeError message.
+fn css_target(cfg: &Value) -> Result<Option<bun_bundler::bun_css::targets::Browsers>, String> {
+    use bun_bundler::bun_css::targets::{Browsers, EXPECTED_TARGET};
+    let Some(targets) = cfg.get("cssTarget").and_then(Value::as_array) else { return Ok(None) };
+    let mut browsers = Browsers::default();
+    for t in targets.iter().filter_map(Value::as_str) {
+        browsers
+            .add_targets(t.as_bytes())
+            .map_err(|bad| format!("Invalid cssTarget {}. {EXPECTED_TARGET}", bun_core::fmt::quote(bad)))?;
+    }
+    Ok(Some(browsers))
 }
 
 fn log_json(log: &bun_ast::Log) -> Vec<Value> {
@@ -121,10 +161,19 @@ pub fn bundle(config: &str) -> String {
             values: d.values().map(|v| Box::<[u8]>::from(v.as_str().unwrap_or("").as_bytes())).collect(),
         });
     }
+    // As `Bun.build`'s `transform_options` (js_bundle_completion_task.rs).
+    args.ignore_dce_annotations = flag(&cfg, "ignoreDCEAnnotations");
+    args.jsx = Some(jsx(&cfg));
+    args.tsconfig_raw = string(&cfg, "tsconfigRaw");
+    args.tsconfig_override = string(&cfg, "tsconfig");
+    let css_target = match css_target(&cfg) {
+        Ok(t) => t,
+        Err(message) => return json!({"success": false, "outputs": [], "logs": [], "invalid": message}).to_string(),
+    };
 
     let arena: &'static bun_alloc::Arena = Box::leak(Box::new(bun_alloc::Arena::new()));
     plugins::enable(flag(&cfg, "plugins"));
-    let result = run(arena, log, args, &cfg);
+    let result = run(arena, log, args, &cfg, css_target);
     plugins::enable(false);
     let (success, outputs) = match result {
         Ok(o) => (true, o),
@@ -141,22 +190,62 @@ fn run(
     log: &'static bun_ast::Log,
     args: api::TransformOptions,
     cfg: &Value,
+    css_target: Option<bun_bundler::bun_css::targets::Browsers>,
 ) -> Result<Vec<Value>, bun_bundler::Error> {
     use bun_bundler::options;
+    let jsx_development = args.jsx.as_ref().is_some_and(|j| j.development);
     let t: &mut Transpiler<'static> = arena.alloc(Transpiler::init(arena, log, args, None)?);
 
     let min = cfg.get("minify");
     let (mw, ms, mi) = match min {
         Some(Value::Bool(b)) => (*b, *b, *b),
-        Some(m @ Value::Object(_)) => (flag(m, "whitespace"), flag(m, "syntax"), flag(m, "identifiers")),
+        Some(m @ Value::Object(_)) => (flag(m, "whitespace"), flag(m, "syntax") || flag(m, "restructure"), flag(m, "identifiers")),
         _ => (false, false, false),
     };
     t.options.minify_whitespace = mw;
     t.options.minify_syntax = ms;
     t.options.minify_identifiers = mi;
+    t.options.inlining = ms;
+    t.options.minify_restructure = min.is_some_and(|m| flag(m, "restructure"));
+    t.options.keep_names = min.is_some_and(|m| flag(m, "keepNames"));
     // `/* @__PURE__ */` on calls like JSX's, unless whitespace is minified (js_bundle_completion_task.rs).
     t.options.emit_dce_annotations = cfg.get("emitDCEAnnotations").and_then(Value::as_bool).unwrap_or(!mw);
+    t.options.ignore_dce_annotations = flag(cfg, "ignoreDCEAnnotations");
     t.options.code_splitting = flag(cfg, "splitting");
+    // Both default to true (`from_api`, as `Bun.build`'s Config).
+    if let Some(b) = cfg.get("splitRequire").and_then(Value::as_bool) {
+        t.options.split_require = b;
+    }
+    if let Some(b) = cfg.get("modulePreload").and_then(Value::as_bool) {
+        t.options.module_preload = b;
+    }
+    t.options.jsx_preserve = cfg.get("jsx").and_then(|j| j.get("runtime")).and_then(Value::as_str) == Some("preserve");
+    t.options.drop_labels = strs(cfg, "dropLabels").into();
+    let mut features = bun_collections::StringSet::new();
+    for f in strs(cfg, "features") {
+        features.insert(&f);
+    }
+    t.options.bundler_feature_flags = Some(Box::new(features));
+    t.options.css_target = css_target;
+    t.options.output.input_sourcemaps = flag(cfg, "inputSourcemaps");
+    t.options.output.line_limit = cfg.get("lineLimit").and_then(Value::as_u64).map_or(0, |n| n.min(u32::MAX as u64) as u32);
+    t.options.output.legal_comments = cfg.get("legalComments").and_then(Value::as_str).and_then(|l| {
+        bun_options_types::output_options::LEGAL_COMMENTS_MAP.get(l.as_bytes()).copied()
+    });
+    // A `*` in an entry point (JSBundler.rs `Config::from_js`): the files it matches, unless a plugin's onResolve takes it.
+    let written = core::mem::take(&mut t.options.entry_points);
+    let (mut entry_points, mut entry_files) = (Vec::new(), Vec::new());
+    for entry in written.iter() {
+        let stays = plugins::handle().is_some_and(|p| bun_bundler::entry_point_globs::is_for_plugins(entry, p));
+        for file in bun_bundler::entry_point_globs::expand(core::slice::from_ref(entry), None, bun_glob::walk::Globstar::StopsAtSymlinks) {
+            let entry = if stays { entry.clone() } else { file.clone() };
+            if !entry_points.contains(&entry) {
+                entry_points.push(entry);
+            }
+            entry_files.push(file);
+        }
+    }
+    t.options.entry_points = entry_points.into();
     t.options.output_format = match cfg.get("format").and_then(Value::as_str) {
         Some("cjs") => options::Format::Cjs,
         Some("iife") => options::Format::Iife,
@@ -199,7 +288,11 @@ fn run(
         t.options.asset_naming = n;
     }
     // Root dir: nearest common directory of the entry points, as the CLI does.
-    let entries: Vec<&[u8]> = t.options.entry_points.iter().map(|s| &**s).collect();
+    // A pattern left to a plugin is no directory: the files it matches give the root, as in `Bun.build`.
+    let entries: Vec<&[u8]> = match t.options.entry_points.iter().any(|e| e.contains(&b'*')) {
+        true => entry_files.iter().map(|s| &**s).collect(),
+        false => t.options.entry_points.iter().map(|s| &**s).collect(),
+    };
     let root: Box<[u8]> = match string(cfg, "rootDir") {
         Some(r) => r,
         None if entries.len() == 1 => bun_paths::dirname(entries[0]).unwrap_or(b"/").into(),
@@ -238,7 +331,13 @@ fn run(
         Some(false) => options::RequestedNodeEnv::Production,
         None => options::RequestedNodeEnv::ProductionByDefault,
     });
+    t.configure_from_tsconfig();
     t.configure_defines()?;
+    // `jsx: { development: false }` keeps the production runtime in a development build.
+    if !jsx_development {
+        t.options.force_node_env = options::ForceNodeEnv::Unspecified;
+        t.options.jsx.development = false;
+    }
     if !t.options.production {
         t.options.conditions.append_slice(&[b"development" as &[u8]]);
     }

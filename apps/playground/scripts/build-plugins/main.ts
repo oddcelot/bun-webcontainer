@@ -7,7 +7,7 @@ import type { BunPlugin } from "bun";
 const root = import.meta.dir;
 const src = `${root === "/" ? "" : root}/src`;
 /** Paths under the project as `./…`, so native Bun (a temp folder) and the playground print the same. */
-const prefix = new RegExp(`(^|[\\s"'(])${(root === "/" ? "/(?=[^/\\s\"'])" : root.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&") + "/")}`, "g");
+const prefix = new RegExp(`(^|[\\s"'(])${(root === "/" ? "/(?=[^/*\\s\"'])" : root.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&") + "/")}`, "g");
 const rel = (v: unknown): unknown =>
   typeof v === "string"
     ? v.replace(prefix, "$1./")
@@ -334,5 +334,134 @@ await artifacts("css-entry", "styled.css");
 await artifacts("css-naming", "styled.ts", { naming: { entry: "[dir]/[name]-out.[ext]", asset: "assets/[name].[ext]" } });
 await artifacts("css-two-entries", "plain.js", { entrypoints: [`${src}/css/plain.js`, `${src}/css/lazy.ts`] });
 await artifacts("css-minify", "styled.ts", { minify: true });
+
+// Bun 1.5's plugin API: pluginData (onResolve → onLoad → the onResolve of its imports), a resolveDir from onLoad,
+// onResolve without a namespace for imports from any namespace, suffix, `with`, the newer loaders, errors and warnings
+// that hooks return, and onDispose.
+const v15: unknown[] = [];
+const v15src = `${src}/v15`;
+await run("v15", "v15/entry.ts", [
+  {
+    name: "v15",
+    setup(build) {
+      build.onResolve({ filter: /^virt$/ }, (a) => {
+        v15.push(["resolve virt", a.namespace, a.kind, a.with, a.pluginData]);
+        return { path: "virt", namespace: "v", pluginData: { from: "resolve" } };
+      });
+      build.onLoad({ filter: /.*/, namespace: "v" }, (a) => {
+        v15.push(["load virt", a.path, a.namespace, a.pluginData, a.suffix]);
+        return {
+          contents: 'export * from "./rel"; export const v = 1;',
+          loader: "ts",
+          resolveDir: v15src,
+          pluginData: { from: "load" },
+          warnings: ["load warning", { text: "with a location", location: { line: 1, column: 2, lineText: "abc" } }],
+        };
+      });
+      // No namespace: it also sees "./rel" from the "v" module, with that module's resolveDir and pluginData.
+      build.onResolve({ filter: /^\.\/rel$/ }, (a) => {
+        v15.push(["resolve rel", a.namespace, a.importer, a.resolveDir, a.pluginData]);
+        return undefined;
+      });
+      build.onResolve({ filter: /\?raw$/ }, (a) => ({ path: a.path.slice(2, -4), suffix: "?raw", namespace: "raw" }));
+      build.onLoad({ filter: /.*/, namespace: "raw" }, async (a) => {
+        v15.push(["load raw", a.path, a.suffix]);
+        return { contents: await Bun.file(`${v15src}/${a.path}`).text(), loader: "text" };
+      });
+      build.onResolve({ filter: /^virtual-/ }, (a) => {
+        v15.push(["resolve", a.path, a.with]);
+        return { path: a.path, namespace: "gen", sideEffects: false };
+      });
+      build.onLoad({ filter: /.*/, namespace: "gen" }, (a) => {
+        v15.push(["load", a.path, a.with]);
+        if (a.path === "virtual-empty") return { contents: "ignored", loader: "empty" };
+        if (a.path === "virtual-bin") return { contents: new Uint8Array([1, 2, 255]), loader: "binary" };
+        if (a.path === "virtual-css") return { contents: ".a { color: red }", loader: "local-css" };
+        return { contents: '{"j": true}', loader: "json" };
+      });
+      build.onEnd(() => ({ warnings: ["end warning"] }));
+    },
+  },
+]);
+for (const s of v15.map((x) => show(x)).sort()) console.log(`v15.seen: ${s}`);
+
+await run("resolve-errors", "replace.ts", [
+  { name: "e", setup: (b) => void b.onResolve({ filter: /replaced/ }, () => ({ errors: [{ text: "resolve error" }, "second"], warnings: ["resolve warning"] })) },
+]);
+await run("load-errors", "replace.ts", [
+  { name: "e", setup: (b) => void b.onLoad({ filter: /replaced\.ts$/ }, () => ({ errors: [new Error("load error")], contents: "never" })) },
+]);
+await run("load-warnings-only", "replace.ts", [
+  {
+    name: "w",
+    setup(build) {
+      build.onLoad({ filter: /replaced\.ts$/ }, () => ({ warnings: ["first warns and passes"] }));
+      build.onLoad({ filter: /replaced\.ts$/ }, () => ({ contents: "export const original = 'second';" }));
+    },
+  },
+]);
+await run("unused-namespace", "replace.ts", [
+  { name: "u", setup: (b) => void b.onResolve({ filter: /replaced/ }, () => ({ namespace: "nothing" })) },
+]);
+await run("end-errors", "plain.ts", [{ name: "e", setup: (b) => void b.onEnd(() => ({ errors: ["end error"] })) }]);
+await run("end-errors-no-throw", "plain.ts", [{ name: "e", setup: (b) => void b.onEnd(() => ({ errors: ["end error"] })) }], { throw: false });
+await run("start-errors", "plain.ts", [{ name: "e", setup: (b) => void b.onStart(() => ({ errors: ["start error"] })) }]);
+const disposed: string[] = [];
+await run("dispose", "plain.ts", [
+  {
+    name: "d",
+    setup(build) {
+      build.onEnd(async () => {
+        await Bun.sleep(1);
+        disposed.push("end");
+      });
+      build.onDispose(() => void disposed.push("dispose one"));
+      build.onDispose(() => void disposed.push("dispose two"));
+    },
+  },
+]);
+await Bun.sleep(20);
+log("dispose.order", disposed);
+await invalid("dispose-not-function", [{ name: "x", setup: (b: Bun.PluginBuilder) => b.onDispose(42 as never) }]);
+
+// Bun 1.5's Bun.build options, through the playground's runtime (crates/bundle-wasm/test.ts compares more of them).
+const classic = { jsx: { runtime: "classic", factory: "h" } } as Partial<Bun.BuildConfig>;
+await run("opt-plain", "v15/opts.tsx", [], { ...classic });
+await run("opt-many", "v15/opts.tsx", [], {
+  ...classic,
+  cssTarget: "chrome80",
+  dropLabels: ["DEV"],
+  features: ["PREMIUM"],
+  legalComments: "eof",
+  minify: { identifiers: true, keepNames: true },
+} as Partial<Bun.BuildConfig>);
+await run("opt-preserve", "v15/opts.tsx", [], { jsx: { runtime: "preserve" }, lineLimit: 30, ignoreDCEAnnotations: true } as Partial<Bun.BuildConfig>);
+await run("opt-tsconfigRaw", "v15/opts.tsx", [], { tsconfigRaw: { compilerOptions: { jsx: "react", jsxFactory: "hh" } }, legalComments: "none" } as Partial<Bun.BuildConfig>);
+await run("opt-glob", "v15/o*.ts", []);
+const badOption = async (label: string, extra: Record<string, unknown>) => {
+  try {
+    await Bun.build({ entrypoints: [`${src}/plain.ts`], ...extra });
+    log(label, "built");
+  } catch (e) {
+    const err = e as { name?: string; message?: string; code?: string };
+    log(label, { name: err.name, message: err.message, code: err.code });
+  }
+};
+await badOption("bad-cssTarget", { cssTarget: ["chrome80", "netscape4"] });
+await badOption("bad-cssTarget-empty", { cssTarget: [] });
+await badOption("bad-cssTarget-type", { cssTarget: 5 });
+await badOption("bad-jsx", { jsx: "x" });
+await badOption("bad-jsx-runtime", { jsx: { runtime: "nope" } });
+await badOption("bad-legalComments", { legalComments: "x" });
+await badOption("bad-legalComments-type", { legalComments: 5 });
+await badOption("bad-lineLimit", { lineLimit: -1 });
+await badOption("bad-lineLimit-type", { lineLimit: "x" });
+await badOption("bad-dropLabels", { dropLabels: "DEV" });
+await badOption("bad-features", { features: "X" });
+await badOption("bad-tsconfigRaw", { tsconfigRaw: [] });
+await badOption("bad-tsconfig-both", { tsconfigRaw: "{}", tsconfig: "./tsconfig.json" });
+// Native Bun type checks; the playground's bundler has no type checker and says so.
+await badOption("dts", { entrypoints: [`${v15src}/rel.ts`], dts: true, outdir: `${root === "/" ? "" : root}/dts-out` });
+await badOption("check", { entrypoints: [`${v15src}/typeerr.ts`], check: true });
 
 console.log("__end__");
