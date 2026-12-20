@@ -352,7 +352,7 @@ tasks:
     # The dock under the preview and its Devtools tab (scripts/devtools-dock.ts): the console alone, the Debug tab at a
     # pause, a failed run's console; Solid's devtools in the dock for solid-start-devtools and solid-ssr-dashboard, their
     # keys, one toolbar per preview tab, and the embed; Vue's in vue-demo; Nuxt DevTools 4 and 3 in the embed
-    # (fixtures/nuxt-devtools). Needs Chrome and the npm registry, so it isn't part of `test`.
+    # (examples/nuxt-demo, and it on Nuxt 4.6.4). Needs Chrome and the npm registry, so it isn't part of `test`.
     command: 'bun scripts/devtools-dock.ts'
     toolchains: ['bun']
     options:

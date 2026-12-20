@@ -10,7 +10,7 @@
 //   Pinia store, and the page's own DevTools button hidden;
 // - in the embed, the tab shows too, and after an edit (Vite reloads a start-mode page for it) the toolbar is back, on
 //   the page shown;
-// - fixtures/nuxt-devtools (nuxt-demo with `@nuxt/devtools` ^4: Nuxt 4.7 no longer brings them) in the embed opens on
+// - nuxt-demo (with `@nuxt/devtools` ^4 since Nuxt 4.7 no longer brings them) in the embed opens on
 //   it as well, with Nuxt DevTools 4's client in the dock, connected to the app, again after a reload of the page, and
 //   the page's own dock hidden; then the same with Nuxt 4.6.4, which brings DevTools 3.
 // Installs the examples from npm, so it isn't part of `test`.
@@ -191,7 +191,12 @@ const walk = (dir: string): string[] =>
   readdirSync(dir).flatMap((name) => (name === "node_modules" ? [] : statSync(join(dir, name)).isDirectory() ? walk(join(dir, name)) : [join(dir, name)]));
 const read = (dir: string): Record<string, string> => Object.fromEntries(walk(dir).map((p) => [relative(dir, p), readFileSync(p, "utf8")]));
 const files = read(join(app, "examples/solid-start-devtools"));
-const nuxt4 = read(join(app, "fixtures/nuxt-devtools"));
+// The example's tracked files: a native run leaves .nuxt, .data and node_modules in the submodule.
+const tracked = (dir: string): Record<string, string> =>
+  Object.fromEntries(
+    Bun.spawnSync(["git", "ls-files", "-z"], { cwd: dir }).stdout.toString().split("\0").filter(Boolean).map((p) => [p, readFileSync(join(dir, p), "utf8")]),
+  );
+const nuxt4 = tracked(join(app, "examples/nuxt-demo"));
 const nuxt3Pkg = JSON.parse(nuxt4["package.json"]);
 delete nuxt3Pkg.dependencies["@nuxt/devtools"];
 nuxt3Pkg.dependencies.nuxt = "4.6.4";
