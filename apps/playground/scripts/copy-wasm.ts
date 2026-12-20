@@ -1,4 +1,4 @@
-import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 
 const files = [
   ["../../../target/wasm64-unknown-unknown/release/bun_semver_wasm.wasm", "bun_semver_wasm.wasm"],
@@ -19,6 +19,17 @@ const files = [
 // `--strip` (prebuild) drops the custom sections: mostly "name", the Rust function names that only make stack traces
 // readable, about a fifth of each file. Dev keeps them, so panics there still show where they came from.
 const strip = process.argv.includes("--strip");
+
+/**
+ * Writes `bytes` to `dest` unless it already holds them, so a run with nothing new rewrites nothing (the headless test
+ * tasks run this before each run: moon.yml copy-wasm) and Vite sees no change. Returns whether it wrote.
+ */
+function writeIfChanged(dest: URL, bytes: Uint8Array | string): boolean {
+  const next = typeof bytes === "string" ? Buffer.from(bytes) : bytes;
+  if (existsSync(dest) && readFileSync(dest).equals(next)) return false;
+  writeFileSync(dest, next);
+  return true;
+}
 
 /** The module without its custom sections (id 0); every other section is copied byte for byte. */
 function stripCustomSections(bytes: Uint8Array): Buffer {
@@ -49,17 +60,19 @@ try {
   const parseTask = readFileSync(new URL("../../../bun/src/bundler/ParseTask.rs", import.meta.url), "utf8");
   const tail = /const RUNTIME_USING_OTHER: &str = "\\\n([\s\S]*?)\n";\n/.exec(parseTask)?.[1];
   if (!tail) throw new Error("RUNTIME_USING_OTHER not found in bun/src/bundler/ParseTask.rs");
-  writeFileSync(new URL("../src/bunWrap.js", import.meta.url), `${runtime.trimEnd()}\n\n${tail.replaceAll('\\"', '"')}\n`);
+  writeIfChanged(new URL("../src/bunWrap.js", import.meta.url), `${runtime.trimEnd()}\n\n${tail.replaceAll('\\"', '"')}\n`);
 } catch (e) {
   console.warn("copy-wasm: using existing src/bunWrap.js:", (e as Error).message);
 }
 mkdirSync(new URL("../public/", import.meta.url), { recursive: true });
+const copied: string[] = [];
 for (const [from, to] of files) {
   const dest = new URL(`../public/${to}`, import.meta.url);
   try {
-    if (strip) writeFileSync(dest, stripCustomSections(readFileSync(new URL(from, import.meta.url))));
-    else copyFileSync(new URL(from, import.meta.url), dest);
+    const bytes = readFileSync(new URL(from, import.meta.url));
+    if (writeIfChanged(dest, strip ? stripCustomSections(bytes) : bytes)) copied.push(to);
   } catch (e) {
     console.warn(`copy-wasm: using existing public/${to}:`, (e as Error).message);
   }
 }
+console.log(copied.length ? `copy-wasm: copied ${copied.join(", ")}` : "copy-wasm: public/ is up to date");

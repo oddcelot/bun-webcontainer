@@ -5,7 +5,7 @@
 // "lint" script in package.json that runs instead (and one that is just `bun lint …`, which is the command), and
 // `--no-script`.
 //   bun scripts/lint-console.ts
-// Run `bun scripts/copy-wasm.ts` first. Chrome: CHROME=<path to the binary>, else the usual install on macOS or Linux.
+// Run alone, `bun scripts/copy-wasm.ts` first (moon run playground:test-lint-console does). Chrome: CHROME=<path to the binary>, else the usual install on macOS or Linux.
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
