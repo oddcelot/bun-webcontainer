@@ -171,9 +171,9 @@ Bun's own resolver, compiled to WebAssembly (~900 KB, loaded with the first modu
   </details>
 - ✅ `require` of a data file returns the parsed value, or its namespace once the file has been imported, as in Bun (a file required first stays its value)
 - ✅ Markdown imports (`.md`, `.markdown`) with Bun's renderer, as Bun has them: the HTML is the default export; `require` returns the module's namespace
-- 🟡 `import.meta.glob` (Bun 1.5), expanded with Bun's own code over the project's files: lazy and `eager` imports, `import`, `query`/`as`, `base`, `exhaustive` and `!` patterns, with Bun's errors. Not yet: path aliases from `tsconfig.json` `paths`, and calls in CommonJS files or in an ES module that is `require`d before it's imported
-- ✅ Vite's import suffixes (Bun 1.5): `?raw`, `?url`, `?inline`, `?init` (WebAssembly), `?worker`/`?sharedworker` and `?worker&url`, as Bun has them at run time (server code)
-- ✅ `import source` for WebAssembly (Bun 1.5): `import source m from "./a.wasm"` and `import.source()` give the file's compiled `WebAssembly.Module`, the same one each time (server code)
+- ✅ `import.meta.glob` (Bun 1.5), expanded with Bun's own code over the project's files: lazy and `eager` imports, `import`, `query`/`as`, `base`, `exhaustive` and `!` patterns, path aliases from `tsconfig.json` `paths`/`baseUrl` and package.json `imports`, with Bun's errors; in CommonJS files (where `eager` throws Bun's error) and in ES modules loaded with `require()` too
+- ✅ Vite's import suffixes (Bun 1.5): `?raw`, `?url`, `?inline`, `?init` (WebAssembly), `?worker`/`?sharedworker` and `?worker&url`, as Bun has them at run time (server code). In a page, Bun's dev server takes none of them; the playground refuses `?init` and `?worker` there as well, but keeps `?raw`, `?url` and `?inline`
+- ✅ `import source` for WebAssembly (Bun 1.5): `import source m from "./a.wasm"` and `import.source()` give the file's compiled `WebAssembly.Module`, the same one each time, in server code and in pages (compiled with JS string builtins, as Bun's dev server does)
 - ✅ `import("./m.ts?t=1")` and `?t=2` load two instances of the module, as in Bun 1.5. The module's own `import.meta.url` doesn't show the query
 - ✅ CSS imported from code that goes through an HTML import (bundled), or through Vite
 - <details>

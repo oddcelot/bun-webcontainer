@@ -264,6 +264,33 @@ if (hasBun) {
   console.log(`ok    ${globMatches.length} glob matches compared`);
 }
 
+// import.meta.glob's path aliases (glob_alias_c: tsconfig `paths` and `baseUrl`, package.json `imports`): the directory
+// and pattern it gives, scanned, vs the keys native Bun's `import.meta.glob` gives in a file of /src (from the root).
+function globAlias(dir: string, glob: string): [string, string] | null {
+  const a = put(dir), b = put(glob);
+  const out = w.glob_alias_c(a[0], a[1], b[0], b[1]);
+  for (const [p, l] of [a, b]) w.dealloc(p, l);
+  const [status, ptr, len] = new BigUint64Array(w.memory.buffer, Number(out), 3);
+  const text = dec.decode(new Uint8Array(w.memory.buffer, Number(ptr), Number(len)));
+  w.output_free(out);
+  return status === 0n ? (text.split("\0") as [string, string]) : null;
+}
+const aliasGlobs = ["@app/utils/*.ts", "#utils/*", "src/sub/**/*.ts", "~lib"];
+const aliasKeys = aliasGlobs.map((g) => {
+  const found = globAlias("/src", g);
+  if (!found) return "no alias";
+  const keys = globScan(found[1], found[0]);
+  return typeof keys === "string" ? keys : keys.map((k) => `${found[0] === "/" ? "" : found[0]}/${k}`);
+});
+if (hasBun) {
+  // import.meta.glob takes literals only: one call per pattern.
+  writeFileSync(join(disk, "src/globs.ts"), `console.log(JSON.stringify([${aliasGlobs.map((g) => `(() => { try { return Object.keys(import.meta.glob(${JSON.stringify(g)})).sort(); } catch (e) { return "no alias"; } })()`).join(", ")}]));`);
+  const r = spawnSync("bun", ["src/globs.ts"], { cwd: disk, encoding: "utf8" });
+  const want = JSON.parse(r.stdout) as (string[] | string)[];
+  aliasGlobs.forEach((g, i) => JSON.stringify(want[i]) !== JSON.stringify(aliasKeys[i]) && mismatches.push(`bun: import.meta.glob ${g}: bun=${JSON.stringify(want[i])} wasm=${JSON.stringify(aliasKeys[i])}`));
+}
+console.log(`ok    ${aliasGlobs.length} import.meta.glob aliases`);
+
 // Bun.YAML.parse / Bun.TOML.parse / Bun.JSONC.parse / Bun.JSON5.parse: data_parse_c's tree, rebuilt as the playground
 // does, vs native Bun's values.
 type DataFormat = "yaml" | "toml" | "jsonc" | "json5";

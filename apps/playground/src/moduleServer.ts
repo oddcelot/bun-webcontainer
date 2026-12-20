@@ -296,6 +296,10 @@ function suffixTarget(vfs: VFS, spec: string, dir: string, kind: ResolveKind): s
   if (at <= 0 || /^[a-z][a-z\d+.-]*:/i.test(spec)) return undefined;
   const path = resolveWith(vfs, spec.slice(0, at), dir, kind);
   const suffix = path && importSuffix(spec.slice(at), path);
+  // Bun takes these at run time only: its dev server and browser builds can't resolve any. A page here keeps `?raw`,
+  // `?url` and `?inline` (what `import.meta.glob`'s `query` gives, which Bun's bundler turns into loaders), but not
+  // `?init` and `?worker`, whose modules need Bun's runtime.
+  if (TARGET !== "bun" && (suffix === "init" || suffix === "worker" || suffix === "sharedworker")) return `__unresolved__/${encodeURIComponent(spec)}`;
   return suffix ? `__suffix/${suffix}/${path}` : undefined;
 }
 
@@ -349,8 +353,10 @@ function suffixModule(vfs: VFS, rest: string, onError: (msg: string) => void): M
 /**
  * `import source x from "./a.wasm"` and `import.source("./a.wasm")` import `__source/<path>` (the transpiler prints them
  * as plain imports, see `Resolver`): the compiled `WebAssembly.Module` as the default export, one per file, as in Bun.
+ * In a page, compiled from the file's bytes with the options Bun's dev server and browser builds give
+ * (`__importSource`: JS string builtins).
  */
-function sourceModule(vfs: VFS, path: string, onError: (msg: string) => void): ModuleResponse {
+function sourceModule(vfs: VFS, path: string, onError: (msg: string) => void, target: ModuleTarget): ModuleResponse {
   if (!vfs.files.has(path)) {
     onError(`module not found: ${path}`);
     return { status: 404, body: `Not found: ${path}` };
@@ -358,6 +364,10 @@ function sourceModule(vfs: VFS, path: string, onError: (msg: string) => void): M
   const q = JSON.stringify;
   if (!path.endsWith(".wasm"))
     return { status: 200, body: `throw Object.assign(new SyntaxError(${q(`Source phase import object is not defined for module 'file:///${path}'`)}), { code: "ERR_SOURCE_PHASE_NOT_DEFINED" });` };
+  if (target !== "bun") {
+    const bytes = vfs.readBytes(path) ?? new Uint8Array();
+    return { status: 200, body: `export default await WebAssembly.compile(Uint8Array.from(atob(${q(base64(bytes))}), (c) => c.charCodeAt(0)), { builtins: ["js-string"], importedStringConstants: "wasm:js/string-constants" });` };
+  }
   return { status: 200, body: `export default await WebAssembly.compile(await globalThis.Bun.file(${q("/" + path)}).arrayBuffer());` };
 }
 
@@ -622,9 +632,11 @@ async function serveCommonJS(vfs: VFS, path: string, onError: (msg: string) => v
   // In a coverage run, its counters (plain JavaScript is transpiled for them too).
   const cover = covering(path, target, debug);
   let register = "";
-  if (debug || cover || /\.(?:[cm]?tsx?|jsx)$/.test(path)) {
+  // `import.meta.glob(...)` expanded over the VFS, parsed as Bun's runtime parses CommonJS (an eager one throws).
+  const glob = src.includes("import.meta.glob") ? vfs : undefined;
+  if (debug || cover || glob || /\.(?:[cm]?tsx?|jsx)$/.test(path)) {
     try {
-      let [js, mappings, table] = (await transpileCached(src, path, tsconfigFor(vfs, path), () => null, false, bun, debug, cover)).split("\0");
+      let [js, mappings, table] = (await transpileCached(src, path, tsconfigFor(vfs, path), () => null, false, bun, debug, cover, glob ? FLAGS.COMMONJS : 0, glob)).split("\0");
       const counted = cover && mappings !== undefined ? await coverModule(js, mappings, `/${path}`, true, src) : undefined;
       if (counted) ({ code: js, mappings, register } = counted);
       probes = table;
@@ -934,7 +946,7 @@ async function serveModuleOnce(vfs: VFS, rawPath: string, onError: (msg: string)
     return { status: 404, body: msg };
   }
   if (path.startsWith("__suffix/")) return suffixModule(vfs, path.slice(9), onError);
-  if (path.startsWith("__source/")) return sourceModule(vfs, path.slice(9), onError);
+  if (path.startsWith("__source/")) return sourceModule(vfs, path.slice(9), onError, target);
   if (path.startsWith("__cjs/")) return serveCommonJS(vfs, path.slice(6), onError, target);
   if (path.startsWith("__css/")) {
     if (!vfs.files.has(path.slice(6))) {

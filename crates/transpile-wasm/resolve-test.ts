@@ -35,6 +35,7 @@ let sys: Record<string, (...args: unknown[]) => bigint> | undefined;
 w = instance.exports as Wasm;
 const LOADERS: Record<string, number> = { js: 0, jsx: 1, ts: 2, tsx: 3 };
 const IMPORT_META_GLOB = 262144;
+const COMMONJS = 2097152;
 
 function run(path: string, source: string, fn: typeof resolver, flags = 0) {
   resolver = fn; calls.length = 0;
@@ -133,6 +134,52 @@ try {
   assert.match(out, /^import \* as ([\w$]+) from "\/v\/\.\/pages\/about\.ts";[^]*"\.\/pages\/about\.ts": \1,/m, out);
   // Unchanged without the flag, as `bun build --no-bundle` leaves it.
   assert.ok(run("src/main.ts", `import.meta.glob("./pages/*.ts");`, pre).includes(`import.meta.glob("./pages/*.ts")`));
+
+  // A path alias: the parser asks the host (kind 512, `dir\0pattern` both ways), which answers here as the playground's
+  // resolver does for tsconfig `paths` `{"@/*": ["./src/*"]}`; keys from the root, as in native Bun.
+  const aliased = `
+const show = (f) => { try { console.log(JSON.stringify(f())); } catch (e) { console.log(e.name + ": " + e.message); } };
+show(() => Object.keys(import.meta.glob("@/pages/*.ts")));
+show(() => Object.keys(import.meta.glob(["@/pages/**/*.ts", "!@/pages/sub/*"])));
+show(() => Object.keys(import.meta.glob("~/pages/*.ts")));
+`;
+  writeFileSync(join(dir, "tsconfig.json"), JSON.stringify({ compilerOptions: { paths: { "@/*": ["./src/*"] } } }));
+  writeFileSync(join(dir, "src/aliased.ts"), aliased);
+  const nativeAliased = spawnSync("bun", ["src/aliased.ts"], { cwd: dir, encoding: "utf8" });
+  assert.equal(nativeAliased.status, 0, nativeAliased.stderr);
+  const asked: string[] = [];
+  const alias = (spec: string, kind: number) => {
+    if (kind !== 512) return null;
+    asked.push(spec);
+    const [from, glob] = spec.split("\0");
+    return from === "/src" && glob.startsWith("@/") ? `/src\0${glob.slice(2)}` : null;
+  };
+  const aliasedJs = run("src/aliased.ts", aliased, alias, IMPORT_META_GLOB);
+  assert.deepEqual(asked, ["/src\0@/pages/*.ts", "/src\0@/pages/**/*.ts", "/src\0@/pages/sub/*", "/src\0~/pages/*.ts"]);
+  const oursAliased = spawnSync(process.execPath, ["--input-type=module", "-e", aliasedJs], { encoding: "utf8" });
+  assert.equal(oursAliased.stderr, "");
+  assert.equal(oursAliased.stdout, nativeAliased.stdout);
+
+  // CommonJS (COMMONJS: the body of the host's function): a lazy glob expands, an eager one throws Bun's error (it
+  // needs import statements), `import.meta` stays for the host to give.
+  const cjs = `
+const show = (f) => { try { console.log(JSON.stringify(f())); } catch (e) { console.log(e.name + ": " + e.message); } };
+show(() => Object.keys(import.meta.glob("./pages/*.ts")));
+show(() => typeof import.meta.glob("./pages/*.ts")["./pages/home.ts"]);
+show(() => Object.keys(import.meta.glob("./pages/*.ts", { eager: true })));
+show(() => typeof import.meta.glob("./pages/*.ts", { eager: true }));
+show(() => this === exports);
+module.exports = 1;
+`;
+  writeFileSync(join(dir, "src/main.cjs"), cjs);
+  const nativeCjs = spawnSync("bun", ["src/main.cjs"], { cwd: dir, encoding: "utf8" });
+  assert.equal(nativeCjs.status, 0, nativeCjs.stderr);
+  const cjsJs = run("src/main.cjs", cjs, () => null, IMPORT_META_GLOB | COMMONJS);
+  assert.ok(!/^import /m.test(cjsJs) && cjsJs.includes("import.meta.glob = "), cjsJs);
+  const body = `(function (exports, require, module, __filename, __dirname, $meta) {${cjsJs.replace(/import\.meta(?!\.glob" option)/g, "$$meta")}}).call(exports, exports, require, module, "", "", {})`;
+  const oursCjs = spawnSync(process.execPath, ["-e", body], { encoding: "utf8" });
+  assert.equal(oursCjs.stderr, "");
+  assert.equal(oursCjs.stdout, nativeCjs.stdout);
 } finally {
   sys = undefined;
   rmSync(dir, { recursive: true, force: true });

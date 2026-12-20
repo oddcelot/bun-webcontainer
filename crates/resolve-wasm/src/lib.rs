@@ -156,6 +156,19 @@ pub fn resolve(
     out
 }
 
+/// Where an aliased `import.meta.glob` pattern (`@/pages/*.ts` through tsconfig `paths` or `baseUrl`, `#pages/*.ts`
+/// through package.json `imports`) is, as Bun's runtime asks its resolver (`import_meta_glob_alias`): the absolute
+/// directory and the pattern relative to it, or None if no alias applies. `importer_dir` is absolute.
+pub fn glob_alias(importer_dir: &[u8], glob: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
+    install_panic_hook();
+    FileSystem::init(Some(b"/")).ok()?;
+    let log = bun_ast::Log::init();
+    let mut resolver = Resolver::init1(&log, make_options(Target::Bun, &[]));
+    let (dir, glob) = resolver.import_meta_glob_alias(importer_dir, glob)?;
+    // The directory of the root's package.json (`#pages/*` in package.json `imports`) is empty here.
+    Some((if dir.is_empty() { b"/".to_vec() } else { dir }, glob))
+}
+
 /// Forgets the cached listing and `package.json`/`tsconfig.json` of directory `path` (absolute), so
 /// files added, removed or edited there are seen. Returns whether anything was cached. Call it for
 /// each directory the VFS changed (a created file: its parent; a changed package.json: its dir).
@@ -218,6 +231,23 @@ pub unsafe extern "C" fn resolve_c(
     let (status, bytes) = match resolve(slice(spec, spec_len), slice(dir, dir_len), import_kind(kind), target, &conds) {
         Ok(b) => (0, b),
         Err(b) => (1, b),
+    };
+    let mut bytes = bytes.into_boxed_slice();
+    let (ptr, len) = (bytes.as_mut_ptr(), bytes.len());
+    core::mem::forget(bytes);
+    Box::into_raw(Box::new(Output { status, ptr, len }))
+}
+
+/// `glob_alias`: status 0 with the directory, a NUL byte and the pattern; status 1 (empty) if no alias applies.
+///
+/// # Safety
+/// Both input ranges must be readable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn glob_alias_c(dir: *const u8, dir_len: usize, glob: *const u8, glob_len: usize) -> *mut Output {
+    let slice = |p: *const u8, n: usize| if n == 0 { &[][..] } else { unsafe { core::slice::from_raw_parts(p, n) } };
+    let (status, bytes) = match glob_alias(slice(dir, dir_len), slice(glob, glob_len)) {
+        Some((dir, glob)) => (0, [&dir[..], b"\0", &glob[..]].concat()),
+        None => (1, Vec::new()),
     };
     let mut bytes = bytes.into_boxed_slice();
     let (ptr, len) = (bytes.as_mut_ptr(), bytes.len());

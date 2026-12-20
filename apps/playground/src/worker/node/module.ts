@@ -379,7 +379,9 @@ export function createModule(
       const debugging = instrumented(path);
       const cover = !plugin && !debugging ? coverage() : undefined;
       const counted = !!cover?.covers(path);
-      [code, mappings, probes] = transpileSyncEsm(src, file, tsconfigFor(vfs!, path), true, debugging, counted).split("\0");
+      // `import.meta.glob(...)` expanded over the VFS, as for a served module (moduleServer.ts).
+      const glob = src.includes("import.meta.glob") ? vfs : undefined;
+      [code, mappings, probes] = transpileSyncEsm(src, file, tsconfigFor(vfs!, path), true, debugging, counted, glob).split("\0");
       if (counted && mappings !== undefined) [code, mappings] = cover!.instrument(path, code, mappings, undefined, true);
     } catch (e) {
       if (e instanceof Error && e.message.startsWith("require() async module")) throw new TypeError(e.message);
@@ -389,20 +391,8 @@ export function createModule(
     const ns = Object.create(null) as object;
     Object.defineProperty(ns, Symbol.toStringTag, { value: "Module" });
     if (!plugin) esModules[file] = ns;
-    const g = globalThis as unknown as { Bun?: { main?: string }; process?: { env?: unknown }; __dynamicImport(from: string, spec: unknown, o?: unknown): Promise<unknown>; __importMetaResolve(from: string, spec: string): string };
-    const dir = dirname(file) || "/";
-    const importMeta = {
-      url: `file://${file}`,
-      dir,
-      dirname: dir,
-      file: file.slice(file.lastIndexOf("/") + 1),
-      filename: file,
-      path: file,
-      env: g.process?.env,
-      main: g.Bun?.main === file,
-      resolve: (s: string) => g.__importMetaResolve(file, s),
-      require: makeRequire(file),
-    };
+    const g = globalThis as unknown as { __dynamicImport(from: string, spec: unknown, o?: unknown): Promise<unknown> };
+    const importMeta = importMetaOf(file, makeRequire(file));
     const hmr: { namespace?: object; exportStar?: string[] } & Record<string, unknown> = {
       importMeta,
       require: importMeta.require,
@@ -435,6 +425,24 @@ export function createModule(
     return ns;
   }
 
+  /** `import.meta` of a module the worker runs itself (an ES module's, or CommonJS's as Bun's wrapper passes it). */
+  function importMetaOf(file: string, require: Require) {
+    const g = globalThis as unknown as { Bun?: { main?: string }; process?: { env?: unknown }; __importMetaResolve(from: string, spec: string): string };
+    const dir = dirname(file) || "/";
+    return {
+      url: `file://${file}`,
+      dir,
+      dirname: dir,
+      file: file.slice(file.lastIndexOf("/") + 1),
+      filename: file,
+      path: file,
+      env: g.process?.env,
+      main: g.Bun?.main === file,
+      resolve: (s: string) => g.__importMetaResolve(file, s),
+      require,
+    };
+  }
+
   /**
    * What `require()` of the file at VFS `path` returns: CommonJS run (data files parsed, TypeScript and JSX transpiled
    * first), an ES module's namespace (see loadEsm).
@@ -459,8 +467,10 @@ export function createModule(
     // In a coverage run, its counters go in what the transpiler printed (plain JavaScript too).
     const cover = debug ? undefined : coverage();
     const counted = !!cover?.covers(path);
+    // `import.meta.glob(...)` expanded over the VFS, parsed as Bun's runtime parses CommonJS (an eager one throws).
+    const glob = src.includes("import.meta.glob") ? vfs : undefined;
     const transpile = () => {
-      let [js, map, probes] = transpileSync(src, file, tsconfigFor(vfs!, path), true, debug, counted).split("\0");
+      let [js, map, probes] = transpileSync(src, file, tsconfigFor(vfs!, path), true, debug, counted, glob).split("\0");
       if (probes) registerProbes(path, probes);
       if (counted && map !== undefined) [js, map] = cover!.instrument(path, js, map, src, true);
       const body = stripDirname(js);
@@ -476,11 +486,11 @@ export function createModule(
     const esm = JS_LIKE.test(path) ? moduleKindOf(vfs!, path, src) === "esm" : MARKDOWN.test(path) || packageType(vfs!, path) === "module" || hasModuleSyntax(src);
     if (esm) return loadEsm(path, src);
     // In a debug run the project's plain JavaScript is transpiled too, for its probes.
-    let code = debug || counted || /\.[cm]?(ts|tsx|jsx)$/.test(path) ? transpile() : src;
+    let code = debug || counted || glob || /\.[cm]?(ts|tsx|jsx)$/.test(path) ? transpile() : src;
     const url = encodeURI(`file://${file}`);
     const compile = () => {
       registerSource(url, FUNCTION_HEADER_LINES - stripped, mappings, true);
-      return new Function("exports", "require", "module", "__filename", "__dirname", `${dynamicImports(code.replace(/^#!.*/, ""), file)}\n//# sourceURL=${url}`);
+      return new Function("exports", "require", "module", "__filename", "__dirname", META_ARG, `${dynamicImports(importMetaArg(code.replace(/^#!.*/, "")), file)}\n//# sourceURL=${url}`);
     };
     let body: Function;
     try {
@@ -492,7 +502,7 @@ export function createModule(
       code = transpile();
       body = compile();
     }
-    return load(file, (m) => body.call(m.exports, m.exports, req, m, file, dirname(file) || "/"), req).exports;
+    return load(file, (m) => body.call(m.exports, m.exports, req, m, file, dirname(file) || "/", importMetaOf(file, req)), req).exports;
   }
 
   /** `require.resolve`, `require.cache` & co. on a require bound to `from`. */
@@ -587,6 +597,16 @@ export function setPluginHook(fn: typeof pluginHook) {
 }
 /** What worker/plugins.ts needs from the module system: running a module's source, requiring a file without plugins. */
 export const pluginModuleHost = () => ({ evalEsm: hooks.evalEsm!, requireFile: hooks.requireFile! });
+
+/** The parameter `import.meta` becomes in CommonJS the worker runs (Bun's wrapper's sixth: `importMetaArg`). */
+const META_ARG = "$Bun_import_meta";
+
+/** `import.meta` in CommonJS, where it doesn't parse in a function body, as the wrapper's argument (as in Bun). */
+function importMetaArg(code: string): string {
+  if (!code.includes("import")) return code;
+  const literal = literalRanges(code);
+  return code.replace(/(?<![\w$.])import\s*\.\s*meta\b/g, (m, offset: number) => (inRanges(literal, offset) ? m : META_ARG));
+}
 
 /** `import(x)` in CommonJS the worker runs: through the worker's `__dynamicImport`, from the module's `file:` URL. */
 function dynamicImports(code: string, file: string): string {

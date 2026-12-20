@@ -25,6 +25,8 @@ export const FLAGS = {
   TEST_ENTRY: 524288,
   /** With TEST_ENTRY: bunfig.toml's `[test] globals = "vitest"`. */
   VITEST_GLOBALS: 1048576,
+  /** A CommonJS module run as a function body, parsed as Bun's runtime parses one (an eager glob throws its error). */
+  COMMONJS: 2097152,
 } as const;
 
 /** transpile-wasm's loader numbers (`Loader::from_u32`), by `Bun.Transpiler` loader name. */
