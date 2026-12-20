@@ -72,6 +72,10 @@ import { cliPreloads, isShellCommand, isTestFile } from "../scripts";
 import { hideXhr, XHR } from "./xhr";
 import { randomUUIDv7 } from "./uuid";
 import { loopbackWebSocket } from "./loopbackSocket";
+import { installPromiseKeyed } from "./promiseKeyed";
+import { makeFetchSession } from "./fetchSession";
+import { diff as bunDiff } from "./diff";
+import { makeArchive } from "./archive";
 
 type Handler = (req: Request, server: unknown) => Response | Promise<Response>;
 type HtmlImport = { __htmlImport: string };
@@ -194,6 +198,8 @@ setProxyCheck(isProxy);
 g.Buffer ??= (builtins.buffer as { Buffer: unknown }).Buffer;
 installTimers();
 installAsyncContext();
+// Promise.allKeyed and Promise.allSettledKeyed, which JavaScriptCore has and browsers don't yet.
+installPromiseKeyed();
 hideXhr();
 Object.assign(globalThis, compressionStreams); // gzip, deflate-raw and also brotli, zstd
 
@@ -1317,7 +1323,9 @@ function directData(data: unknown): string | Uint8Array | undefined {
 async function writeFile(dest: string | URL | BunFile, data: unknown): Promise<number> {
   let out = directData(data);
   if (out === undefined) {
-    if (data instanceof BunFile) out = await data.bytes();
+    const archiveBytes = archive.archiveBytes(data);
+    if (archiveBytes) out = await archiveBytes;
+    else if (data instanceof BunFile) out = await data.bytes();
     else if (data instanceof Blob || data instanceof Response) out = new Uint8Array(await data.arrayBuffer());
     else out = String(data);
   }
@@ -1664,10 +1672,16 @@ async function loopbackFetch(inst: Instance, req: Request): Promise<Response> {
 // What it publishes to node:diagnostics_channel's undici:* channels, as Bun's does.
 const undiciFetch = tracedFetch(fileFetch, BUN_VERSION);
 globalThis.fetch = trackedFn(function fetch(input: RequestInfo | URL, init?: RequestInit) {
+  const badSession = fetchSession.checkSession(init);
+  if (badSession) return Promise.reject(badSession);
   return undiciFetch(input, init);
 }) as typeof fetch;
 // undici, node-fetch & co. (node/bunPackages.ts) keep this one even after a program replaces the global.
 setBunFetch(globalThis.fetch);
+// Bun.FetchSession: checks its options, then hands requests to this fetch (the browser owns the connections).
+const fetchSession = makeFetchSession(globalThis.fetch);
+// Bun.Archive over the project's files; Bun.write takes one too (writeFile).
+const archive = makeArchive({ fs: () => builtins.fs as never, isBunFile: (v): v is BunFile => v instanceof BunFile });
 
 /** The browser's WebSocket client, holding the program while it is connecting or open (loop.ts), as Bun's does. */
 if (typeof globalThis.WebSocket === "function") {
@@ -1874,6 +1888,9 @@ async function main() {
     Glob,
     FileSystemRouter,
     plugin,
+    diff: bunDiff,
+    Archive: archive.Archive,
+    FetchSession: fetchSession.FetchSession,
     S3Client: s3.S3Client,
     s3: s3.s3,
     sql,
