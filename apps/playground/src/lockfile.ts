@@ -39,6 +39,7 @@ type BunLock = {
   overrides?: Record<string, unknown>;
   trustedDependencies?: string[];
   patchedDependencies?: Record<string, string>;
+  packageExtensions?: Record<string, { dependencies?: string[]; peerDependencies?: string[]; optionalPeers?: string[] }>;
   packages: Record<string, unknown[]>;
 };
 

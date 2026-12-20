@@ -2,7 +2,8 @@
  * `bun install` without a bun.lock: resolves package.json the way Bun does and writes the bun.lock Bun would, which
  * `installFromBunLock` then installs. Ported from bun/src/install: version choice (npm.rs `find_best_version`), reuse
  * of a resolved version (lockfile.rs `find_package_id`), hoisting (lockfile/Tree.rs `hoist_dependency`) and the text
- * format (lockfile/bun.lock.rs), with overrides, catalogs, `file:` folders and tarballs, `link:` and GitHub dependencies.
+ * format (lockfile/bun.lock.rs), with overrides, catalogs, `file:` folders and tarballs, `link:` and GitHub dependencies,
+ * packageExtensions (packageExtensions.ts) and minimumReleaseAge (releaseAge.ts).
  */
 import type { Semver } from "./semver";
 import { findWorkspaces, type Workspace } from "./workspaces";
@@ -11,6 +12,8 @@ import { overrideLines, overridesOf, type Overrides } from "./overrides";
 import { githubDep, gitRepoDep, isGitRange, tarballRoot, type GitHubDep, type GitRepoDep } from "./gitDeps";
 import { untar } from "./tar";
 import { writtenOrder } from "./lockOrder";
+import { extendRows, extensionLines, extensionsOf, withoutApplied, type Applied } from "./packageExtensions";
+import { ageApplies, pickAged, type ReleaseAge } from "./releaseAge";
 
 type Group = "dependencies" | "devDependencies" | "optionalDependencies" | "peerDependencies";
 const GROUPS: Group[] = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"];
@@ -34,15 +37,22 @@ export type Manifest = {
   trustedDependencies?: string[];
   patchedDependencies?: Record<string, string>;
   scripts?: Record<string, string>;
+  packageExtensions?: unknown;
   deprecated?: string;
   dist?: { tarball: string; integrity?: string };
 };
-type Packument = { "dist-tags"?: Record<string, string>; versions: Record<string, Manifest> };
+type Packument = { "dist-tags"?: Record<string, string>; versions: Record<string, Manifest>; time?: Record<string, string> };
+
+/** `age`: bunfig.toml's minimumReleaseAge (releaseAge.ts). */
+export type ResolveOptions = { age?: ReleaseAge };
 
 export type ResolveHost = {
   semver: Semver;
-  /** `range`: the first one asked for this name; the packument fetched for it serves every later range too. */
-  packument(name: string, range?: string): Promise<Packument>;
+  /**
+   * `range`: the first one asked for this name; the packument fetched for it serves every later range too. `full`: the
+   * whole document (with `time`, for minimumReleaseAge), not the abbreviated one.
+   */
+  packument(name: string, range?: string, full?: boolean): Promise<Packument>;
   /** A tarball's bytes (gzipped) and its package.json. */
   tarball(url: string): Promise<{ bytes: Uint8Array<ArrayBuffer>; manifest: Manifest }>;
   /** A folder's package.json in the project, or undefined. */
@@ -160,16 +170,21 @@ function pickVersion(doc: Packument, range: string, semver: Semver): string | un
   return best ?? deprecated;
 }
 
-export type Resolved = { root: Manifest; rootDeps: Dep[]; workspaces: Workspace[]; catalogs: Catalogs; overrides: Overrides; tree: Node[]; problems: string[] };
+/**
+ * `problems`: what fails the install; `warnings`: what Bun warns about (an ignored `packageExtensions` rule, a deprecated
+ * version a package.json asks for). `extended`: what `packageExtensions` changed, by `name@version`.
+ */
+export type Resolved = { root: Manifest; rootDeps: Dep[]; workspaces: Workspace[]; catalogs: Catalogs; overrides: Overrides; tree: Node[]; problems: string[]; warnings: string[]; extended: Map<string, Applied> };
 
 /** A range npm would take from a registry, which a workspace of a version that satisfies it serves instead. */
 const semverLike = (r: string) => /^[\s\d^~<>=*xX.|-]*$/.test(r);
 
 /**
  * The packages of an existing bun.lock (`packages` of `parseBunLock`), which a dependency keeps when its range still
- * fits, as `bun install` does with a lockfile that package.json has moved past.
+ * fits, as `bun install` does with a lockfile that package.json has moved past. `extended`: bun.lock's
+ * `packageExtensions`, whose rows come out (resolveProject applies the rules as they are now).
  */
-export function lockedPackages(packages: Record<string, unknown[]>): Pkg[] {
+export function lockedPackages(packages: Record<string, unknown[]>, extended?: Record<string, Partial<Applied>>): Pkg[] {
   const out = new Map<string, Pkg>();
   for (const entry of Object.values(packages)) {
     const ident = entry[0];
@@ -182,20 +197,49 @@ export function lockedPackages(packages: Record<string, unknown[]>): Pkg[] {
     const manifest: Manifest = { ...info, peerDependenciesMeta: Object.fromEntries((info.optionalPeers ?? []).map((n) => [n, { optional: true }])) };
     const integrity = (kind === "tarball" ? entry[2] : kind === "git" ? undefined : entry[3]) as string | undefined;
     const registry = kind !== "tarball" && typeof entry[kind === "npm" ? 1 : 2] === "string" ? (entry[kind === "npm" ? 1 : 2] as string) : undefined;
-    out.set(ident, { name, resolution, kind, version: kind === "npm" ? resolution : undefined, registry, integrity, manifest, deps: depsOf(manifest, false), locked: true });
+    const deps = kind === "npm" ? withoutApplied(depsOf(manifest, false), extended?.[ident]) : depsOf(manifest, false);
+    out.set(ident, { name, resolution, kind, version: kind === "npm" ? resolution : undefined, registry, integrity, manifest, deps, locked: true });
   }
   return [...out.values()];
+}
+
+/**
+ * Whether the root's `packageExtensions` now change bun.lock's registry packages otherwise than its `packageExtensions`
+ * section (`recorded`) says they did: a rule added, removed or edited. Then `bun install` resolves again.
+ */
+export function extensionsChanged(packages: Record<string, unknown[]>, recorded: Record<string, Partial<Applied>> | undefined, root: Manifest, semver: Semver): boolean {
+  const extensions = extensionsOf(root);
+  if (!extensions.rules.length && !Object.keys(recorded ?? {}).length) return false;
+  const asIs = lockedPackages(packages), base = lockedPackages(packages, recorded ?? {});
+  const rows = (deps: Dep[]) => deps.map((d) => `${d.group} ${d.name} ${d.range} ${d.optionalPeer}`).sort().join("\n");
+  const names = (a: Partial<Applied> | undefined) => ["dependencies", "peerDependencies", "optionalPeers"].map((k) => [...(a?.[k as keyof Applied] ?? [])].sort().join(",")).join(";");
+  return base.some((pkg, i) => {
+    if (pkg.kind !== "npm") return false;
+    const { rows: now, applied } = extendRows(extensions, pkg.name, pkg.version!, pkg.deps, semver);
+    return rows(now) !== rows(asIs[i].deps) || names(applied) !== names(recorded?.[`${pkg.name}@${pkg.version}`]);
+  });
 }
 
 /**
  * Resolves every dependency (queue order, like Bun), then builds Bun's hoisted node_modules tree. `lockedRanges`: the
  * root's dependencies as the old bun.lock lists them; a GitHub dependency whose range didn't change keeps its commit.
  */
-export async function resolveProject(root: Manifest, host: ResolveHost, locked: Pkg[] = [], lockedRanges: Record<string, string> = {}): Promise<Resolved> {
+export async function resolveProject(root: Manifest, host: ResolveHost, locked: Pkg[] = [], lockedRanges: Record<string, string> = {}, { age }: ResolveOptions = {}): Promise<Resolved> {
   const { semver } = host;
-  /** A locked package this range keeps, if any. */
-  const keep = (name: string, range: string) =>
-    locked.find((p) =>
+  // packageExtensions: applied to each registry package as it is resolved (or kept from the old bun.lock).
+  const extensions = extensionsOf(root);
+  const warnings = [...extensions.warnings];
+  const extended = new Map<string, Applied>();
+  const extend = (pkg: Pkg): Pkg => {
+    if (pkg.kind !== "npm" || !extensions.rules.length) return pkg;
+    const { rows, applied } = extendRows(extensions, pkg.name, pkg.version!, pkg.deps, semver);
+    if (applied) extended.set(`${pkg.name}@${pkg.version}`, applied);
+    return rows === pkg.deps ? pkg : { ...pkg, deps: rows };
+  };
+  locked = locked.map(extend);
+  /** A locked package this range keeps, if any: of the registry versions that fit, the highest (Bun's package index is sorted so). */
+  const keep = (name: string, range: string) => {
+    const fits = locked.filter((p) =>
       p.name === name &&
       (p.kind === "tarball"
         ? p.resolution === range
@@ -203,6 +247,8 @@ export async function resolveProject(root: Manifest, host: ResolveHost, locked: 
           ? lockedRanges[name] === range
           : p.version !== undefined && !offRegistry(range) && semver.satisfies(p.version, range)),
     );
+    return fits.length < 2 ? fits[0] : fits.reduce((a, b) => (a.version !== undefined && b.version !== undefined && semver.order(b.version, a.version) > 0 ? b : a));
+  };
   const problems: string[] = [];
   const workspaces = findWorkspaces(root, host.packageDirs(), (dir) => host.folder(dir));
   const catalogs = catalogsOf(root);
@@ -270,7 +316,7 @@ export async function resolveProject(root: Manifest, host: ResolveHost, locked: 
   const github = new Map<string, Promise<{ bytes: Uint8Array<ArrayBuffer>; tar: Uint8Array }>>();
   const doc = (name: string, range: string) => {
     let p = docs.get(name);
-    if (!p) docs.set(name, (p = host.packument(name, range)));
+    if (!p) docs.set(name, (p = host.packument(name, range, ageApplies(age, name))));
     p.catch(() => {});
     return p;
   };
@@ -380,17 +426,33 @@ export async function resolveProject(root: Manifest, host: ResolveHost, locked: 
       }
       return add({ name: manifest.name ?? dep.name, resolution: `file:${path}`, kind: "folder", manifest, deps: depsOf(manifest, false) });
     }
+    /** The version for `range`, minimumReleaseAge's gate applied (Bun's message when it blocks every match). */
+    const choose = (d: Packument): { version?: string; blocked?: string } => {
+      if (!ageApplies(age, realName)) return { version: pickVersion(d, range, semver) };
+      const tag = range === "" || range === "latest" ? "latest" : range !== "*" && Object.hasOwn(d["dist-tags"] ?? {}, range) ? range : undefined;
+      const r = pickAged(realName, d, range, tag, semver, age);
+      if (!r || "version" in r) return { version: r?.version };
+      const seconds = age.ms / 1000;
+      if (tag !== undefined) return { blocked: `Package "${realName}" with tag "${tag}" not found (all versions blocked by minimum-release-age: ${seconds} seconds)` };
+      return { blocked: `No version matching "${range}" found for ${dep.group === "peerDependencies" ? "peer dependency" : "specifier"} "${realName}" (blocked by minimum-release-age: ${seconds} seconds)` };
+    };
     let d = await doc(realName, range);
-    let best = pickVersion(d, range, semver);
+    let { version: best, blocked } = choose(d);
     // The packument may be a stale one an earlier exact version reused (pkgCache): once per name, asked for again
     // without a range, which fetches it when stale.
-    if (!best && !refetched.has(realName)) {
+    if (!best && !blocked && !refetched.has(realName)) {
       refetched.add(realName);
-      const p = host.packument(realName);
+      const p = host.packument(realName, undefined, ageApplies(age, realName));
       docs.set(realName, p);
       p.catch(() => {});
       d = await p;
-      best = pickVersion(d, range, semver);
+      ({ version: best, blocked } = choose(d));
+    }
+    if (blocked) {
+      // An unmet peer is a warning in Bun; it stays unresolved.
+      if (dep.group === "peerDependencies") warnings.push(blocked);
+      else problems.push(blocked);
+      return;
     }
     if (!best) {
       problems.push(`${dep.name}@${dep.range}: no version matches`);
@@ -407,7 +469,9 @@ export async function resolveProject(root: Manifest, host: ResolveHost, locked: 
       const libc = await host.version(realName, best).then((m) => m.libc, () => undefined);
       if (libc !== undefined) manifest = { ...manifest, libc };
     }
-    return add({ name: realName, resolution: best, kind: "npm", version: best, registry: manifest.dist?.tarball, integrity: manifest.dist?.integrity, manifest, deps: depsOf(manifest, false) });
+    // Bun warns once per deprecated version, when a package.json (the root's or a workspace's) asks for it.
+    if (manifest.deprecated && (!from || from.kind === "workspace")) warnings.push(`deprecated ${realName}@${best}: ${manifest.deprecated}`);
+    return add(extend({ name: realName, resolution: best, kind: "npm", version: best, registry: manifest.dist?.tarball, integrity: manifest.dist?.integrity, manifest, deps: depsOf(manifest, false) }));
   }
 
   // Resolution, in queue order: a package's dependencies queue up behind everything already queued. Peers come after
@@ -474,7 +538,7 @@ export async function resolveProject(root: Manifest, host: ResolveHost, locked: 
       tree.push({ pkg, path, depth: placeAt.depth + 1, parent: placeAt, placed: new Map() });
     }
   }
-  return { root, rootDeps, workspaces, catalogs, overrides, tree, problems };
+  return { root, rootDeps, workspaces, catalogs, overrides, tree, problems, warnings, extended };
 }
 
 /**
@@ -651,7 +715,7 @@ export function patchesOf(root: Manifest): Record<string, string> {
 }
 
 /** The bun.lock Bun writes for this tree. */
-export function writeBunLock({ root, rootDeps, workspaces, catalogs, overrides, tree }: Resolved): string {
+export function writeBunLock({ root, rootDeps, workspaces, catalogs, overrides, tree, extended }: Resolved): string {
   const lines = ["{", `  "lockfileVersion": ${overrides.scoped.length ? 3 : 2},`, '  "configVersion": 1,', '  "workspaces": {'];
   /** One `"workspaces"` member: the root (`""`) or a workspace folder. */
   const member = (key: string, m: Manifest, deps: Dep[], workspace: boolean) => {
@@ -694,6 +758,10 @@ export function writeBunLock({ root, rootDeps, workspaces, catalogs, overrides, 
     for (const name of named) lines.push(`    ${q(name)}: {`, ...group(catalogs.groups[name], "      "), "    },");
     lines.push("  },");
   }
+  // What packageExtensions changed in the tree's registry packages, a line each.
+  const extensionLabels = tree.slice(1).flatMap((n) => (n.pkg!.kind === "npm" ? [`${n.pkg!.name}@${n.pkg!.version}`] : []));
+  const extensionText = extensionLines(extended, extensionLabels);
+  if (extensionText.length) lines.push('  "packageExtensions": {', ...extensionText.map((l) => `    ${l}`), "  },");
 
   // Nodes by depth, then path; each node's packages by name.
   const nodes = tree.slice(1).sort((a, b) => a.depth - b.depth || byBytes(a.parent!.path, b.parent!.path) || byBytes(a.path, b.path));

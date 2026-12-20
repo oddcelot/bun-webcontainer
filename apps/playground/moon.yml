@@ -127,7 +127,8 @@ tasks:
       - '/crates/git-wasm/target/wasm32-wasip1/release/git.wasm'
   test-lockfile:
     # The bun.lock an install writes without one (src/lockfileWrite.ts) against native `bun install --lockfile-only` on
-    # scripts/lockfile-write/*, then `bun install --frozen-lockfile` on it, then an update after package.json changes.
+    # scripts/lockfile-write/*, then `bun install --frozen-lockfile` on it, then an update after package.json changes; with
+    # native Bun's warnings (deprecated versions, packageExtensions), packageExtensions and bunfig.toml's minimumReleaseAge.
     # Fetches from registry.npmjs.org, so it isn't part of `test`; npm's latest versions move, so it isn't cached.
     script: 'bun scripts/lockfile-write.ts'
     toolchains: ['bun']
@@ -386,7 +387,8 @@ tasks:
   test-install-sources:
     # `bun install` beyond the registry end to end (scripts/install-sources.ts): `file:` folders and tarballs, `link:`, a
     # GitHub dependency, patchedDependencies and lifecycle scripts install in the embed in headless Chrome; the scripts'
-    # output, the program's, bun.lock, `bun pm untrusted`/`trust` and `bun patch --commit` match native Bun's. Needs
+    # output, the program's, bun.lock, `bun pm untrusted`/`trust` and `bun patch --commit` match native Bun's; then a
+    # project with packageExtensions, a deprecated version and minimumReleaseAge gives Bun's warnings and bun.lock. Needs
     # Chrome, registry.npmjs.org and codeload.github.com, so it isn't part of `test`. The node toolchain: the trusted
     # dependency's postinstall runs `node` in a temp dir, outside this repo's .prototools; PROTO_NODE_VERSION keeps proto's
     # shim on the pinned node there instead of the global default (if that isn't installed, the native install fails).

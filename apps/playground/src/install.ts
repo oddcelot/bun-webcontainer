@@ -1,6 +1,6 @@
 import type { Semver } from "./semver";
 import { githubTarballUrl, githubUnavailable, gunzip, installFromBunLock, installPath, packageFiles, parseBunLock, pruneNodeModules, splitKey, staleInLock, untar } from "./lockfile";
-import { lockedPackages, resolveProject, writeBunLock, type Manifest, type ResolveHost } from "./lockfileWrite";
+import { extensionsChanged, lockedPackages, resolveProject, writeBunLock, type Manifest, type ResolveHost } from "./lockfileWrite";
 import { cacheTarball, fetchPackument, fetchTarball, fetchVersion, setNpmrc } from "./pkgCache";
 import { tarballRoot } from "./gitDeps";
 import { gitCheckout } from "./gitClone";
@@ -9,6 +9,8 @@ import { parseNpmrc } from "./npmrc";
 import { packageDirs, vfsWorkspaces } from "./workspaces";
 import { dirname, norm, type VFS } from "@runbun/vfs";
 import { blockedMessage, runDependencyScripts, runRootScripts, scriptedPackages, type ScriptRunner } from "./lifecycle";
+import { loadResolver, parseData } from "./resolver";
+import { releaseAgeOf, type ReleaseAge } from "./releaseAge";
 
 type Log = (level: "log" | "error" | "warn", text: string) => void;
 
@@ -32,8 +34,8 @@ function resolveHost(vfs: VFS, semver: Semver, onPackage?: (n: number) => void):
   let fetched = 0;
   return {
     semver,
-    packument: async (name, range) => {
-      const doc = (await fetchPackument(name, range)) as Packument;
+    packument: async (name, range, full) => {
+      const doc = (await fetchPackument(name, range, full)) as Packument;
       onPackage?.(++fetched);
       return doc;
     },
@@ -190,6 +192,21 @@ function installedPaths(lock: ReturnType<typeof parseBunLock>): Set<string> {
 }
 
 /**
+ * bunfig.toml's `[install] minimumReleaseAge` (the project's, as Bun reads the working directory's). A value Bun
+ * refuses fails the install as in Bun.
+ */
+async function releaseAge(vfs: VFS, log: Log): Promise<ReleaseAge | undefined> {
+  const text = vfs.readText("bunfig.toml");
+  if (!text?.includes("minimumReleaseAge")) return;
+  await loadResolver(vfs);
+  const config = parseData(text, "toml") as { install?: Record<string, unknown> } | null;
+  const { age, errors, warnings } = releaseAgeOf(config?.install, Date.now());
+  for (const w of warnings) log("warn", w);
+  if (errors.length) throw new Error(`bunfig.toml: ${errors[0]}`);
+  return age;
+}
+
+/**
  * What the console passes along: `ignoreScripts` (`--ignore-scripts`); `trusted`: the packages `bun pm trust` just
  * trusted, whose scripts run although they are installed already.
  */
@@ -211,11 +228,13 @@ export async function bunInstall(vfs: VFS, semver: Semver, log: Log, { run, igno
   const npmrc = parseNpmrc(vfs.readText(".npmrc"));
   for (const w of npmrc.warnings) log("error", w);
   setNpmrc(npmrc);
+  const age = await releaseAge(vfs, log);
   let lock = vfs.readText("bun.lock");
   const text = vfs.readText("package.json");
   const pkg = text === undefined ? undefined : (JSON.parse(text) as Manifest);
   const old = lock === undefined ? undefined : parseBunLock(lock);
   const stale = old && pkg ? staleInLock(old, pkg, vfsWorkspaces(vfs, pkg)) : [];
+  if (old && pkg && extensionsChanged(old.packages, old.packageExtensions, pkg, semver)) stale.push("packageExtensions");
   // Packages the lockfile no longer places are removed only once it holds every dependency.
   let complete = true;
   if (lock !== undefined && !stale.length) log("log", "Installing locked versions from bun.lock");
@@ -226,7 +245,8 @@ export async function bunInstall(vfs: VFS, semver: Semver, log: Log, { run, igno
     const lockedRanges = { ...lockedRoot?.devDependencies, ...lockedRoot?.optionalDependencies, ...lockedRoot?.dependencies };
     progress?.("resolving");
     const host = resolveHost(vfs, semver, (n) => progress?.(`resolving · ${n} package${n === 1 ? "" : "s"}`));
-    const resolved = await resolveProject(pkg, host, old ? lockedPackages(old.packages) : [], lockedRanges);
+    const resolved = await resolveProject(pkg, host, old ? lockedPackages(old.packages, old.packageExtensions) : [], lockedRanges, { age });
+    for (const w of resolved.warnings) log("warn", w);
     for (const p of resolved.problems) log("error", p);
     lock = writeBunLock(resolved);
     // A bun.lock without some of the dependencies would be wrong for native Bun too.

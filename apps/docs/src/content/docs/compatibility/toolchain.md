@@ -386,6 +386,20 @@ Runs in the console (`bun install`, `bun add`, `bun remove`) and automatically w
   - A line that uses `${VAR}` is skipped and reported.
 
   </details>
+- <details>
+  <summary>✅ <strong><code>packageExtensions</code></strong>: rules in the root <code>package.json</code> add dependencies to registry packages, as in Bun.</summary>
+
+  Keys are `name` or `name@range`; a rule's `dependencies`, `optionalDependencies` and `peerDependencies` are added to each matching package, and `peerDependenciesMeta` makes a peer optional. A package's own dependency of that name wins. `bun.lock` lists what each rule added (`packageExtensions`) as Bun writes it, and a changed rule updates it. Rules Bun ignores are ignored here with its warning.
+
+  </details>
+- <details>
+  <summary>✅ <strong><code>minimumReleaseAge</code></strong>: bunfig.toml's <code>[install] minimumReleaseAge</code> holds back versions published too recently.</summary>
+
+  Seconds or a duration (`"3d"`), with `minimumReleaseAgeExcludes` (`"name"` or `"name@1.2.3 || 1.2.4"`). Versions are chosen as Bun chooses them, from the registry's full package documents, which are fetched instead of the abbreviated ones. The `--minimum-release-age` flags aren't supported.
+
+  </details>
+- ✅ A deprecated version that `package.json` (the root's or a workspace's) asks for gets Bun's warning
+- ❌ Migration from `package-lock.json`, `yarn.lock` and `pnpm-lock.yaml`: those files are ignored, and the install resolves `package.json` afresh
 - ❌ Binary `bun.lockb`
 
 Missing packages install before the first run:

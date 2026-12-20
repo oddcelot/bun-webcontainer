@@ -1,0 +1,16 @@
+{
+  "name": "package-extensions",
+  "dependencies": { "debug": "4.4.0", "ms": "2.0.0", "picocolors": "1.1.1" },
+  "packageExtensions": {
+    "picocolors": {
+      "dependencies": { "ms": "^2.1.0" },
+      "peerDependencies": { "is-number": "^7" },
+      "peerDependenciesMeta": { "is-number": { "optional": true } }
+    },
+    "debug@4": { "optionalDependencies": { "has-flag": "^4.0.0" }, "peerDependenciesMeta": { "supports-color": { "optional": true } } },
+    "debug@3": { "dependencies": { "left-pad": "1" } },
+    "ms@^2.1": { "peerDependencies": { "picocolors": "^1" } },
+    "picocolors@": { "dependencies": { "ms": "^2" } },
+    "ms": { "dependencies": { "x": "file:../x" } }
+  }
+}
