@@ -11,6 +11,7 @@ import { router } from "./router.ts";
 import { stdout } from "./stdout.ts";
 import { using } from "./using.ts";
 import { small15 } from "./small15.ts";
+import { builtins } from "./builtins.ts";
 
 const log = (line: string) => console.log(line);
 console.log("__start__");
@@ -25,4 +26,5 @@ await glob(log);
 await imports(log);
 await small15(log);
 await cssModules(log);
+builtins(log);
 console.log("__end__");

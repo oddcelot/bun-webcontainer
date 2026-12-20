@@ -50,8 +50,9 @@ tasks:
     # in a page that is still streaming (src/previewInject.test.ts), and which saves Watch leaves to a program that watches
     # the files itself (src/watched.test.ts), and that the hosting files name wrangler.jsonc's hosts
     # (scripts/hosting-check.ts), and when `bun lint`/`fmt`/`check`/`compile` run the project's script of that name
-    # instead, against native bun (scripts/former-scripts.ts).
-    script: 'bun scripts/inspect-corpus/diff.ts && bun scripts/data-apis/jsonl.ts && bun scripts/data-apis/xml-stringify.ts && bun scripts/requests.ts && bun scripts/request-fields.ts && bun scripts/vfs-mirror.ts && bun scripts/test-results.ts && bun scripts/persist-skip.ts && bun scripts/runner-stop.ts && bun scripts/remote-snapshots.ts && bun scripts/change-origin.ts && bun scripts/request-headers.ts && bun scripts/install-prune.ts && bun scripts/native-only.ts && bun scripts/patches-unit.ts && bun scripts/packument-cache.ts && bun scripts/project-config.ts && bun scripts/hash-compat.ts && bun scripts/workspaces-unit.ts && bun scripts/async-await.ts && bun scripts/s3-signing.ts && bun scripts/cookie-compat.ts && bun src/previewInject.test.ts && bun src/watched.test.ts && bun scripts/hosting-check.ts && bun scripts/former-scripts.ts'
+    # instead, against native bun (scripts/former-scripts.ts), and the worker's polyfills of JavaScriptCore builtins
+    # against native bun's (scripts/builtins.ts).
+    script: 'bun scripts/inspect-corpus/diff.ts && bun scripts/data-apis/jsonl.ts && bun scripts/data-apis/xml-stringify.ts && bun scripts/requests.ts && bun scripts/request-fields.ts && bun scripts/vfs-mirror.ts && bun scripts/test-results.ts && bun scripts/persist-skip.ts && bun scripts/runner-stop.ts && bun scripts/remote-snapshots.ts && bun scripts/change-origin.ts && bun scripts/request-headers.ts && bun scripts/install-prune.ts && bun scripts/native-only.ts && bun scripts/patches-unit.ts && bun scripts/packument-cache.ts && bun scripts/project-config.ts && bun scripts/hash-compat.ts && bun scripts/workspaces-unit.ts && bun scripts/async-await.ts && bun scripts/s3-signing.ts && bun scripts/cookie-compat.ts && bun src/previewInject.test.ts && bun src/watched.test.ts && bun scripts/hosting-check.ts && bun scripts/former-scripts.ts && bun scripts/builtins.ts'
     toolchains: ['bun']
     inputs:
       - 'scripts/inspect-corpus/**/*'
@@ -67,6 +68,8 @@ tasks:
       - 'wrangler.jsonc'
       - 'scripts/hash-compat.ts'
       - 'src/worker/hash.ts'
+      - 'scripts/builtins.ts'
+      - 'src/worker/builtins.ts'
       - 'scripts/data-apis/**/*'
       - 'src/worker/jsonl.ts'
       - 'src/worker/xml.ts'

@@ -603,7 +603,7 @@ describe("add", () => {
 | `import.meta.dir`, `file`, `path`, `main`, `env` | ✅ Works | `env` is `process.env`. In browser code (HTML imports), only `url`, `dirname` and `filename` are filled in. |
 | `import.meta.resolve` | ✅ Works | A package resolves to its `file:///<path>` URL; browser code gets the browser's own. [Details](#importmetaresolve) |
 | `import(expr)` with a computed path | ✅ Works | |
-| `Promise.allKeyed`, `Promise.allSettledKeyed` | ✅ Works | No browser has them yet; the playground adds them with JavaScriptCore's behavior and errors. |
+| `Promise.allKeyed`, `Promise.allSettledKeyed` | ✅ Works | Firefox 155+ has them; the playground adds them where missing, with JavaScriptCore's behavior and errors. |
 | `fetch("file:///…")` | ✅ Works | Reads project files; `http://localhost:<port>` reaches the program's own servers and those of its child processes and threads. Other URLs go to the network. [Details](#fetchfile) |
 | `Headers#toJSON` | ✅ Works | As in Bun: a plain object of lower-cased names, values joined with `, `, Set-Cookie as an array. |
 | `new Request()` headers | ✅ Works | `request.headers` keeps Cookie, Host, Origin, Referer and Content-Length, as in Bun. `fetch()` sends only what browsers allow. [Details](#new-request-headers) |

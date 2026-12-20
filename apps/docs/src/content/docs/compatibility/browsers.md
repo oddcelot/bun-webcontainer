@@ -49,6 +49,35 @@ The playground uses these when the browser has them and works without them.
 | Web Locks | Only one tab saves a project at a time. | Two tabs with the same project overwrite each other's saves. | ✅ | ✅ | ✅ |
 | Cross-origin isolation (`COEP: credentialless`) | The site sends `COOP: same-origin` and `COEP: credentialless`. A program can then wait in place: the [debugger](/playground/running-code/#debugger) pauses it this way. | Safari ignores `credentialless` and isn't isolated; the playground still runs, without the Debug button. | ✅ | ✅ | ❌ |
 
+## JavaScript features
+
+Your code runs in the browser's JavaScript engine, not in Bun's JavaScriptCore. Bun 1.5's JavaScriptCore has newer builtins than the oldest supported browsers. Where a browser lacks one, code that uses it throws, unless the playground adds it.
+
+| Builtin | Chrome | Firefox | In the playground |
+|---|---|---|---|
+| `Temporal` | 144+ | 139+ | Not added. `Bun.TOML.parse` and imported `.toml` files make dates and times `Temporal` values, so a TOML date throws in older browsers. |
+| `Error.isError` | 134+ | 138+ | Not added. |
+| `Float16Array`, `Math.f16round` | 135+ | ✅ | Not added. |
+| `RegExp.escape` | 136+ | ✅ | ✅ Added where missing |
+| `Uint8Array.fromBase64`, `fromHex`, `toBase64`, `toHex`, `setFromBase64`, `setFromHex` | 140+ | ✅ | Not added. |
+| `DisposableStack`, `AsyncDisposableStack`, `SuppressedError` | 134+ | 141+ | Not added. |
+| `Symbol.dispose`, `Symbol.asyncDispose` | ✅ | 141+ | ✅ Added where missing |
+| `Math.sumPrecise` | 147+ | 137+ | ✅ Added where missing |
+| `Map` and `WeakMap` `getOrInsert`, `getOrInsertComputed` | 145+ | 144+ | ✅ Added where missing |
+| `Promise.allKeyed`, `Promise.allSettledKeyed` | ❌ | 155+ | ✅ Added where missing |
+| `Iterator.concat` | 146+ | 147+ | Not added. |
+| `Iterator.zip`, `Iterator.zipKeyed` | 153+ | 148+ | Not added. |
+| `Iterator.prototype.chunks`, `windows` | ❌ | 154+ | Not added. |
+| `JSON.rawJSON` | ✅ | 135+ | Not added. |
+| `Atomics.pause` | ✅ | 137+ | Not added. |
+| `Intl.DurationFormat` | ✅ | 136+ | Not added. |
+| `Error.captureStackTrace` | ✅ | 138+ | Not added. |
+| `ShadowRealm` | ❌ | ❌ | No browser has it. |
+
+✅ means every supported version has it. The added ones behave as JavaScriptCore's, errors included.
+
+Some syntax is lowered by Bun's transpiler before the browser sees it, as Bun does, so it works in every supported browser: `using` and `await using`, and decorators, both standard ones and TypeScript's `experimentalDecorators`. Other syntax reaches the browser as written; RegExp modifiers (`(?i:…)`) and the `v` flag work in every supported browser.
+
 ## Embeds
 
 [Embeds](/guides/embedding/) run in the same browsers, with these differences.

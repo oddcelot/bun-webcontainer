@@ -78,6 +78,7 @@ import { hideXhr, XHR } from "./xhr";
 import { randomUUIDv7 } from "./uuid";
 import { loopbackWebSocket } from "./loopbackSocket";
 import { installPromiseKeyed } from "./promiseKeyed";
+import { installBuiltins } from "./builtins";
 import { makeFetchSession } from "./fetchSession";
 import { diff as bunDiff } from "./diff";
 import { makeArchive } from "./archive";
@@ -221,6 +222,8 @@ installTimers();
 installAsyncContext();
 // Promise.allKeyed and Promise.allSettledKeyed, which JavaScriptCore has and browsers don't yet.
 installPromiseKeyed();
+// RegExp.escape, Math.sumPrecise, Map/WeakMap getOrInsert(Computed), Symbol.dispose, where the browser lacks them.
+installBuiltins();
 hideXhr();
 Object.assign(globalThis, compressionStreams); // gzip, deflate-raw and also brotli, zstd
 
