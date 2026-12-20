@@ -84,7 +84,7 @@ const host = Bun.serve({
     window.events.push(d.event);
     if (d.event === "boot") window.rpc("init", { files });
     // stderr apart: native Bun's is not compared either (a warning, say).
-    if (d.event === "console") (d.data.level === "error" ? window.errors : window.lines).push(...d.data.text.split("\\n"));
+    if (d.event === "console") (d.data.level === "error" || d.data.level === "warn" ? window.errors : window.lines).push(...d.data.text.split("\\n"));
   });
 </script>`,
       { headers: { "content-type": "text/html; charset=utf-8" } },

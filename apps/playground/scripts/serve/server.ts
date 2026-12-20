@@ -94,6 +94,190 @@ try {
 }
 unix.stop(true);
 
+// Bun 1.5: Blob and Bun.file route values, conditional requests to them, a missing Bun.file's 404, server.fetch(),
+// Response.json() of what has no JSON, and *.localhost.
+await Bun.write("served.txt", "hello\n");
+const heads = (r: Response) =>
+  JSON.stringify([...r.headers].filter(([k]) => k !== "date").map(([k, v]) => (k === "last-modified" ? [k, typeof v] : [k, v])));
+const statics = Bun.serve({
+  port: 0,
+  routes: {
+    "/blob": new Blob(["blob body"], { type: "text/x-blob" }),
+    "/plain-blob": new Blob(["plain"]),
+    "/empty-blob": new Blob([]),
+    "/file": Bun.file("served.txt"),
+    "/sliced": Bun.file("served.txt").slice(1, 3),
+    "/later": Bun.file("later.json"),
+    "/missing-route": Bun.file("nope.txt"),
+    "/response": new Response("x", { status: 201, headers: { "x-a": "1" } }),
+    "/ok": new Response("x"),
+    "/methods": { GET: new Blob(["get blob"]), POST: Bun.file("served.txt") },
+    "/methods-missing": { GET: Bun.file("nope.txt") },
+  },
+  fetch(req) {
+    const p = new URL(req.url).pathname;
+    if (p === "/missing") return new Response(Bun.file("nope.txt"), { status: 201, headers: { "x-a": "1", "content-type": "text/foo" } });
+    if (p === "/missing-slice") return new Response(Bun.file("nope.txt").slice(1, 2));
+    if (p === "/undefined") return undefined as never;
+    if (p === "/string") return "s" as never;
+    const me = this === statics;
+    if (p === "/echo-sync") return new Response(`fetch ${req.method} ${req.url} this=${me}`);
+    return req.text().then((body) => new Response(`fetch ${req.method} ${req.url} ${req.headers.get("x-h")} ${JSON.stringify(body)} this=${me}`));
+  },
+});
+await Bun.write("later.json", "{}");
+const etag = '"5c80c09683041123"';
+for (const [method, p, headers] of [
+  ["GET", "/blob"], ["HEAD", "/blob"], ["POST", "/blob"], ["GET", "/plain-blob"], ["GET", "/empty-blob"], ["GET", "/file"], ["HEAD", "/file"],
+  ["DELETE", "/file"], ["GET", "/sliced"], ["GET", "/later"], ["GET", "/missing-route"], ["PUT", "/response"], ["GET", "/methods"],
+  ["POST", "/methods"], ["PUT", "/methods"], ["GET", "/methods-missing"], ["GET", "/missing"], ["HEAD", "/missing"], ["GET", "/missing-slice"],
+  ["GET", "/ok", { "if-none-match": etag }], ["HEAD", "/ok", { "if-none-match": `W/${etag}, "other"` }], ["GET", "/ok", { "if-none-match": '"other"' }],
+  ["GET", "/ok", { "if-none-match": "*" }], ["POST", "/ok", { "if-none-match": etag }], ["GET", "/ok", { "if-match": '"other"' }],
+  ["GET", "/ok", { "if-match": etag }], ["GET", "/response", { "if-none-match": etag }], ["GET", "/file", { "if-none-match": "*" }],
+  ["GET", "/file", { "if-modified-since": "in a minute" }], ["GET", "/file", { "if-modified-since": "Thu, 01 Jan 1970 00:00:00 GMT" }],
+  ["GET", "/file", { "if-unmodified-since": "Thu, 01 Jan 1970 00:00:00 GMT" }],
+] as [string, string, Record<string, string>?][]) {
+  const sent = headers?.["if-modified-since"] === "in a minute" ? { "if-modified-since": new Date(Date.now() + 60_000).toUTCString() } : headers;
+  const r = await fetch(statics.url + p.slice(1), { method, headers: sent });
+  console.log("static", method, p, JSON.stringify(headers ?? {}), r.status, heads(r), JSON.stringify((await r.text()).replace(String(statics.port), "<port>")));
+}
+const fetched = async (label: string, p: Promise<Response>) => {
+  try {
+    const r = await p;
+    if (!(r instanceof Response)) return console.log("server.fetch", label, typeof r, JSON.stringify(r));
+    console.log("server.fetch", label, r.status, r.url.replace(String(statics.port), "<port>"), heads(r), JSON.stringify((await r.text()).replace(String(statics.port), "<port>")));
+  } catch (e) {
+    const err = e as Error & { code?: string };
+    console.log("server.fetch", label, "rejects", err.name, err.code, err.message);
+  }
+};
+await fetched("path", statics.fetch("/echo?q=1#h", { method: "PUT", headers: { "x-h": "v" }, body: "b" }));
+await fetched("sync", statics.fetch("/echo-sync"));
+await fetched("absolute", statics.fetch("http://example.com/x"));
+await fetched("URL", statics.fetch(new URL("http://example.com/u")));
+await fetched("Request", statics.fetch(new Request("http://example.com/r", { method: "POST", body: "rb" })));
+await fetched("a route's path", statics.fetch("/blob"));
+await fetched("undefined", statics.fetch("/undefined"));
+await fetched("not a Response", statics.fetch("/string"));
+await fetched("blank", statics.fetch(""));
+await fetched("no input", (statics.fetch as (x?: unknown) => Promise<Response>)());
+await fetched("a number", statics.fetch(1 as never));
+const routesOnly = Bun.serve({ port: 0, routes: { "/": new Response("r") } });
+await fetched("without fetch", routesOnly.fetch("/"));
+routesOnly.stop(true);
+for (const host of ["app.localhost", "a.b.localhost"]) {
+  const r = await fetch(`http://${host}:${statics.port}/ok`);
+  console.log("fetch", host, r.status, await r.text());
+}
+statics.stop(true);
+for (const v of [undefined, () => 1, Symbol("x"), { a: 1 }]) {
+  try {
+    const r = Response.json(v as never);
+    console.log("Response.json", typeof v, r.status, JSON.stringify(await r.text()));
+  } catch (e) {
+    console.log("Response.json", typeof v, (e as Error).name, (e as Error).message);
+  }
+}
+
+// `ws`'s client (Bun's own since 1.4.4): to a server of the program, then failures.
+{
+  const { default: WS, createWebSocketStream } = await import("ws");
+  const echo = Bun.serve({
+    port: 0,
+    fetch: (req, server) => (new URL(req.url).pathname === "/no" ? new Response("nope", { status: 400 }) : server.upgrade(req) ? undefined : new Response("x")),
+    websocket: {
+      message(ws, m) {
+        if (m === "bye") return ws.close(4001, "server bye");
+        ws.send(typeof m === "string" ? `echo ${m}` : m);
+      },
+      // A handshake the client gave up on may or may not have reached the server: not shown.
+      close: (_ws, code, reason) => code !== 1006 && console.log("ws: the server sees", code, JSON.stringify(reason)),
+    },
+  });
+  const url = `ws://localhost:${echo.port}`;
+  console.log("ws:", typeof WS, WS.WebSocket === WS, WS.OPEN, typeof createWebSocketStream);
+  type C = InstanceType<typeof WS>;
+  const opened = (ws: C) => new Promise((r) => ws.once("open", r));
+  const closed = (ws: C) => new Promise<string>((r) => ws.once("close", (code: number, reason: Buffer) => r(`${code} ${Buffer.isBuffer(reason)} ${JSON.stringify(String(reason))} state ${ws.readyState}`)));
+  const next = (ws: C) => new Promise<string>((r) => ws.once("message", (d: Buffer, isBinary: boolean) => r(`${Buffer.isBuffer(d)} ${isBinary} ${isBinary ? [...d].join(",") : String(d)}`)));
+  const a = new WS(`${url}/a`, ["chat"]);
+  console.log("ws: connecting", a.readyState, a.url.replace(String(echo.port), "<port>"), JSON.stringify(a.protocol), a.binaryType, a.isPaused);
+  try {
+    a.send("early");
+  } catch (e) {
+    console.log("ws: send while connecting", (e as Error).message);
+  }
+  await opened(a);
+  console.log("ws: open", a.readyState, JSON.stringify(a.protocol));
+  a.send("hi");
+  console.log("ws: message", await next(a));
+  a.send(new Uint8Array([1, 2, 3]));
+  console.log("ws: message", await next(a));
+  a.send(42);
+  console.log("ws: message", await next(a));
+  const events: string[] = [];
+  a.onmessage = (e: { data: unknown; type: string; target: unknown }) => events.push(`${e.type} ${typeof e.data} ${e.target === a}`);
+  a.send("event");
+  await next(a);
+  console.log("ws: onmessage", events.join(","));
+  a.onmessage = null;
+  a.pause();
+  console.log("ws: paused", a.isPaused);
+  a.send("held");
+  const got: string[] = [];
+  a.on("message", (d: Buffer) => got.push(String(d)));
+  await Bun.sleep(100);
+  console.log("ws: while paused", JSON.stringify(got));
+  a.resume();
+  await Bun.sleep(50);
+  console.log("ws: after resume", JSON.stringify(got));
+  for (const code of [999, 1005]) {
+    try {
+      a.close(code);
+    } catch (e) {
+      console.log("ws: close", code, (e as Error).name, (e as Error).message);
+    }
+  }
+  const aClosed = closed(a);
+  a.close();
+  console.log("ws: closed without a code", await aClosed);
+  a.send("after", (err?: Error | null) => console.log("ws: send after close", err?.message));
+  await Bun.sleep(10);
+  const b = new WS(`${url}/b`);
+  await opened(b);
+  const bClosed = closed(b);
+  b.send("bye");
+  console.log("ws: closed by the server", await bClosed);
+  const c = new WS(`${url}/c`);
+  await opened(c);
+  const cClosed = closed(c);
+  c.close(4005, "client bye");
+  console.log("ws: closed with a code", await cClosed);
+  const d = new WS(`${url}/d`);
+  await opened(d);
+  const stream = createWebSocketStream(d, { encoding: "utf8" });
+  const streamed = new Promise((r) => stream.once("data", r));
+  stream.write("via stream");
+  console.log("ws: stream", JSON.stringify(await streamed));
+  d.close();
+  await new Promise((r) => d.once("close", r));
+  for (const [label, target] of [["a 400", `${url}/no`], ["refused", "ws://localhost:1/"], ["closed while connecting", `${url}/e`]]) {
+    const w = new WS(target);
+    w.on("error", (e: Error & { code?: string }) => console.log("ws:", label, "error", e.constructor.name, e.code, e.message));
+    if (label === "closed while connecting") w.close();
+    console.log("ws:", label, "close", await closed(w));
+  }
+  for (const target of ["nope", "ftp://x/", "ws://x/#h"]) {
+    try {
+      new WS(target);
+    } catch (e) {
+      console.log("ws: new", target, (e as Error).name, (e as Error).message);
+    }
+  }
+  await Bun.sleep(50);
+  echo.stop(true);
+}
+
 const enc = new TextEncoder();
 const later = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const server = Bun.serve({
@@ -160,10 +344,23 @@ const server = Bun.serve({
       ws.subscribe("room");
       ws.send(`hello ${name}`);
       ws.publish("room", `${name} joined`);
+      if (name === "open-throws") throw new Error("open boom");
     },
     message(ws, m) {
       const { name } = ws.data as { name: string };
       if (m === "close-me") return ws.close(4002, "server bye");
+      if (m === "throw") throw new Error("message boom");
+      // Bun 1.5: a paused socket isn't read, so what the client sends meanwhile comes after resume().
+      if (m === "pause") {
+        ws.pause();
+        ws.send(`paused ${ws.isPaused}`);
+        setTimeout(() => {
+          ws.send("resuming");
+          ws.resume();
+          ws.send(`resumed ${ws.isPaused}`);
+        }, 300);
+        return;
+      }
       if (typeof m === "string") {
         ws.send(`echo ${m}`);
         ws.publish("room", `${name}: ${m}`);
@@ -174,7 +371,12 @@ const server = Bun.serve({
     },
     close(ws, code, reason) {
       const { name } = ws.data as { name: string };
-      server.publish("room", `${name} left ${code} ${reason}`);
+      server.publish("room", `${name} left ${code} ${reason} paused ${ws.isPaused}`);
+    },
+    // Bun 1.5: what a handler throws comes here, with the socket; `this` is undefined.
+    error(this: unknown, err, ws) {
+      const { name } = ws.data as { name: string };
+      server.publish("room", `error ${(err as Error).message} for ${name} this=${this}`);
     },
   },
 });

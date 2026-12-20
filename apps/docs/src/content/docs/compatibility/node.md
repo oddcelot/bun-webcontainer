@@ -25,7 +25,7 @@ Built-ins import with or without the `node:` prefix. Labels are explained on the
 | `constants` | ✅ Works | `os.constants` (`errno`, `signals`, `priority`, `dlopen`), `fs.constants` and `crypto.constants` in one object, as in Node and Bun, with Linux's values. |
 | `crypto` | 🟡 Partial | Hashes, HMAC, ciphers, keys, signatures and `webcrypto` run in WebAssembly; some ciphers, curves and key types are missing. [Details](#crypto) |
 | `dgram` | ⚪ Stub | `createSocket` returns a socket that closes, but `bind`, `send` and `connect` throw: a browser has no UDP. |
-| `diagnostics_channel` | ✅ Works | Channels, stores, `tracingChannel` and `boundedChannel` as in Bun 1.5; the `http` client and `fetch` publish what Bun's do. [Details](#diagnostics_channel) |
+| `diagnostics_channel` | 🟡 Partial | Channels, stores, `tracingChannel` and `boundedChannel` as in Bun 1.5; the `http` client and server, `fetch`, `console`, `child_process` and `worker_threads` publish what Bun's do. [Details](#diagnostics_channel) |
 | `dns`, `dns/promises` | 🟡 Partial | `lookup` resolves only `localhost`. |
 | `domain` | ✅ Works | As Bun has it; a synchronous error becomes the domain's `error` event. [Details](#domain) |
 | `events` | ✅ Works | `EventEmitter`, `once`, `on`, with `AbortSignal`; `addAbortListener`. |
@@ -168,12 +168,13 @@ Not supported:
 
 Works as in Bun 1.5: channels, `subscribe`, `bindStore`/`runStores` with `AsyncLocalStorage`, `tracingChannel` (`traceSync`, `tracePromise`, `traceCallback`; nothing is traced while no channel has subscribers, and `tracePromise` returns the function's own result), and `boundedChannel` (`BoundedChannel`, `withScope`, `Channel#withStoreScope`).
 
-The `http` client publishes what Bun's does: `http.client.request.created`, `.start`, `.error` and `http.client.response.finish`. `fetch()` publishes `undici:request:create` (headers a subscriber adds with `addHeader` are sent), `bodySent`, `headers`, `trailers` and `error`. Bun 1.5 also publishes on its own channels (`http.server.*`, `net.*`, `module.*`, `console.*`, `child_process`, `worker_threads`, `sqlite.db.query`); the playground doesn't yet.
+The `http` client publishes what Bun's does: `http.client.request.created`, `.start`, `.error` and `http.client.response.finish`. `fetch()` publishes `undici:request:create` (headers a subscriber adds with `addHeader` are sent), `bodySent`, `headers`, `trailers` and `error`. The `http` server publishes `net.server.socket`, `http.server.response.created`, `http.server.request.start` and `http.server.response.finish`; `console.log`, `.info`, `.debug`, `.warn` and `.error` publish their arguments, which a subscriber can change before they print; `child_process`, `tracing:child_process.spawn:start`/`:end`/`:error` (a subscriber's `envPairs` reach the child) and `worker_threads` publish as in Bun 1.5.
 
 Differs from Bun:
 
 - No `undici:client:*` channels and no body-chunk channels; a redirect publishes no `create` of its own, and `host` or `connection` set in `create` aren't sent.
 - While a tracing channel has subscribers, a rejected promise that only `tracePromise` saw isn't reported as unhandled.
+- No `net.client.socket`, no `net.server.socket` for plain `net` servers, no `tracing:net.server.listen:*`, `tracing:module.require:*`, `tracing:module.import:*` or `sqlite.db.query`. Each http request comes on a connection of its own, so `net.server.socket` comes once per request.
 
 ### `domain`
 

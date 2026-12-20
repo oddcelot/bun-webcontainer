@@ -1,7 +1,10 @@
-// node:diagnostics_channel: channels, tracing channels, stores, and the channels Bun's http client publishes.
+// node:diagnostics_channel: channels, tracing channels, stores, and the channels Bun publishes itself (http client and
+// server, console, child_process, worker_threads).
 import dc from "node:diagnostics_channel";
 import { AsyncLocalStorage } from "node:async_hooks";
 import http from "node:http";
+import { spawn } from "node:child_process";
+import { Worker } from "node:worker_threads";
 import type { Case } from "./cases.ts";
 
 export async function diagnosticsChannel(t: Case, log: (line: string) => void) {
@@ -188,7 +191,7 @@ export async function diagnosticsChannel(t: Case, log: (line: string) => void) {
     log(`dc subscriber throws: ${[after.join(), sync, errs.join()].join("|")}`);
   }
 
-  // The channels Bun's http client and fetch publish (none for the server).
+  // The channels Bun's http client and fetch publish (the server's: below).
   {
     const seen: string[] = [];
     const names = ["http.client.request.created", "http.client.request.start", "http.client.request.error", "http.client.response.finish", "http.server.request.start", "http.server.response.finish", "undici:request:create", "undici:request:bodySent", "undici:request:headers", "undici:request:trailers"];
@@ -208,5 +211,63 @@ export async function diagnosticsChannel(t: Case, log: (line: string) => void) {
     log(`http channels error: ${seen.splice(0).join(" ")}`);
     server.stop(true);
     subs.forEach((off) => off());
+  }
+
+  // Bun 1.5: what the built-in publishers hand over, as `name[keys] classes`.
+  const shape = (n: string, m: unknown) =>
+    `${n}[${m && typeof m === "object" ? Object.entries(m).map(([k, v]) => `${k}:${Array.isArray(v) ? "Array" : ((v as object)?.constructor?.name ?? typeof v)}`).join() : typeof m}]`;
+  const watch = (names: string[], seen: string[], fmt = shape) => {
+    const subs = names.map((n) => {
+      const fn = (m: unknown) => seen.push(fmt(n, m));
+      dc.subscribe(n, fn);
+      return () => dc.unsubscribe(n, fn);
+    });
+    return () => subs.forEach((off) => off());
+  };
+  {
+    const seen: string[] = [];
+    const off = watch(["net.server.socket", "http.server.response.created", "http.server.request.start", "http.server.response.finish"], seen);
+    const server = http.createServer((_req, res) => res.end("ok"));
+    await new Promise<void>((r) => server.listen(0, r));
+    const port = (server.address() as { port: number }).port;
+    const body = await fetch(`http://localhost:${port}/x`).then((r) => r.text());
+    log(`http server channels: ${body} ${seen.join(" ")}`);
+    off();
+    await new Promise((r) => server.close(r));
+  }
+  {
+    const seen: string[] = [];
+    const off = watch(["console.log", "console.info", "console.debug", "console.warn", "console.error"], seen, (n, m) => `${n}${JSON.stringify((m as unknown[]).map((x) => (typeof x === "string" ? x.split("\n")[0] : typeof x)))}`);
+    console.log("dc console", 1, { a: 1 });
+    console.info("dc info");
+    console.debug("dc debug");
+    console.warn("dc warn");
+    console.error("dc error");
+    console.assert(false, "dc %s", "assert");
+    console.assert(false, 2);
+    console.assert(true, "not shown");
+    console.count("dc count");
+    console.table([{ a: 1 }]);
+    console.group("dc group");
+    console.groupEnd();
+    const change = (m: unknown) => ((m as unknown[])[0] = "dc changed by a subscriber");
+    dc.subscribe("console.log", change);
+    console.log("dc original");
+    dc.unsubscribe("console.log", change);
+    off();
+    log(`console channels: ${seen.join(" ")}`);
+  }
+  {
+    const seen: string[] = [];
+    const off = watch(["child_process", "tracing:child_process.spawn:start", "tracing:child_process.spawn:end", "worker_threads"], seen, (n, m) => {
+      const o = m as { options?: { file?: string; args?: string[]; envPairs?: unknown } };
+      return `${shape(n, m)}${o.options ? ` ${o.options.file} ${JSON.stringify(o.options.args)} ${Array.isArray(o.options.envPairs)}` : ""}`;
+    });
+    const child = spawn("echo", ["dc child"], { stdio: "ignore" });
+    await new Promise((r) => child.on("close", r));
+    const worker = new Worker("require('node:worker_threads').parentPort.postMessage(1)", { eval: true });
+    await new Promise((r) => worker.on("exit", r));
+    off();
+    log(`process channels: ${seen.join(" ")}`);
   }
 }

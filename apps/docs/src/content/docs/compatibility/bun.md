@@ -331,17 +331,18 @@ Servers answer requests from the [preview](/playground/preview/), not from the n
 | Feature | Status | Notes |
 |---|---|---|
 | `fetch(req, server)` | ✅ Works | |
-| `routes` | ✅ Works | Exact paths, `:param`, trailing `*`, per-method handlers and static `Response`s. No globs mid-path. [Details](#routes) |
+| `routes` | ✅ Works | Exact paths, `:param`, trailing `*`, per-method handlers, static `Response`s, Blobs and `Bun.file()`s. No globs mid-path. [Details](#routes) |
 | HTML imports in `routes` | ✅ Works | `import page from "./index.html"` is bundled with Bun's bundler and rebuilt on file change. No HMR. [Details](#html-imports-in-routes) |
 | `bun ./index.html` | 🟡 Partial | Bun's HTML dev server for one page, served at every path. No HMR, one file only. [Details](#bun-indexhtml) |
 | WebSockets | ✅ Works | `server.upgrade`, handlers, `publish` and `subscribe` work; the program can connect to its own servers. [Details](#websockets) |
 | `server.publish`, `subscriberCount`, `pendingWebSockets` | ✅ Works | |
+| `server.fetch()` | ✅ Works | Calls the `fetch` handler directly, as Bun 1.5's does. [Details](#routes) |
 | `server.reload`, `server.stop` | ✅ Works | |
 | `server.url`, `port`, `hostname` | ✅ Works | `port: 0` picks a port from 40001. |
 | A port in use | ✅ Works | Throws Bun's `EADDRINUSE` error for a port the program or its children already serve. [Details](#a-port-in-use) |
 | `export default { fetch }` | ✅ Works | Served automatically, as in Bun (Hono, Elysia). |
 | Streaming responses, Server-Sent Events | ✅ Works | The head goes out once the handler returns, with what the stream has ready, as from Bun 1.5. [Details](#streaming-responses-server-sent-events) |
-| Response headers | ✅ Works | Adds what Bun adds: `content-length` for known lengths and default content types. No `etag` on static routes. [Details](#response-headers) |
+| Response headers | ✅ Works | Adds what Bun adds: `content-length` for known lengths and default content types. Static routes get Bun's `etag`, file routes `last-modified`, and conditional requests a 304 or 412. [Details](#response-headers) |
 | `req.cookies` | ✅ Works | A `Bun.CookieMap` in `routes` handlers; changes go out as Set-Cookie headers. [Details](#reqcookies) |
 | Cookies | ✅ Works | Kept in the browser's own cookie store under the preview's path, visible to `document.cookie` and DevTools. [Details](#cookies) |
 | TLS | ❌ Missing | |
@@ -352,7 +353,7 @@ Servers answer requests from the [preview](/playground/preview/), not from the n
 | `server.requestIP` | ✅ Works | Reports what Bun does for a client on the same machine; the port is made up. [Details](#serverrequestip) |
 | `unix` | 🟡 Partial | The server has no port and no preview (`server.url` is `unix://<path>`); the program reaches it with `fetch(url, { unix: path })`. No socket file is made. |
 | `idleTimeout`, `server.timeout` | ⚪ Stub | `idleTimeout` is validated as in Bun, but nothing times out. [Details](#idletimeout-servertimeout) |
-| `reusePort` | ⚪ Stub | Accepted; changes nothing. |
+| `reusePort` | ⚪ Stub | Accepted; changes nothing (`development: false` doesn't imply it either, as of Bun 1.5). |
 
 Routes with parameters, JSON and a streamed response. Send requests from the bar above the preview:
 
@@ -385,7 +386,12 @@ console.log(`Listening on ${server.url}`);
 The rest of the table rows above, in the same order.
 
 ### `routes`
-- Exact paths, `:param` (in `req.params`), trailing `*`, per-method handlers, static `Response`s.
+- Exact paths, `:param` (in `req.params`), trailing `*`, per-method handlers, static `Response`s, Blobs and `Bun.file()`s, for any method.
+- A Blob or static `Response` route sends Bun's `etag`; a `Bun.file()` route is read on each request and sends `last-modified`. A missing file isn't served: the request goes on to the next route or `fetch`.
+- Conditional GETs and HEADs (`If-None-Match`, `If-Match`, `If-Modified-Since`, `If-Unmodified-Since`) get a 304 or 412 as in Bun. No `Range` or `If-Range`.
+- A response whose body is a `Bun.file()` that doesn't exist is a 404 with no body (Bun 1.5), for HEAD too.
+- `server.fetch(input, init?)` calls the `fetch` handler with a Request (a path is joined to the server's origin), without the routes or the `error` handler, and rejects as Bun's does.
+- `Response.json()` of a value with no JSON (`undefined`, a function, a symbol) throws `TypeError: Value is not JSON serializable`, as in Bun 1.5.
 - A HEAD to a route with only `GET` gets its response without the body.
 - Globs in the middle of a path (`/a/*/b`) don't match.
 
@@ -403,7 +409,8 @@ The rest of the table rows above, in the same order.
 
 ### WebSockets
 - `server.upgrade(req, { data, headers })`. Of `headers`, only Set-Cookie has an effect: the page's socket never sees the others.
-- `open`/`message`/`close`/`drain`, `send`, `publish`, `subscribe`, `cork`, `close`. `ping`/`pong` do nothing.
+- `open`/`message`/`close`/`drain`/`error`, `send`, `publish`, `subscribe`, `cork`, `close`, and `pause()`/`resume()`/`isPaused` (Bun 1.5: what the client sends while paused arrives after `resume()`). `ping`/`pong` do nothing.
+- What a handler throws goes to `websocket.error(error, ws)`, or is uncaught without one; an `open` that throws closes the socket with 1006.
 - The preview page connects, and so does the program itself: `new WebSocket("ws://localhost:<port>")` to one of its own servers connects in-process, as Bun's client does (binary messages as Buffers by default, `binaryType` `"arraybuffer"` or `"blob"`).
 - A child process's server isn't reachable that way.
 
@@ -424,8 +431,6 @@ What Bun adds:
 - `text/plain;charset=utf-8` for a string
 - `application/octet-stream` for bytes and a stream of another body
 - for HEAD, only the content type a handler set itself
-
-No `etag` on static routes.
 
 ### `req.cookies`
 - A `Bun.CookieMap` over the request's Cookie header, in `routes` handlers (a `fetch` handler's request has none, as in Bun).
@@ -589,7 +594,7 @@ describe("add", () => {
 
 ### `fetch("file:///…")`
 - Reads project files. Relative URLs throw.
-- `http://localhost:<port>` (and `127.0.0.1`) reaches a server this program started, `Bun.serve` or `http.createServer`, or one a child process or `worker_threads` thread of it started, and follows its redirects as Bun does (`redirect: "manual"` and `"error"` too; `response.url` and `redirected` are set).
+- `http://localhost:<port>` (and `127.0.0.1` and, as in Bun 1.5, any `*.localhost` name) reaches a server this program started, `Bun.serve` or `http.createServer`, or one a child process or `worker_threads` thread of it started, and follows its redirects as Bun does (`redirect: "manual"` and `"error"` too; `response.url` and `redirected` are set).
 - A child process's server isn't reachable.
 - Other URLs go to the network, subject to CORS.
 
