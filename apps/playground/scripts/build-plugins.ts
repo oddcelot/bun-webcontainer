@@ -23,14 +23,10 @@ const DIFFERENT: Record<string, [string, string]> = {
     "true true",
     "onLoad's defer() is not supported in the browser: the bundler runs one plugin request at a time",
   ],
-  // Bun.build's type checker (`dts`, `check`) isn't in the playground's bundler: it says so instead of building unchecked.
+  // Bun.build's declaration files (`dts`) aren't in the playground's type checker: it says so instead of building without.
   dts: [
     "built",
-    `{"name":"TypeError","message":"dts: the playground's Bun.build doesn't include the type checker. Run \`bun check\` (or \`bun --check <file>\`) in the console to type check","code":"ERR_INVALID_ARG_TYPE"}`,
-  ],
-  check: [
-    `{"name":"AggregateError","message":"Bundle failed"}`,
-    `{"name":"TypeError","message":"check: the playground's Bun.build doesn't include the type checker. Run \`bun check\` (or \`bun --check <file>\`) in the console to type check","code":"ERR_INVALID_ARG_TYPE"}`,
+    `{"name":"TypeError","message":"dts: the playground's Bun.build can't write declaration files. Run \`bun check\` (or \`bun --check <file>\`) in the console to type check","code":"ERR_INVALID_ARG_TYPE"}`,
   ],
 };
 const labelOf = (line: string) => line.slice(0, line.indexOf(": "));

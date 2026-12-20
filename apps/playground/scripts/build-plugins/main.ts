@@ -463,8 +463,31 @@ await badOption("bad-dropLabels", { dropLabels: "DEV" });
 await badOption("bad-features", { features: "X" });
 await badOption("bad-tsconfigRaw", { tsconfigRaw: [] });
 await badOption("bad-tsconfig-both", { tsconfigRaw: "{}", tsconfig: "./tsconfig.json" });
-// Native Bun type checks; the playground's bundler has no type checker and says so.
+// Native Bun writes declaration files; the playground's checker can't and says so.
 await badOption("dts", { entrypoints: [`${v15src}/rel.ts`], dts: true, outdir: `${root === "/" ? "" : root}/dts-out` });
-await badOption("check", { entrypoints: [`${v15src}/typeerr.ts`], check: true });
+// `check`: the type checker runs on the entry points first, and its errors fail the build as BuildMessages.
+const checkMessage = (m: { name?: string; level?: string; message?: string; position?: unknown; notes?: { message?: string; position?: unknown }[] }) => ({
+  name: m.name,
+  level: m.level,
+  message: m.message,
+  position: m.position,
+  notes: m.notes?.map((n) => ({ message: n.message, position: n.position })),
+});
+const checked = async (label: string, entry: string, extra: Record<string, unknown> = {}) => {
+  try {
+    const r = await Bun.build({ entrypoints: [`${v15src}/${entry}`], check: true, ...extra });
+    log(`${label}.success`, r.success, r.outputs.length);
+    for (const l of r.logs) log(`${label}.log`, checkMessage(l as never), String(l));
+  } catch (e) {
+    const err = e as AggregateError;
+    log(`${label}.threw`, err.name, err.message);
+    for (const l of err.errors ?? []) log(`${label}.error`, checkMessage(l));
+  }
+};
+await checked("check", "typeerr.ts");
+await checked("check-result", "typenote.ts", { throw: false });
+await checked("check-no-lib", "one.ts");
+await checked("check-clean", "typeclean.ts");
+await checked("check-glob", "type*.ts", { throw: false });
 
 console.log("__end__");

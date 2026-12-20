@@ -8,6 +8,7 @@ import { readConfig } from "../projectConfig";
 import { BUN_NAMES, builtinName, builtins, compressionStreams, installAsyncContext, installTimers, setBunFetch, setExit, setFs, setWatchReport, setRawStdio, setRequire, setStdio } from "./node";
 import { BuildPlugins, type PluginMessage } from "./buildPlugins";
 import { bundle, type BundleConfig, type BundleLog } from "./bundler";
+import { checkBuild, type CheckData, type CheckLog } from "../check";
 import { setHostVfs } from "./hostPackages";
 import { hash } from "./hash";
 import { CryptoHasher } from "./node/crypto";
@@ -1664,13 +1665,12 @@ type BuildOptions = {
 
 /**
  * Bun 1.5's newer `Bun.build` options as the bundler takes them, checked with `Config::from_js`'s messages (JSBundler.rs).
- * `dts` and `check` need Bun's type checker, which the bundler in the browser doesn't include: they throw, as
- * `Bun.build` in an executable built without it does, instead of building without the check.
+ * `dts` needs declaration output from Bun's type checker, which crates/check-wasm doesn't give: it throws, as `Bun.build`
+ * in an executable built without the checker does, instead of building without declarations. `check` is `buildCheck`.
  */
 function buildOptions(o: BuildOptions): Partial<BundleConfig> {
   const invalid = (message: string) => codeError(TypeError, "ERR_INVALID_ARG_TYPE", message);
-  for (const option of ["dts", "check"] as const)
-    if (o[option]) throw invalid(`${option}: the playground's Bun.build doesn't include the type checker. Run \`bun check\` (or \`bun --check <file>\`) in the console to type check`);
+  if (o.dts) throw invalid("dts: the playground's Bun.build can't write declaration files. Run `bun check` (or `bun --check <file>`) in the console to type check");
   const loose = (v: unknown) => (v === undefined || v === null ? undefined : !!v);
   const strings = (name: "dropLabels" | "features") => {
     const v = o[name];
@@ -1821,6 +1821,11 @@ async function build(opts: BuildOptions) {
     throw codeError(TypeError, "ERR_INVALID_ARG_TYPE", res.invalid);
   }
   const logs = res.logs.map(buildLog);
+  if (res.success && opts.check) {
+    const checked = await buildCheck(config);
+    logs.push(...checked.logs);
+    res.success = checked.ok;
+  }
   if (!res.success) {
     const result = { success: false, outputs: [] as BuildArtifact[], logs };
     await plugins?.end(result, pluginLogs);
@@ -1841,6 +1846,31 @@ async function build(opts: BuildOptions) {
   const ended = await plugins?.end(result, pluginLogs);
   if (ended?.newErrors && opts.throw !== false) throw Object.assign(new AggregateError(logs, "Bundle failed"), { name: "AggregateError" });
   return result;
+}
+
+/** A BuildMessage of the type checker, as check_command.rs `log_data_of` fills it: position with the line's text, notes. */
+const checkPosition = (d: CheckData) =>
+  d.file === undefined ? null : { lineText: d.lineText ?? "", file: d.file, namespace: "file", line: d.line, column: d.column, length: d.length, offset: d.offset };
+const checkLog = (l: CheckLog) =>
+  Object.assign(new Error(l.data.text), {
+    name: "BuildMessage",
+    level: l.level === "warning" ? "warn" : l.level,
+    message: l.data.text,
+    position: checkPosition(l.data),
+    notes: l.notes.map((n) => ({ message: n.text, position: checkPosition(n) })),
+  });
+/**
+ * `Bun.build({ check: true })` (bundle_v2.rs `type_check`): once the bundler has read every file, crates/check-wasm checks
+ * the entry points and what they import with the build's `tsconfig` and conditions; its errors fail the build. The
+ * checker reads the files from the VFS, not from the bundle (a plugin's contents aren't checked as such).
+ */
+async function buildCheck(config: BundleConfig) {
+  // Glob entry points as the bundler expands them (check_command.rs `pages_of`: files only).
+  const entryPoints = config.entryPoints.flatMap((e) =>
+    /[*?{[]/.test(e) ? [...new Glob(e.slice(1)).scanSync({ cwd: "/", onlyFiles: true })].sort().map((p) => "/" + norm(p)) : [e],
+  );
+  const checked = await checkBuild(vfs, entryPoints, config.tsconfig, config.conditions);
+  return { ok: checked.ok, logs: checked.logs.map(checkLog) };
 }
 
 /**

@@ -21,7 +21,7 @@ Reported version: `Bun.version` is `1.5.0-browser`. Labels are explained on the 
 | `Bun.serve` | 🟡 Partial | `fetch`, `routes`, WebSockets, streaming. See [below](#bunserve). |
 | `Bun.file` | 🟡 Partial | A `Blob` with the usual read methods plus `exists`, `write`, `writer`, `delete`. No file descriptors. [Details](#bunfile) |
 | `Bun.write` | 🟡 Partial | Destination is a path, `file:` URL, `BunFile`, `Bun.stdout` or `Bun.stderr` (file descriptors aren't). Accepts strings, `BunFile`, `Blob`, `Response`, `ArrayBuffer`, typed arrays. Creates parent folders. |
-| `Bun.build` | 🟡 Partial | Bun's real bundler, as wasm, loaded on first use. The options listed below work; `compile`, `dts` and `check` don't, and other options are ignored. [Details](#bunbuild) |
+| `Bun.build` | 🟡 Partial | Bun's real bundler, as wasm, loaded on first use. The options listed below work; `compile` and `dts` don't, and other options are ignored. [Details](#bunbuild) |
 | `Bun.env` | ✅ Works | Same object as `process.env`; starts as `{ NODE_ENV: "development" }`. `.env` files aren't loaded. |
 | `Bun.version`, `Bun.revision` | ✅ Works | `Bun.revision` is the Bun commit the wasm crates are built from. |
 | `Bun.semver` | ✅ Works | `order` and `satisfies`, from Bun's own semver code. |
@@ -105,9 +105,10 @@ Supported options:
 - `cssTarget`, `legalComments`, `lineLimit`, `inputSourcemaps`, `splitRequire`, `modulePreload`
 - Glob entry points (`"./src/*.ts"`), as in Bun 1.5
 - `loader` with any of Bun 1.5's loaders, including `binary`, `base64`, `dataurl`, `copy`, `empty`, `local-css`, `global-css`; `with { type: "bytes" }`
+- `check`: Bun's type checker (the one `bun check` runs) checks the entry points and what they import with the build's `tsconfig` and `conditions`; type errors fail the build as `BuildMessage`s, as in Bun. It reads the files from the project, not what a plugin's `onLoad` returns, and `check: { runExternalCode: true }` runs no content mappers
 - `plugins` (see [Bundler](/compatibility/toolchain/#bundler))
 
-Not supported: `compile`. `dts` and `check` throw: the bundler in the browser has no type checker (use `bun check` or `bun --check <file>` in the console). Other options (`metafile`, `optimizeImports`, `absPaths`, `reactFastRefresh`, `allowUnresolved`, `files`) are ignored.
+Not supported: `compile`. `dts` throws: the type checker in the browser doesn't write declaration files. Other options (`metafile`, `optimizeImports`, `absPaths`, `reactFastRefresh`, `allowUnresolved`, `files`) are ignored.
 
 ### `Bun.inspect`, `Bun.deepEquals`, `Bun.escapeHTML`
 - `inspect` is Bun's format with its `depth`, `colors`, `sorted` and `compact` options, and `Bun.inspect.table`.
