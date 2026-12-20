@@ -25,10 +25,8 @@ Built-ins import with or without the `node:` prefix. Labels are explained on the
 | `constants` | ✅ Works | `os.constants` (`errno`, `signals`, `priority`, `dlopen`), `fs.constants` and `crypto.constants` in one object, as in Node and Bun, with Linux's values. |
 | `crypto` | 🟡 Partial | Hashes, HMAC, ciphers, keys, signatures and `webcrypto` run in WebAssembly; some ciphers, curves and key types are missing. [Details](#crypto) |
 | `dgram` | ⚪ Stub | `createSocket` returns a socket that closes, but `bind`, `send` and `connect` throw: a browser has no UDP. |
-| `diagnostics_channel` | ✅ Works | Channels, stores, `tracingChannel` and `boundedChannel` as in Bun 1.5; the `http` client and `fetch` publish what Bun's do. [Details](#diagnostics_channel) |
-| `dns`, `dns/promises` | 🟡 Partial | `lookup` resolves only `localhost`; other names fail with `ENOTFOUND` (errno -3008), as in Bun. |
 | `diagnostics_channel` | 🟡 Partial | Channels, stores, `tracingChannel` and `boundedChannel` as in Bun 1.5; the `http` client and server, `fetch`, `console`, `child_process` and `worker_threads` publish what Bun's do. [Details](#diagnostics_channel) |
-| `dns`, `dns/promises` | 🟡 Partial | `lookup` resolves only `localhost`. |
+| `dns`, `dns/promises` | 🟡 Partial | `lookup` resolves only `localhost`; other names fail with `ENOTFOUND` (errno -3008), as in Bun. |
 | `domain` | ✅ Works | As Bun has it; a synchronous error becomes the domain's `error` event. [Details](#domain) |
 | `events` | ✅ Works | `EventEmitter`, `once`, `on`, with `AbortSignal`; `addAbortListener`. |
 | `fs`, `fs/promises` | 🟡 Partial | Sync, callback and promise APIs over the project's files; no symlinks, and `chmod`/`chown` do nothing. [Details](#fs-fspromises) |
