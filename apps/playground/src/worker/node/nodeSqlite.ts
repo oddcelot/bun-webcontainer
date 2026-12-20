@@ -403,8 +403,10 @@ export class DatabaseSync {
     return session;
   }
 
-  [FORGET](s: Session) {
-    this.#sessions.delete(s);
+  /** A session that was closed, or a statement (`statement.close()`): no longer the database's to finalize. */
+  [FORGET](s: Session | StatementSync) {
+    if (s instanceof Session) this.#sessions.delete(s);
+    else this.#statements.delete(s);
   }
 
   /**
@@ -494,12 +496,27 @@ export class StatementSync {
     this.#done = true;
   }
 
+  /** Throws once the statement or its database is closed, before any argument is looked at (as Bun's). */
+  #live() {
+    if (this.#done) throw invalidState("statement has been finalized");
+  }
+
+  /** `statement.close()` (Node 26, Bun 1.5): finalizes the statement now rather than with its database. */
+  close() {
+    this.#live();
+    this.#done = true;
+    this.#raw?.finalize();
+    this.#db[FORGET](this);
+  }
+
   get sourceSQL(): string {
+    this.#live();
     return this.#sql;
   }
 
   /** The SQL with the bound values written in (NULL for those not bound): `sqlite3_expanded_sql`. */
   get expandedSQL(): string {
+    this.#live();
     return this.#raw ? this.#raw.expanded : this.#sql;
   }
 
@@ -532,7 +549,7 @@ export class StatementSync {
 
   /** The prepared statement, reset, with `args` bound. */
   #start(args: unknown[]): Stmt | null {
-    if (this.#done) throw invalidState("statement has been finalized");
+    this.#live();
     const s = this.#raw;
     if (!s) return null;
     s.reset();
@@ -621,28 +638,32 @@ export class StatementSync {
 
   /** The result columns: name, and the database, table, column and declared type it comes from (null for an expression). */
   columns(): { column: string | null; database: string | null; name: string; table: string | null; type: string | null }[] {
-    if (this.#done) throw invalidState("statement has been finalized");
+    this.#live();
     const s = this.#raw;
     if (!s) return [];
     return Array.from({ length: s.columnCount }, (_, i) => Object.assign(Object.create(null), { column: s.originName(i), database: s.databaseName(i), name: s.columnName(i), table: s.tableName(i), type: s.declType(i) }));
   }
 
   setReadBigInts(enabled: boolean) {
+    this.#live();
     if (typeof enabled !== "boolean") throw argType('The "readBigInts" argument must be a boolean.');
     this.#readBigInts = enabled;
   }
 
   setReturnArrays(enabled: boolean) {
+    this.#live();
     if (typeof enabled !== "boolean") throw argType('The "returnArrays" argument must be a boolean.');
     this.#returnArrays = enabled;
   }
 
   setAllowBareNamedParameters(enabled: boolean) {
+    this.#live();
     if (typeof enabled !== "boolean") throw argType('The "allowBareNamedParameters" argument must be a boolean.');
     this.#allowBare = enabled;
   }
 
   setAllowUnknownNamedParameters(enabled: boolean) {
+    this.#live();
     if (typeof enabled !== "boolean") throw argType('The "enabled" argument must be a boolean.');
     this.#allowUnknown = enabled;
   }
@@ -783,4 +804,5 @@ const constants: Record<string, number> = Object.assign(Object.create(null), {
   SQLITE_RECURSIVE: 33,
 });
 
-export default { DatabaseSync, StatementSync, Session, backup, constants };
+/** Node 26's shorter names (Bun 1.5): the same classes. */
+export default { DatabaseSync, StatementSync, Database: DatabaseSync, Statement: StatementSync, Session, backup, constants };

@@ -416,6 +416,71 @@ export function run(crypto: Crypto): string[] {
     const list = crypto.getCiphers();
     return ["aes-128-cbc", "aes-256-gcm", "aes-192-ctr", "aes-128-ecb"].map((c) => list.includes(c));
   });
+
+  // ---- Bun 1.5: digests by every name getHashes() lists, hash()'s options, the XOFs
+  t("getHashes", () => crypto.getHashes().join(" "));
+  t("getHashes digests", () => crypto.getHashes().map((n) => `${n}=${crypto.createHash(n).update("abc").digest("hex").slice(0, 12)}`).join(" "));
+  t("digest names", () => ["SHA256", "blake2s256", "blake2b256", "RSA-SHA512/256", "Sha3-256"].map((n) => crypto.hash(n, "abc").slice(0, 12)));
+  t("hash unknown digest", () => crypto.hash("sha512_256", "abc"));
+  t("createHash unknown digest", () => crypto.createHash("sha512_256"));
+  t("md4 and md5-sha1", () => [crypto.hash("md4", ""), crypto.hash("md4", "message digest"), crypto.hash("md4", "a".repeat(120)), crypto.hash("md5-sha1", "abc")]);
+  t("hash options", () => [crypto.hash("sha256", "abc", { outputEncoding: "base64" }), crypto.hash("sha256", "abc", {}), crypto.hash("sha1", "abc", "base64url"), crypto.hash("sha256", "abc", { outputLength: 32 }).length]);
+  t("hash xof", () => [crypto.hash("shake256", "abc", { outputLength: 8 }), crypto.hash("shake128", "abc", { outputLength: 0 }), crypto.hash("shake128", "abc", { outputEncoding: "base64", outputLength: 5 }), crypto.hash("shake256", "abc").length]);
+  t("hash buffer", () => Buffer.isBuffer(crypto.hash("sha1", "abc", { outputEncoding: "buffer" })));
+  for (const [label, options] of [["not xof", { outputLength: 8 }], ["number", 5], ["null", null], ["bad encoding", { outputEncoding: "nope" }], ["negative length", { outputLength: -1 }], ["string length", { outputLength: "3" }]] as const)
+    t(`hash ${label}`, () => crypto.hash("sha256", "abc", options as never));
+  t("createHash xof", () => [crypto.createHash("shake128", { outputLength: 4 }).update("x").digest("hex"), crypto.createHash("shake256", { outputLength: 40 }).update("x").copy().digest("hex")]);
+  t("createHash not xof", () => crypto.createHash("sha256", { outputLength: 8 }));
+  t("createHmac xof", () => crypto.createHmac("shake128", "k"));
+
+  // ---- Bun 1.5: crypto.Hash and crypto.Hmac; Hmac, Cipheriv and Decipheriv work with util.inherits
+  const { Hash, Hmac } = crypto as unknown as Record<string, Function & { prototype: object }>;
+  t("Hash and Hmac", () => {
+    const h = (Hash as any)("sha1");
+    const m = (Hmac as any)("sha1", "k");
+    return [typeof Hash, typeof Hmac, Hash.length, Hmac.length, h instanceof Hash, h.update("a").digest("hex"), m instanceof Hmac, m instanceof Hash, m.update("a").digest("hex"), crypto.createHash("md5") instanceof Hash, crypto.createHmac("md5", "k") instanceof Hmac];
+  });
+  t("Hash and Hmac methods", () => [Object.getOwnPropertyNames(Hash.prototype).sort(), Object.getOwnPropertyNames(Hmac.prototype).sort()]);
+  const inherits = (Base: Function) => {
+    function Sub(this: unknown, ...args: unknown[]) {
+      Base.call(this, ...args);
+    }
+    Object.setPrototypeOf(Sub.prototype, Base.prototype);
+    Object.setPrototypeOf(Sub, Base);
+    return Sub as unknown as new (...args: unknown[]) => any;
+  };
+  t("inherits Hmac", () => new (inherits(Hmac))("sha256", "k").update("hi").digest("hex"));
+  t("inherits Cipheriv", () => {
+    const C = inherits(crypto.Cipheriv);
+    const D = inherits(crypto.Decipheriv);
+    const c = new C("aes-128-cbc", key(16), iv16);
+    const ct = c.update("hi", "utf8", "hex") + c.final("hex");
+    const d = new D("aes-128-cbc", key(16), iv16);
+    return [c instanceof crypto.Cipheriv, ct, d.update(ct, "hex", "utf8") + d.final("utf8")];
+  });
+  t("Cipheriv without new", () => {
+    const c = (crypto.Cipheriv as any)("aes-128-ecb", key(16), null);
+    return [c instanceof crypto.Cipheriv, crypto.createDecipheriv("aes-128-ecb", key(16), null) instanceof crypto.Decipheriv, crypto.Cipheriv.length, (c.update("x", "utf8", "hex") + c.final("hex")).length];
+  });
+
+  // ---- Bun 1.5: crypto.argon2Sync (crypto.argon2 is in scripts/node-apis/misc.ts)
+  const argon = { message: "password", nonce: Buffer.from("saltsaltsalt"), parallelism: 1, tagLength: 32, memory: 64, passes: 3 };
+  for (const alg of ["argon2id", "argon2i", "argon2d"] as const) t(`argon2Sync ${alg}`, () => crypto.argon2Sync(alg, argon).toString("hex"));
+  t("argon2Sync secret, ad", () => crypto.argon2Sync("argon2id", { ...argon, parallelism: 2, memory: 32, tagLength: 7, secret: Buffer.from("sec"), associatedData: "ad" }).toString("hex"));
+  for (const [label, p] of [["no message", {}], ["short nonce", { ...argon, nonce: Buffer.from("short") }], ["memory", { ...argon, memory: 1 }], ["memory per lane", { ...argon, parallelism: 2, memory: 15 }], ["passes", { ...argon, passes: 0 }], ["tagLength", { ...argon, tagLength: 3 }], ["parallelism", { ...argon, parallelism: 0 }], ["fraction", { ...argon, passes: 1.5 }], ["secret type", { ...argon, secret: 5 }], ["null", null]] as const)
+    t(`argon2Sync ${label}`, () => crypto.argon2Sync("argon2id", p as never));
+  t("argon2Sync algorithm", () => crypto.argon2Sync("argon2x" as never, argon));
+
+  // ---- Bun 1.5: mgf1Hash in RSA-OAEP
+  t("oaep mgf1Hash", () => {
+    const opts = { oaepHash: "sha256", mgf1Hash: "sha1" };
+    const ct = crypto.publicEncrypt({ key: rsaPub, ...opts }, Buffer.from("hi"));
+    const viaNode = crypto.privateDecrypt({ key: rsa, ...opts }, ct).toString();
+    return [viaNode, ...["SHA-384", "sha512"].map((m) => crypto.privateDecrypt({ key: rsa, oaepHash: "sha256", mgf1Hash: m }, crypto.publicEncrypt({ key: rsaPub, oaepHash: "sha256", mgf1Hash: m }, Buffer.from(m))).toString())];
+  });
+  t("oaep mgf1Hash mismatch", () => crypto.privateDecrypt({ key: rsa, oaepHash: "sha256" }, crypto.publicEncrypt({ key: rsaPub, oaepHash: "sha256", mgf1Hash: "sha1" }, Buffer.from("hi"))));
+  t("oaep mgf1Hash invalid", () => crypto.publicEncrypt({ key: rsaPub, mgf1Hash: "nope" }, Buffer.from("hi")));
+  t("oaep mgf1Hash type", () => crypto.publicEncrypt({ key: rsaPub, mgf1Hash: 5 as never }, Buffer.from("hi")));
   return lines;
 }
 

@@ -1,10 +1,13 @@
 import EventEmitter from "events";
 import { codeError, stubModule } from "./errors";
 
+/** getaddrinfo's ENOTFOUND, as Bun's (libuv's errno, -3008, first). */
+const notFound = (host: string) => Object.assign(new Error(`getaddrinfo ENOTFOUND ${host}`), { errno: -3008, code: "ENOTFOUND", syscall: "getaddrinfo", hostname: host });
+
 const lookup = (host: string, opts?: unknown, cb?: (...a: unknown[]) => void) => {
   const done = typeof opts === "function" ? opts : cb;
   if (host === "localhost") queueMicrotask(() => done?.(null, "127.0.0.1", 4));
-  else queueMicrotask(() => done?.(Object.assign(new Error(`getaddrinfo ENOTFOUND ${host}`), { code: "ENOTFOUND", syscall: "getaddrinfo", hostname: host })));
+  else queueMicrotask(() => done?.(notFound(host)));
 };
 
 export const dns = stubModule("dns", "resolve resolve4 resolve6 reverse setServers getServers Resolver", {
@@ -12,7 +15,7 @@ export const dns = stubModule("dns", "resolve resolve4 resolve6 reverse setServe
   promises: {
     lookup: async (host: string) => {
       if (host === "localhost") return { address: "127.0.0.1", family: 4 };
-      throw Object.assign(new Error(`getaddrinfo ENOTFOUND ${host}`), { code: "ENOTFOUND", syscall: "getaddrinfo", hostname: host });
+      throw notFound(host);
     },
   },
   setDefaultResultOrder() {},
