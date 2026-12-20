@@ -94,7 +94,9 @@ Type `bun check` in the console to run Bun's own type checker (TypeScript 7.1 po
 
 It reads the project like Bun reads the disk. It loads the first time (~3.3 MB compressed) and takes a fraction of a second on a small project.
 
-- ✅ `bun check` with the project's `tsconfig.json`, `bun check <file…>` without one, `-p <tsconfig>`, `--all`, `--no-pretty`, and compiler options as flags (`--strict`, `--noImplicitAny`)
+- ✅ `bun check` with the project's `tsconfig.json`, `bun check <file…>` without one, `-p <tsconfig>`, `--all`, `--no-pretty`, `--timing`, and compiler options as flags (`--strict`, `--noImplicitAny`)
+- ✅ `-i` (`--incremental`): saves `tsconfig.bun-check.tsbuildinfo` in the project, as Bun does, and the next check rechecks only what a change affects; `-f` (`--force`) checks everything again
+- ✅ `--no-follow-imports <file…>` (or an `@file` list): only the errors of the files you name
 - <details>
   <summary>✅ <strong><code>bun --check</code></strong>: type-checks a file and what it imports, and runs the program only if there are no errors.</summary>
 
