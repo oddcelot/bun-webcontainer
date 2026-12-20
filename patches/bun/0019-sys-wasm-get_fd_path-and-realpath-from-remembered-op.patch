@@ -1,13 +1,25 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Stefan Kopco <hey@oddcelot.dev>
 Date: Wed, 28 Oct 2026 19:27:56 +0100
-Subject: [PATCH] sys: wasm get_fd_path from remembered open() paths
+Subject: [PATCH] sys: wasm get_fd_path and realpath from remembered open()
+ paths
 
+get_fd_path needs F_GETPATH / /proc/self/fd, neither of which wasm has.
+The wasm backend now remembers the absolute path each successful open()
+resolved, so getFdPath can answer it.
+
+realpath reported ENOSYS, so bun lint --fix and --init couldn't write a
+file (and the resolver, bundler and sema fell back where they call it).
+The host has no symbolic links, so a path's real path is the absolute
+path of what it opens: the one open() records, with . and .. folded.
+The host still decides whether it exists (ENOENT, ENOTDIR).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- src/sys/lib.rs       | 10 +++++--
- src/sys/wasm_impl.rs | 67 +++++++++++++++++++++++++++++++++++++++++++-
+ src/sys/lib.rs       | 10 ++++--
+ src/sys/wasm_impl.rs | 78 ++++++++++++++++++++++++++++++++++++++++++--
  src/sys/wasm_libc.rs |  1 +
- 3 files changed, 75 insertions(+), 3 deletions(-)
+ 3 files changed, 84 insertions(+), 5 deletions(-)
 
 diff --git a/src/sys/lib.rs b/src/sys/lib.rs
 index 721d7093b..8e7386cf4 100644
@@ -31,7 +43,7 @@ index 721d7093b..8e7386cf4 100644
  }
  
 diff --git a/src/sys/wasm_impl.rs b/src/sys/wasm_impl.rs
-index 4b43b25f4..060b28ce5 100644
+index 4b43b25f4..84d64e2b5 100644
 --- a/src/sys/wasm_impl.rs
 +++ b/src/sys/wasm_impl.rs
 @@ -122,10 +122,75 @@ pub fn openat(dir: impl AsFd, path: &ZStr, flags: i32, mode: Mode) -> Maybe<Fd>
@@ -111,6 +123,24 @@ index 4b43b25f4..060b28ce5 100644
      // SAFETY: plain integer call.
      ret_fd(unsafe { host::close(fd.native()) }, Tag::close, fd).map(|_| ())
  }
+@@ -340,8 +405,15 @@ pub fn get_file_size(fd: Fd) -> Maybe<u64> {
+     fstat(fd).map(|st| st.st_size as u64)
+ }
+ 
+-pub fn realpath<'a>(_path: &ZStr, _buf: &'a mut bun_core::PathBuffer) -> Maybe<&'a [u8]> {
+-    Err(enosys(Tag::realpath))
++// wasm-experiment: the host has no symbolic links, so a path's real path is the absolute path of what it opens: the one
++// `fd_paths` records, `.` and `..` folded. The host decides whether it exists (ENOENT, ENOTDIR).
++pub fn realpath<'a>(path: &ZStr, buf: &'a mut bun_core::PathBuffer) -> Maybe<&'a [u8]> {
++    let with_path = |error: Error| error.with_path_and_syscall(path.as_bytes(), Tag::realpath);
++    let fd = open(path, O::RDONLY, 0).map_err(with_path)?;
++    let found = get_fd_path(fd, buf).map(|it| it.len());
++    let _ = close(fd);
++    let len = found.map_err(with_path)?;
++    Ok(&buf.0[..len])
+ }
+ 
+ /// The `fcntl` commands whose argument is an integer, with Linux's values.
 diff --git a/src/sys/wasm_libc.rs b/src/sys/wasm_libc.rs
 index e6426685e..ac05a99ff 100644
 --- a/src/sys/wasm_libc.rs
