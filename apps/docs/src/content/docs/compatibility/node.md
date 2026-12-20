@@ -26,7 +26,7 @@ Built-ins import with or without the `node:` prefix. Labels are explained on the
 | `crypto` | 🟡 Partial | Hashes, HMAC, ciphers, keys, signatures and `webcrypto` run in WebAssembly; some ciphers, curves and key types are missing. [Details](#crypto) |
 | `dgram` | ⚪ Stub | `createSocket` returns a socket that closes, but `bind`, `send` and `connect` throw: a browser has no UDP. |
 | `diagnostics_channel` | ✅ Works | Channels, stores, `tracingChannel` and `boundedChannel` as in Bun 1.5; the `http` client and `fetch` publish what Bun's do. [Details](#diagnostics_channel) |
-| `dns`, `dns/promises` | 🟡 Partial | `lookup` resolves only `localhost`. |
+| `dns`, `dns/promises` | 🟡 Partial | `lookup` resolves only `localhost`; other names fail with `ENOTFOUND` (errno -3008), as in Bun. |
 | `domain` | ✅ Works | As Bun has it; a synchronous error becomes the domain's `error` event. [Details](#domain) |
 | `events` | ✅ Works | `EventEmitter`, `once`, `on`, with `AbortSignal`; `addAbortListener`. |
 | `fs`, `fs/promises` | 🟡 Partial | Sync, callback and promise APIs over the project's files; no symlinks, and `chmod`/`chown` do nothing. [Details](#fs-fspromises) |
@@ -38,7 +38,7 @@ Built-ins import with or without the `node:` prefix. Labels are explained on the
 | `net` | 🟡 Partial | `isIP*`; servers and connections between the program, its child processes and its `worker_threads` threads, on socket paths and ports. Nothing outside the playground connects. [Details](#net) |
 | `os` | 🟡 Partial | Fixed values: Linux, x64, `/home/user` (in the project, but hidden in the file tree and left out of Share, zips and folders), `/tmp`, and Linux's `constants`. `cpus()` has one entry per core the browser reports, without model, speed or times; `networkInterfaces()` is empty. |
 | `path`, `path/posix`, `path/win32` | ✅ Works | POSIX only: `path.win32` and `path/win32` behave like POSIX. `matchesGlob` matches as `Bun.Glob` does. |
-| `perf_hooks` | 🟡 Partial | `performance`, `PerformanceObserver`. `monitorEventLoopDelay` reports zeros. |
+| `perf_hooks` | 🟡 Partial | `performance`, `PerformanceObserver`, `createHistogram` (Bun's buckets and percentiles). `monitorEventLoopDelay`'s histogram stays empty: the browser reports no event loop delay. |
 | `process` | 🟡 Partial | Reports Linux x64 and Node v26.12.1, as Bun 1.5 does; the console is `stdin`, `stdout` and `stderr`, and exit works as in Bun. [Details](#process) |
 | `punycode` | ✅ Works | |
 | `querystring` | ✅ Works | |
@@ -151,10 +151,10 @@ Not supported: the `Console` class.
 
 Works:
 
-- `createHash`/`createHmac` (md5, ripemd160, sha1, sha2, sha3, blake2), `hash`, `pbkdf2`, `scrypt` (sync and callback), `randomBytes`, `randomUUID`, `randomInt`, `getRandomValues`, `timingSafeEqual`, `webcrypto`/`subtle`.
+- `createHash`/`createHmac` and `crypto.Hash`/`Hmac` (md4, md5, md5-sha1, ripemd160, sha1, sha2, sha3, shake128/256 with `outputLength`, blake2, under every name `getHashes()` lists), `hash` with its options, `pbkdf2`, `scrypt` and `argon2` (sync and callback), `randomBytes`, `randomUUID`, `randomInt`, `getRandomValues`, `timingSafeEqual`, `webcrypto`/`subtle`.
 - `createCipheriv`/`createDecipheriv` for AES (`cbc`, `ecb`, `ctr`, `cfb`, `ofb`, `gcm`) and `chacha20-poly1305`, with `setAutoPadding`, `setAAD`, `getAuthTag`/`setAuthTag`, output encodings and the stream interface; `getCiphers`.
 - `KeyObject`, `createSecretKey`/`createPublicKey`/`createPrivateKey` (PEM, DER and JWK in; PKCS#1, PKCS#8, SPKI, SEC1 and JWK out), `generateKeyPair`/`generateKeyPairSync` and `generateKey`/`generateKeySync` (`rsa`, `ec` on P-256 and P-384, `ed25519`; `hmac`, `aes`).
-- `sign`/`verify`, `createSign`/`createVerify` (RSA PKCS#1 v1.5 and PSS, ECDSA with `der` or `ieee-p1363`, Ed25519), `publicEncrypt`/`privateDecrypt` (OAEP; as in Bun, PKCS#1 v1.5 padding only encrypts).
+- `sign`/`verify`, `createSign`/`createVerify` (RSA PKCS#1 v1.5 and PSS, ECDSA with `der` or `ieee-p1363`, Ed25519), `publicEncrypt`/`privateDecrypt` (OAEP with `oaepHash`, `oaepLabel` and `mgf1Hash`; as in Bun, PKCS#1 v1.5 padding only encrypts). The hash, HMAC and cipher constructors work with `util.inherits`.
 
 How it runs: these run in a 0.7 MB WebAssembly module (RustCrypto) that loads the first time a program uses one, which pauses the program for a moment. `generateKeyPair` blocks like the sync form, and generating an RSA key takes about a third of a second at 2048 bits and about a second at 3072.
 
@@ -268,8 +268,8 @@ Not supported: `completer` (Tab inserts a tab) and the `Readline` class.
 
 Works:
 
-- `DatabaseSync` (`open`, `close`, `exec`, `prepare`, `function`, `aggregate`, `serialize`, `deserialize`, `createTagStore`, `setAuthorizer`, `enableDefensive`, `location`, `isOpen`, `isTransaction`, `limits`, the `readOnly`, `enableForeignKeyConstraints`, `readBigInts`, `returnArrays`, `defensive`, `limits`, `timeout` and parameter options).
-- `StatementSync` (`run`, `get`, `all`, `iterate`, `sourceSQL`, `expandedSQL`, named and positional parameters, `setReadBigInts`, `setReturnArrays`, `setAllowBareNamedParameters`, `setAllowUnknownNamedParameters`) and `backup`.
+- `DatabaseSync` (also as `Database`) (`open`, `close`, `exec`, `prepare`, `function`, `aggregate`, `serialize`, `deserialize`, `createTagStore`, `setAuthorizer`, `enableDefensive`, `location`, `isOpen`, `isTransaction`, `limits`, the `readOnly`, `enableForeignKeyConstraints`, `readBigInts`, `returnArrays`, `defensive`, `limits`, `timeout` and parameter options).
+- `StatementSync` (also as `Statement`) (`run`, `get`, `all`, `iterate`, `close`, `sourceSQL`, `expandedSQL`, named and positional parameters, `setReadBigInts`, `setReturnArrays`, `setAllowBareNamedParameters`, `setAllowUnknownNamedParameters`) and `backup`.
 - `columns()` gives each column's name, declared type and the database, table and column it comes from.
 - Sessions (`createSession`, `changeset`, `patchset`, `applyChangeset` with `filter` and `onConflict`) work.
 - `timeout` waits that long for a lock another connection of the program holds.
@@ -401,3 +401,5 @@ Differs from Node:
 - zstd reads only the compression level (`ZSTD_c_compressionLevel`) of its parameters, and writes no checksum or dictionary.
 - As in Bun 1.5, zstd decompression of empty or truncated input throws `Z_BUF_ERROR` ("unexpected end of file"); `Bun.zstdDecompress*` of empty input returns an empty buffer.
 - The compressed bytes can differ from Node's but decompress anywhere.
+
+Not supported: the zip archive API of Bun 1.5 (`ZipFile`, `ZipBuffer`, `ZipEntry`, `createZipArchive`, `zipFiles`).

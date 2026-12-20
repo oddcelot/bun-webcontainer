@@ -561,21 +561,23 @@ fn oaep_error() -> Error {
     Error { code: "ERR_OSSL_RSA_OAEP_DECODING_ERROR", message: "error:04000085:RSA routines:OPENSSL_internal:OAEP_DECODING_ERROR".into() }
 }
 
-/// encrypt(public key, padding, oaep hash, oaep label, data) / decrypt(private key, ...)
+/// encrypt(public key, padding, oaep hash, oaep label, data, mgf1 hash) / decrypt(private key, ...). Without an mgf1
+/// hash (empty), MGF1 uses the oaep hash.
 fn crypt(a: &Args, encrypt: bool) -> Result<Vec<u8>> {
     let (padding, hash, label, data) = (a.str(1), a.str(2), a.get(3), a.get(4));
+    let mgf = if a.str(5).is_empty() { hash } else { a.str(5) };
     let label = core::str::from_utf8(label).or_else(|_| err("ERR_INVALID_ARG_VALUE", "oaepLabel must be valid UTF-8"))?.to_string();
     let too_big = |_| Error { code: "ERR_OSSL_RSA_DATA_TOO_LARGE_FOR_KEY_SIZE", message: "error:04000072:RSA routines:OPENSSL_internal:DATA_TOO_LARGE_FOR_KEY_SIZE".into() };
     if encrypt {
         let Public::Rsa(k) = load_public(a.get(0))? else { return err("ERR_OSSL_EVP_OPERATION_NOT_SUPPORTED_FOR_THIS_KEYTYPE", "operation not supported for this keytype") };
         return match padding {
-            "oaep" => on_hash!(hash, D => if label.is_empty() { k.encrypt(&mut HostRng, Oaep::<D>::new(), data) } else { k.encrypt(&mut HostRng, Oaep::<D>::new_with_label(label.as_bytes()), data) }.map_err(too_big)),
+            "oaep" => on_hash!(hash, D => on_hash!(mgf, M => if label.is_empty() { k.encrypt(&mut HostRng, Oaep::<D, M>::new_with_mgf_hash(), data) } else { k.encrypt(&mut HostRng, Oaep::<D, M>::new_with_mgf_hash_and_label(label.as_bytes()), data) }.map_err(too_big))),
             _ => k.encrypt(&mut HostRng, Pkcs1v15Encrypt, data).map_err(too_big),
         };
     }
     let Private::Rsa(k) = load_private(a.get(0))? else { return err("ERR_OSSL_EVP_OPERATION_NOT_SUPPORTED_FOR_THIS_KEYTYPE", "operation not supported for this keytype") };
     match padding {
-        "oaep" => on_hash!(hash, D => if label.is_empty() { k.decrypt_blinded(&mut HostRng, Oaep::<D>::new(), data) } else { k.decrypt_blinded(&mut HostRng, Oaep::<D>::new_with_label(label.as_bytes()), data) }.map_err(|_| oaep_error())),
+        "oaep" => on_hash!(hash, D => on_hash!(mgf, M => if label.is_empty() { k.decrypt_blinded(&mut HostRng, Oaep::<D, M>::new_with_mgf_hash(), data) } else { k.decrypt_blinded(&mut HostRng, Oaep::<D, M>::new_with_mgf_hash_and_label(label.as_bytes()), data) }.map_err(|_| oaep_error()))),
         _ => k.decrypt_blinded(&mut HostRng, Pkcs1v15Encrypt, data).map_err(|_| Error { code: "ERR_OSSL_RSA_PKCS_DECODING_ERROR", message: "error:04000079:RSA routines:OPENSSL_internal:PKCS_DECODING_ERROR".into() }),
     }
 }

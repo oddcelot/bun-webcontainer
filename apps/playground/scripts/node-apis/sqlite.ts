@@ -1,4 +1,5 @@
 // node:sqlite: DatabaseSync and StatementSync as Bun has them.
+import * as nodeSqlite from "node:sqlite";
 import { backup, constants, DatabaseSync, Session, StatementSync } from "node:sqlite";
 import { existsSync, rmSync } from "node:fs";
 import module, { createRequire } from "node:module";
@@ -18,6 +19,20 @@ export async function sqlite(t: Case, log: (line: string) => void) {
       return `${err.name} ${err.message} code=${err.code} errcode=${err.errcode} errstr=${err.errstr} keys=${Object.keys(err)}`;
     }
   };
+  // Bun 1.5: Database and Statement (the same classes), and statement.close().
+  // (The playground's namespaces of built-in modules also have `__cjs`, which the module server adds.)
+  t("sqlite Bun 1.5 exports", () => [Object.keys(nodeSqlite).filter((k) => k !== "__cjs").sort().join(), nodeSqlite.Database === DatabaseSync, nodeSqlite.Statement === StatementSync, Object.getOwnPropertyNames(StatementSync.prototype).includes("close")]);
+  {
+    const db = new DatabaseSync(":memory:");
+    const st = db.prepare("select 1 as a");
+    t("statement close", () => show(st.close()));
+    for (const [label, f] of [["close", () => st.close()], ["get", () => st.get()], ["all", () => st.all()], ["run", () => st.run()], ["iterate", () => st.iterate()], ["columns", () => st.columns()], ["sourceSQL", () => st.sourceSQL], ["expandedSQL", () => st.expandedSQL], ["setReadBigInts", () => st.setReadBigInts(1 as never)], ["setReturnArrays", () => st.setReturnArrays(true)]] as const)
+      t(`closed statement ${label}`, () => errOf(f));
+    s("statement after a close", () => db.prepare("select 2 as b").get());
+    const kept = db.prepare("select 3 as c");
+    db.close();
+    t("statement of a closed database", () => [errOf(() => kept.sourceSQL), errOf(() => kept.close()), errOf(() => kept.setAllowBareNamedParameters(true))]);
+  }
 
   t("sqlite builtin", () => [module.isBuiltin("sqlite"), module.isBuiltin("node:sqlite"), module.builtinModules.includes("node:sqlite"), module.builtinModules.includes("sqlite"), Bun.resolveSync("node:sqlite", "."), createRequire(import.meta.url)("node:sqlite").DatabaseSync === DatabaseSync].join());
   t("sqlite exports", () => [typeof DatabaseSync, typeof StatementSync, typeof Session, typeof backup, Object.keys(constants).length, constants.SQLITE_CHANGESET_ABORT, constants.SQLITE_RECURSIVE].join());
