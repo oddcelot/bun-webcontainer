@@ -13,6 +13,7 @@ import { DATA_FILE, dataFormat, loadResolver, parseDataFile, resolve, type DataF
 import { dirname, isLazy, LazyMiss, norm, withLoaded, type VFS } from "@runbun/vfs";
 import hostNames, { version as hostVersion } from "virtual:host-package-names";
 import { builtinName, BUN_PACKAGE_ALIASES, exportNames, NODE_PREFIXED } from "./worker/node";
+import { mimeOf } from "./worker/mime";
 import { pluginUrl, routesThroughPlugins, splitNamespace, type PluginAnswer, type PluginFilters, type PluginImportKind } from "./pluginRoutes";
 
 export type ModuleResponse = { status: number; body: string };
@@ -251,10 +252,117 @@ async function coverModule(code: string, mappings: string, url: string, script: 
 /** Where `spec` imported from `dir` is served, relative to `/__vfs/`; null if it doesn't resolve. CSS imported from code is `__css/<path>` (see cssModule). */
 function resolveTarget(vfs: VFS, spec: string, dir: string, kind: ResolveKind = "import"): string | null {
   const t = resolveSpecifier(vfs, spec, dir, kind);
-  return t?.endsWith(".css") ? `__css/${t}` : t;
+  return t?.endsWith(".css") && !t.startsWith("__") ? `__css/${t}` : t;
+}
+
+/** Vite's import suffixes Bun 1.5 takes at run time (`ImportSuffix` in bun/src/bundler/options.rs): `?raw` & co. */
+type ImportSuffix = "raw" | "url" | "inline" | "init" | "worker" | "sharedworker";
+
+/** Extensions with a loader of their own in Bun's defaults (not an asset: `file`, `wasm` or `text`). */
+const NOT_ASSET = /\.(?:[cm]?[jt]sx?|json[c5]?|toml|ya?ml|css|html|md|markdown|xml|node|sh)$/;
+
+/** `ImportSuffix::find`: what `query` (with its `?`) does to the file at `path`, as Vite's parameter precedence has it. */
+function importSuffix(query: string, path: string): ImportSuffix | undefined {
+  let raw = false, url = false, inline = false, init = false;
+  let worker: "worker" | "sharedworker" | undefined;
+  for (const p of query.slice(1).split("&")) {
+    if (p === "raw") raw = true;
+    else if (p === "url") url = true;
+    // On WebAssembly, whichever of `init` and `inline` comes first wins.
+    else if (p === "init") init = !inline;
+    else if (p === "worker" || p === "sharedworker") worker ??= p;
+    // Vite matches `/[?&]inline\b/`.
+    else if (/^inline(?![\w])/.test(p)) inline = true;
+  }
+  const wasm = path.endsWith(".wasm");
+  init &&= wasm;
+  const asset = wasm || !NOT_ASSET.test(path);
+  if (worker) return url ? "url" : worker;
+  if (raw) return "raw";
+  if (inline && asset && !init) return "inline";
+  if (url) return "url";
+  if (inline && path.endsWith(".css")) return "raw";
+  if (init) return "init";
+  return undefined;
+}
+
+/**
+ * `spec` with a query Bun takes (`./logo.svg?raw`, `./add.wasm?init`, `./worker.ts?worker`): served as
+ * `__suffix/<suffix>/<path>` (suffixModule). undefined for any other specifier.
+ */
+function suffixTarget(vfs: VFS, spec: string, dir: string, kind: ResolveKind): string | null | undefined {
+  const at = spec.indexOf("?");
+  if (at <= 0 || /^[a-z][a-z\d+.-]*:/i.test(spec)) return undefined;
+  const path = resolveWith(vfs, spec.slice(0, at), dir, kind);
+  const suffix = path && importSuffix(spec.slice(at), path);
+  return suffix ? `__suffix/${suffix}/${path}` : undefined;
+}
+
+/** `DataURL::encode_svg_as_data_url`: Vite's `svgToDataURL`, percent-encoding only what a URL needs. */
+function svgDataUrl(bytes: Uint8Array): string {
+  let text: string | undefined;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {}
+  if (text === undefined || text.includes("<text") || text.includes("<foreignObject") || /"[^"']*'[^"]*"|'[^'"]*"[^']*'/.test(text)) return `data:image/svg+xml;base64,${base64(bytes)}`;
+  const escapes: Record<string, string> = { '"': "'", "%": "%25", "#": "%23", "<": "%3c", ">": "%3e" };
+  return `data:image/svg+xml,${text
+    .trim()
+    .replace(/\s+|["%#<>]/g, (m, at: number, s: string) => escapes[m] ?? (s[at - 1] === ">" && s[at + m.length] === "<" ? "" : "%20"))}`;
+}
+
+const base64 = (bytes: Uint8Array) => {
+  let s = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+};
+
+/** The module of `__suffix/<suffix>/<path>` (suffixTarget), as `ImportSuffix::module` and the text and file loaders make it. */
+function suffixModule(vfs: VFS, rest: string, onError: (msg: string) => void): ModuleResponse {
+  const slash = rest.indexOf("/");
+  const suffix = rest.slice(0, slash) as ImportSuffix;
+  const path = rest.slice(slash + 1);
+  const bytes = vfs.readBytes(path);
+  if (bytes === undefined) {
+    onError(`module not found: ${path}`);
+    return { status: 404, body: `Not found: ${path}` };
+  }
+  const q = JSON.stringify;
+  const file = q("/" + path);
+  switch (suffix) {
+    case "raw":
+      return { status: 200, body: `export default ${q(new TextDecoder().decode(bytes))};` };
+    case "url":
+      return { status: 200, body: `export default ${file};` };
+    case "inline": {
+      const mime = (mimeOf(path) || "application/octet-stream").split(";")[0];
+      return { status: 200, body: `export default ${q(mime === "image/svg+xml" ? svgDataUrl(bytes) : `data:${mime};base64,${base64(bytes)}`)};` };
+    }
+    case "init":
+      return { status: 200, body: `export default async function init(imports) {\n  return (await WebAssembly.instantiate(await Bun.file(${file}).arrayBuffer(), imports)).instance;\n}` };
+    default:
+      return { status: 200, body: `export default function WorkerWrapper(options) {\n  return new ${suffix === "worker" ? "Worker" : "SharedWorker"}(${file}, { type: "module", name: options?.name });\n}` };
+  }
+}
+
+/**
+ * `import source x from "./a.wasm"` and `import.source("./a.wasm")` import `__source/<path>` (the transpiler prints them
+ * as plain imports, see `Resolver`): the compiled `WebAssembly.Module` as the default export, one per file, as in Bun.
+ */
+function sourceModule(vfs: VFS, path: string, onError: (msg: string) => void): ModuleResponse {
+  if (!vfs.files.has(path)) {
+    onError(`module not found: ${path}`);
+    return { status: 404, body: `Not found: ${path}` };
+  }
+  const q = JSON.stringify;
+  if (!path.endsWith(".wasm"))
+    return { status: 200, body: `throw Object.assign(new SyntaxError(${q(`Source phase import object is not defined for module 'file:///${path}'`)}), { code: "ERR_SOURCE_PHASE_NOT_DEFINED" });` };
+  return { status: 200, body: `export default await WebAssembly.compile(await globalThis.Bun.file(${q("/" + path)}).arrayBuffer());` };
 }
 
 function resolveSpecifier(vfs: VFS, spec: string, dir: string, kind: ResolveKind): string | null {
+  const suffixed = suffixTarget(vfs, spec, dir, kind);
+  if (suffixed !== undefined) return suffixed;
   const builtin = builtinName(spec);
   if (spec === "bun:wrap") return "__bun/wrap";
   if (spec in hostNames) {
@@ -270,9 +378,14 @@ function resolveSpecifier(vfs: VFS, spec: string, dir: string, kind: ResolveKind
 /** The transpiler's resolver: where each specifier in a module of `dir` is served. */
 function resolver(vfs: VFS, dir: string, importer?: string): Resolver {
   const url = specifierUrl(vfs, dir);
+  // A source phase import (`import source m from "./a.wasm"`): its compiled module (sourceModule).
+  const source = (spec: string) => {
+    const t = /^(https?:|data:|blob:)/.test(spec) ? null : resolveWith(vfs, spec, dir);
+    return `${VFS_ROOT}${t ? `__source/${t}` : `__unresolved__/${encodeURIComponent(spec)}`}`;
+  };
   // In the worker, what its runtime plugins take is theirs to serve (servePlugin).
-  if (importer !== undefined) return (spec, kind) => (pluginRouted(vfs, spec, dir) ? `${VFS_ROOT}${pluginUrl(importer, spec, kind === "dynamic")}` : url(spec));
-  return (spec) => url(spec);
+  if (importer !== undefined) return (spec, kind, phase) => (phase ? source(spec) : pluginRouted(vfs, spec, dir) ? `${VFS_ROOT}${pluginUrl(importer, spec, kind === "dynamic")}` : url(spec));
+  return (spec, _, phase) => (phase ? source(spec) : url(spec));
 }
 
 /** The worker's runtime plugins' filters (`Bun.plugin`, worker/plugins.ts), once it has some. */
@@ -339,14 +452,15 @@ function resolveUrlSpecifiers(vfs: VFS, code: string, dir: string): string {
   });
 }
 
-const META_RE = /(?<![\w$.])import\.meta\.(url|dirname|filename|dir|file|path|env|main|resolve)\b|(?<![\w$.])import\s*\(\s*(?!["'\s])/g;
+const META_RE = /(?<![\w$.])import\.meta\.(url|dirname|filename|dir|file|path|env|main|resolve)\b|(?<![\w$.])import\s*\(\s*(?!["'\s])|(?<![\w$.])(import\.source)\s*\(/g;
 
 /**
  * `import.meta.url` & co. point at a `file:` URL of the module's VFS path, as Node and Bun have them. For the `bun`
  * target, Bun's own `dir`, `file`, `path`, `env` and `main` are filled in too, `resolve` answers as Bun's does (the
  * worker's `__importMetaResolve`), and `import(expr)` with a computed specifier goes through the worker's
  * `__dynamicImport`, which loads `file:` URLs and paths from the VFS (literal ones are resolved from the transpiler's
- * import records). Only code is touched, not strings, templates, comments or regex literals.
+ * import records); `import.source(expr)` likewise through `__importSource`. Only code is touched, not strings,
+ * templates, comments or regex literals.
  */
 function rewriteMeta(code: string, path: string, bun: boolean): string {
   const value: Record<string, string> = { url: JSON.stringify(`file:///${path}`), dirname: JSON.stringify("/" + dirname(path)), filename: JSON.stringify("/" + path) };
@@ -361,9 +475,10 @@ function rewriteMeta(code: string, path: string, bun: boolean): string {
       resolve: `globalThis.__importMetaResolve.bind(null, ${value.filename})`,
     });
   const literal = literalRanges(code);
-  return code.replace(META_RE, (m, meta: string | undefined, offset: number) => {
+  return code.replace(META_RE, (m, meta: string | undefined, source: string | undefined, offset: number) => {
     if (inRanges(literal, offset)) return m;
     if (meta) return value[meta] ?? m;
+    if (source) return bun ? `globalThis.__importSource(${value.url}, ` : m;
     return bun && !isMethod(code, offset + m.length) ? `globalThis.__dynamicImport(${value.url}, ` : m;
   });
 }
@@ -710,6 +825,8 @@ async function serveModuleOnce(vfs: VFS, rawPath: string, onError: (msg: string)
     onError(msg);
     return { status: 404, body: msg };
   }
+  if (path.startsWith("__suffix/")) return suffixModule(vfs, path.slice(9), onError);
+  if (path.startsWith("__source/")) return sourceModule(vfs, path.slice(9), onError);
   if (path.startsWith("__cjs/")) return serveCommonJS(vfs, path.slice(6), onError, target);
   if (path.startsWith("__css/")) {
     if (!vfs.files.has(path.slice(6))) {
@@ -743,7 +860,9 @@ async function serveModuleOnce(vfs: VFS, rawPath: string, onError: (msg: string)
     const debug = target === "bun" && !plugin && instrumenting() && !/(^|\/)node_modules\//.test(path);
     // In a coverage run, the project's files count what runs (coverage/instrument.ts).
     const cover = covering(path, target, debug, plugin);
-    let [plain, mappings, table] = (await transpileCached(src, path, tsconfigFor(vfs, path), resolver(vfs, plugin?.dir ?? dirname(path), target === "bun" ? (plugin?.importer ?? "/" + path) : undefined), target === "bun", target === "bun", debug, cover)).split("\0");
+    // `import.meta.glob(...)` is expanded over the VFS, as Bun's runtime and dev server do.
+    const glob = !plugin && src.includes("import.meta.glob") ? vfs : undefined;
+    let [plain, mappings, table] = (await transpileCached(src, path, tsconfigFor(vfs, path), resolver(vfs, plugin?.dir ?? dirname(path), target === "bun" ? (plugin?.importer ?? "/" + path) : undefined), target === "bun", target === "bun", debug, cover, glob)).split("\0");
     const counted = cover && mappings !== undefined ? await coverModule(plain, mappings, plugin?.importer ?? `/${path}`, false) : undefined;
     if (counted) ({ code: plain, mappings } = counted);
     // In the worker, each `await` keeps the AsyncLocalStorage context (asyncAwait.ts).

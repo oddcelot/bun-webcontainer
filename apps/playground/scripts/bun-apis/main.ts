@@ -2,6 +2,8 @@
 // compares what they print): Bun.FileSystemRouter, Bun.stdout/stderr.writer(), runtime plugins (Bun.plugin), and
 // bunfig.toml's preload (preload.ts registers the plugin that serves this import).
 import greeting from "preloaded:greeting";
+import { glob } from "./glob.ts";
+import { imports } from "./imports.ts";
 import { plugins } from "./plugins.ts";
 import { router } from "./router.ts";
 import { stdout } from "./stdout.ts";
@@ -15,4 +17,6 @@ await router(log);
 await stdout(log);
 await plugins(log);
 await using(log);
+await glob(log);
+await imports(log);
 console.log("__end__");
