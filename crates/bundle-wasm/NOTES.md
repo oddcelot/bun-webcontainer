@@ -46,6 +46,9 @@ Async hooks: options considered, in order of preference:
   is the same; the order hooks are *called* in can differ.
 - `onLoad`'s `.defer()` throws: with one request at a time there are no other loads to wait for.
   (`JSBundlerPlugin__drainDeferred` is a no-op for that reason.)
-- No `onBeforeParse` (native addons). `build.resolve()` / `onDispose` throw as in Bun.
+- No `onBeforeParse` (native addons). `build.resolve()` throws: plugins can't call the bundler's resolver yet.
+- `pluginData` lives in the host (`BuildPlugins.data`); the bundler carries its index (`bun_resolver::PluginData`), as
+  native's does with `placePluginData`. The requests and answers are JSON (plugins.rs), so `with`, `suffix`,
+  `resolveDir`, `sideEffects` and the `errors` / `warnings` a hook returns cross the boundary without new imports.
 
 Tested by apps/playground/scripts/build-plugins.ts (`moon run playground:test-build-plugins`) against native Bun.

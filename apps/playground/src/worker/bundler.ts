@@ -35,6 +35,23 @@ export interface BundleConfig {
   development?: boolean;
   /** `/* @__PURE__ *\/` annotations; unset: unless whitespace is minified. */
   emitDCEAnnotations?: boolean;
+  ignoreDCEAnnotations?: boolean;
+  /** Both default to true. */
+  splitRequire?: boolean;
+  modulePreload?: boolean;
+  inputSourcemaps?: boolean;
+  lineLimit?: number;
+  legalComments?: "none" | "inline" | "eof" | "linked" | "external";
+  dropLabels?: string[];
+  features?: string[];
+  /** Browser targets (`"chrome80"`, `"safari16.4"`, `"es2020"`, `"esnext"`); a bad one makes the result `invalid`. */
+  cssTarget?: string[];
+  /** JSON text. */
+  tsconfigRaw?: string;
+  /** An absolute path. */
+  tsconfig?: string;
+  /** `runtime` is normalized: `react` is `classic`, `react-jsx`/`react-jsxdev` are `automatic`. */
+  jsx?: { runtime?: "classic" | "automatic" | "preserve"; factory?: string; fragment?: string; importSource?: string; development?: boolean; sideEffects?: boolean };
 }
 
 export interface BundleLog {
@@ -61,6 +78,8 @@ export interface BundleResult {
   success: boolean;
   outputs: BundleOutput[];
   logs: BundleLog[];
+  /** An option `Bun.build` throws a TypeError for (its message); nothing was built. */
+  invalid?: string;
 }
 
 type Exports = {

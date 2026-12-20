@@ -383,10 +383,12 @@ console.log(pc.red("invalid:"), User.safeParse({ name: "Ada", age: "old" }).succ
 - HTML imports in `Bun.serve` (and `bun ./index.html`) are built for the browser, without minification or source maps, with `bunfig.toml`'s `[serve.static] plugins`
 - If a build fails, errors go to the console and the page is served unbundled
 - <details>
-  <summary>✅ <strong><code>Bun.build</code> plugins</strong>: <code>onResolve</code>, <code>onLoad</code>, <code>onStart</code> and <code>onEnd</code> work, with Bun's errors and messages.</summary>
+  <summary>✅ <strong><code>Bun.build</code> plugins</strong>: <code>onResolve</code>, <code>onLoad</code>, <code>onStart</code>, <code>onEnd</code> and <code>onDispose</code> work, with Bun's errors and messages.</summary>
 
-  - `onResolve` (virtual modules, aliases, `external`, namespaces) and `onLoad` (`contents` as a string or `Uint8Array`, any loader, `loader: "object"`) with `filter` and `namespace`.
-  - `onStart`, and `onEnd` (it sees the result, failed builds too).
+  - `onResolve` (virtual modules, aliases, `external`, namespaces, `suffix`, `sideEffects`, `with`) and `onLoad` (`contents` as a string or `Uint8Array`, any loader including `binary`, `empty`, `copy`, `local-css` and `global-css`, `loader: "object"`, a returned `resolveDir`) with `filter` and `namespace`. An `onResolve` without a namespace runs for imports from any namespace, as in Bun 1.5.
+  - `pluginData`, from `onResolve` to `onLoad` and from `onLoad` to its imports' `onResolve`.
+  - The `errors` and `warnings` that hooks return go to the build's `logs`; an error fails the build.
+  - `onStart`, `onEnd` (it sees the result, failed builds too) and `onDispose`.
   - `build.config` and `initialOptions`, sync and async `setup`.
 
   </details>
@@ -396,7 +398,7 @@ console.log(pc.red("invalid:"), User.safeParse({ name: "Ada", age: "old" }).succ
   The bundler waits for each hook in place. Without JSPI, only hooks that answer synchronously work.
 
   </details>
-- 🟡 `onResolve`'s `with` is always `{}`: import attributes don't reach plugins. `build.resolve()` (Bun 1.5) checks its arguments as Bun does, then rejects: plugins can't call the bundler's resolver yet. No `pluginData` or `suffix`
+- 🟡 `build.resolve()` (Bun 1.5) checks its arguments as Bun does, then rejects: plugins can't call the bundler's resolver yet
 - ❌ `onLoad`'s `.defer()` throws: hooks run one at a time, so there are no other files to wait for. No `onBeforeParse` (native plugins)
 
 The first run downloads the bundler:
