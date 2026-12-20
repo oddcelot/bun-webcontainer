@@ -31,7 +31,7 @@ Built-ins import with or without the `node:` prefix. Labels are explained on the
 | `events` | ✅ Works | `EventEmitter`, `once`, `on`, with `AbortSignal`; `addAbortListener`. |
 | `fs`, `fs/promises` | 🟡 Partial | Sync, callback and promise APIs over the project's files; no symlinks, and `chmod`/`chown` do nothing. [Details](#fs-fspromises) |
 | `http` | 🟡 Partial | `createServer().listen(port)` serves the preview, as `Bun.serve` does; `http.request` follows the browser's CORS rules. [Details](#http) |
-| `https` | 🟡 Partial | Like `http`, including `https.request`/`https.get` (the browser does the TLS); a server has no TLS. |
+| `https` | 🟡 Partial | Like `http`, including `https.request`/`https.get` (the browser does the TLS); a server has no TLS. As in Bun 1.5, `https.Server` extends `tls.Server`, not `http.Server`. |
 | `http2` | ⚪ Stub | |
 | `inspector` | ⚪ Stub | `Session` answers `Runtime.enable` and `Profiler.enable` as Bun does; no profiler or debugger. [Details](#inspector) |
 | `module` | 🟡 Partial | `builtinModules`, `isBuiltin`, `createRequire` and `SourceMap` work; `require()` of an ES module has limits. [Details](#module) |
@@ -52,7 +52,7 @@ Built-ins import with or without the `node:` prefix. Labels are explained on the
 | `sys` | 🟡 Partial | Same as `util`. |
 | `test` | 🟡 Partial | `node:test` tests run under `bun test` through `bun:test`; `run({ files })` works; no `mock.module()`. [Details](#test) |
 | `timers`, `timers/promises` | ✅ Works | `ref`, `unref` (an unref'd timer doesn't keep the program running), `hasRef`, `refresh`, promise timers with `AbortSignal`. |
-| `tls` | ⚪ Stub | |
+| `tls` | ⚪ Stub | `tls.Server` exists (`https.Server` extends it); the rest throws. |
 | `trace_events` | 🟡 Partial | `createTracing` and `getEnabledCategories` turn categories on and off as in Bun; no events are recorded. |
 | `tty` | 🟡 Partial | `isatty`, `ReadStream` and `WriteStream` work for the main program while the console is its terminal. [Details](#tty) |
 | `url` | ✅ Works | `URL`, `URLSearchParams`, `fileURLToPath`, `pathToFileURL`, `parse`. |
@@ -375,6 +375,8 @@ Works:
 - `net.createServer().listen(path)` or `.listen(port)` (`0` for any free port), and `net.connect` / `createConnection` / `new Socket().connect` to it, with `"connection"`, `"connect"`, `data`, `end` and `close` both ways. The program, its child processes and its `worker_threads` threads reach each other's servers, as processes on one machine do (Nuxt's dev server talks to its Nitro worker this way).
 - Connecting to nothing fails as in Node: `ENOENT` for a socket path, `ECONNREFUSED` for a port. A socket path is a file while its server listens, and goes when it closes.
 - `isIP`, `isIPv4`, `isIPv6`.
+- `listen("")` (or a port outside 0–65535) throws `ERR_SOCKET_BAD_PORT`, as in Bun 1.5.
+- `SocketAddress` with Bun's checks, `parse` and `isSocketAddress`. A plain socket's `encrypted` is `undefined`.
 
 Not supported: connections to anything outside the program and its processes (the browser has no sockets); `ref`/`unref` only decide whether an open connection keeps the program running.
 

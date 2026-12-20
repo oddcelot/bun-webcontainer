@@ -149,6 +149,7 @@ Bun's own resolver, compiled to WebAssembly (~900 KB, loaded with the first modu
   </details>
 - ✅ `require` of a data file returns the parsed value, or its namespace once the file has been imported, as in Bun (a file required first stays its value)
 - ✅ Markdown imports (`.md`, `.markdown`) with Bun's renderer, as Bun has them: the HTML is the default export; `require` returns the module's namespace
+- ✅ `import("./m.ts?t=1")` and `?t=2` load two instances of the module, as in Bun 1.5. The module's own `import.meta.url` doesn't show the query
 - ✅ CSS imported from code that goes through an HTML import (bundled), or through Vite
 - <details>
   <summary>🟡 <strong>CSS from server code</strong>: <code>import "./x.css"</code> is <code>{}</code>, as in Bun's runtime; a <code>.module.css</code> is <code>{}</code> too, where Bun 1.5 gives its class names.</summary>
@@ -161,8 +162,8 @@ Bun's own resolver, compiled to WebAssembly (~900 KB, loaded with the first modu
 
   The list: `ws` (`ws/lib/websocket`), `undici`, `node-fetch`, `isomorphic-fetch` and `@vercel/fetch` over `fetch`, `abort-controller` (`abort-controller/polyfill`) as the global `AbortController`, `utf-8-validate`, and Next.js's copies (`next/dist/compiled/ws`, `node-fetch`, `undici`). `import`, `require`, `import.meta.resolve` and `Bun.resolveSync` give them, by their names.
 
-  - Like Bun's, `undici` has `request` (its body a stream with `json()`/`text()`) and `fetch`; its `Agent`, `Pool` and `MockAgent` are empty stand-ins.
-  - `node-fetch` responses have node stream bodies and `buffer()`, `headers.raw()`.
+  - Like Bun's, `undici` has `request` (its body a stream with `json()`, `text()`, `bytes()` and `dump()`) and `fetch`; its `Agent`, `Pool` and `MockAgent` are empty stand-ins.
+  - `node-fetch` responses have node stream bodies and `buffer()`, `headers.raw()`. A failed request rejects with `FetchError`, as in Bun; a network error the browser reports has no `code`.
   - Unlike Bun's, a request with a string body gets `content-type: text/plain;charset=UTF-8`, as `fetch` in a browser does.
 
   </details>

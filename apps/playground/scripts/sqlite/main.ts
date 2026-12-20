@@ -81,6 +81,11 @@ await p("create-false", () => new Database("zzz.db", { create: false }));
 await p("ro+create", () => new Database("zzz.db", { readonly: true, create: true }));
 await p("ro-missing", () => new Database("zzz.db", { readonly: true }));
 await p("bind-types", () => db.query("select typeof(?) a, typeof(?) b, typeof(?) c, typeof(?) d, typeof(?) e").values(true, undefined, new Uint8Array([1]), 5n, new Date(0)));
+// Bun 1.4.5: a single Date, Map, Promise, Set or RegExp is a value that can't be bound, not named parameters.
+for (const [l, v] of [["map", new Map([["a", 1]])], ["promise", Promise.resolve(1)], ["date", new Date(0)], ["set", new Set()], ["regexp", /x/], ["nullproto", Object.assign(Object.create(null), { a: 1 })], ["instance", new (class { a = 1; })()]] as const) {
+  await p(`bind-single-${l}`, () => db.query("select $a v").get(v as never));
+  await p(`bind-single-${l}?`, () => db.query("select ? v").get(v as never));
+}
 await p("bind-bigint", () => db.query("select typeof(?) a, typeof(?) b, typeof(?) c, ? + 1 d, typeof(?) e").get(5n, -(2n ** 31n), 1, 41n, 1.5));
 await p("bind-bigint-named", () => db.query("select typeof($a) a, $a + 1 b").get({ $a: 7n }));
 await p("bind-bigint-run", () => { db.run("create table bb(x)"); db.run("insert into bb values (?)", [9n]); return db.query("select typeof(x) t, x from bb").get(); });

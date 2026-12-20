@@ -151,7 +151,7 @@ function zstdInflate(d: Uint8Array, o?: Options): Uint8Array {
 
 const SYNC: Record<Kind, (d: Uint8Array, o?: Options) => Uint8Array> = {
   gzip: (d, o) => fflate.gzipSync(d, deflateOpts(o)),
-  gunzip: (d) => fflate.gunzipSync(d),
+  gunzip: (d) => gunzipAll(d),
   deflate: (d, o) => fflate.zlibSync(d, deflateOpts(o)),
   inflate: (d, o) => fflate.unzlibSync(d, inflateOpts(o)),
   deflateRaw: (d, o) => fflate.deflateSync(d, deflateOpts(o)),
@@ -272,6 +272,48 @@ function crc32(data: Data, value = 0): number {
   let c = ~value;
   for (const b of bytes(data)) c = table[(c ^ b) & 0xff] ^ (c >>> 8);
   return ~c >>> 0;
+}
+
+/** Where the gzip member at the start of `d` ends: after the first trailer (CRC-32, size) that matches `out`, or -1. */
+function memberEnd(d: Uint8Array, out: Uint8Array, header: number): number {
+  const size = out.length >>> 0;
+  let crc: number | undefined;
+  const at = (i: number) => (d[i] | (d[i + 1] << 8) | (d[i + 2] << 16) | (d[i + 3] << 24)) >>> 0;
+  for (let i = header + 10; i <= d.length; i++) {
+    if (at(i - 4) !== size) continue;
+    if (i === d.length || at(i - 8) === (crc ??= crc32(out))) return i;
+  }
+  return -1;
+}
+
+/** The length of the gzip header at the start of `d` (RFC 1952: flags FEXTRA, FNAME, FCOMMENT, FHCRC), or -1. */
+function headerLength(d: Uint8Array): number {
+  if (d.length < 10 || d[0] !== 0x1f || d[1] !== 0x8b || d[2] !== 8) return -1;
+  const flags = d[3];
+  let at = 10;
+  if (flags & 4) at += 2 + (d[10] | (d[11] << 8));
+  for (const bit of [8, 16]) if (flags & bit) while (at < d.length && d[at++]);
+  if (flags & 2) at += 2;
+  return at <= d.length ? at : -1;
+}
+
+/** Every member of gzip data, as node and Bun 1.5 decode a concatenated gzip file (fflate's gunzipSync stops after the
+ *  first, and sizes its output by the last four bytes). Bytes after a member that don't start another one are ignored. */
+export function gunzipAll(data: Uint8Array): Uint8Array {
+  // Not gzip: fflate's error, as before.
+  if (headerLength(data) < 0) return fflate.gunzipSync(data);
+  const parts: Uint8Array[] = [];
+  for (let rest = data, h = headerLength(rest); h >= 0; h = headerLength(rest)) {
+    const out = fflate.inflateSync(rest.subarray(h));
+    parts.push(out);
+    const end = memberEnd(rest, out, h);
+    if (end < 0) break;
+    rest = rest.subarray(end);
+  }
+  if (parts.length === 1) return parts[0];
+  const all = new Uint8Array(parts.reduce((n, c) => n + c.length, 0));
+  parts.reduce((at, c) => (all.set(c, at), at + c.length), 0);
+  return all;
 }
 
 const zlib: Record<string, unknown> = {

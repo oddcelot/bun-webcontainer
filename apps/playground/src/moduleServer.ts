@@ -299,7 +299,13 @@ function pluginRouted(vfs: VFS, spec: string, dir: string): boolean {
 function specifierUrl(vfs: VFS, dir: string): (spec: string) => string | null {
   return (spec) => {
     if (/^(https?:|data:|blob:)/.test(spec) || spec.startsWith(`${BASE}__vfs/`)) return null;
-    return `${VFS_ROOT}${resolveTarget(vfs, spec, dir) ?? `__unresolved__/${encodeURIComponent(spec)}`}`;
+    let target = resolveTarget(vfs, spec, dir);
+    // A file imported with a query (`./m.ts?t=1`) keeps it, as in Bun 1.5: another query is another instance of the
+    // module (the service worker serves the file whatever the query). A fragment is dropped.
+    let query = "";
+    const parts = target == null && /^(\.|\/|file:)/.test(spec) ? /^([^?#]*)(\?[^#]*)?(#.*)?$/.exec(spec) : null;
+    if (parts && (parts[2] || parts[3])) (target = resolveTarget(vfs, parts[1], dir)), (query = parts[2] ?? "");
+    return `${VFS_ROOT}${target != null ? target + query : `__unresolved__/${encodeURIComponent(spec)}`}`;
   };
 }
 

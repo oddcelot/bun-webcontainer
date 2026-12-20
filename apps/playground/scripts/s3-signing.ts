@@ -238,6 +238,10 @@ const presigns: [string, object, object, string | undefined][] = [
   ["R2 with a region", { endpoint: "https://acct.r2.cloudflarestorage.com" }, {}, undefined],
   ["MinIO, http", { endpoint: "http://localhost:9000" }, {}, undefined],
   ["endpoint without a scheme", { endpoint: "minio.example.com:9000" }, {}, undefined],
+  // Bun 1.5: an endpoint without a host is an error; one `new URL()` refuses is kept as written.
+  ["endpoint without a host", { endpoint: "http://" }, {}, undefined],
+  ["endpoint with only a path", { endpoint: "http:///p" }, {}, undefined],
+  ["endpoint that isn't a URL", { endpoint: "not a url" }, {}, undefined],
   ["endpoint with a path", { endpoint: "https://example.com/storage/s3/" }, {}, undefined],
   ["default https port", { endpoint: "https://example.com:443" }, {}, undefined],
   ["virtual hosted", { endpoint: undefined, virtualHostedStyle: true }, {}, undefined],
@@ -308,6 +312,53 @@ try {
   same("objects written", mock.objects.size > 10, true);
 } finally {
   mock.stop();
+}
+
+// ---- S3_ENDPOINT/AWS_ENDPOINT without a host (Bun 1.5): signing fails unless an `endpoint` option replaces it ----
+{
+  const ops = `[
+    ["presign", () => Bun.s3.presign("k")],
+    ["file presign", () => Bun.s3.file("k").presign()],
+    ["new client presign", () => new Bun.S3Client().presign("k")],
+    ["bucket option", () => new Bun.S3Client({ bucket: "y" }).presign("k")],
+    ["endpoint option", () => new Bun.S3Client({ endpoint: "localhost:9000" }).presign("k")],
+    ["exists", () => Bun.s3.exists("k")],
+    ["write", () => Bun.s3.write("k", "x")],
+  ]`;
+  const program = `const out = [];
+for (const [label, f] of ${ops}) {
+  try { const v = await f(); out.push([label, String(v).replace(/X-Amz-.*/, "")]); }
+  catch (e) { out.push([label, [e.constructor.name, e.name, e.code, e.message]]); }
+}
+console.log(JSON.stringify(out));`;
+  const envs: Record<string, string>[] = [
+    { S3_ENDPOINT: "http://" },
+    { S3_ENDPOINT: "https:///path" },
+    { AWS_ENDPOINT: "http://" },
+    { S3_ENDPOINT: "http://user:secret@" },
+    { S3_ENDPOINT: "http:///" + "p".repeat(40) },
+    { S3_ENDPOINT: "http://\nsecond line" },
+    { S3_ENDPOINT: "''" },
+    { S3_ENDPOINT: "", AWS_ENDPOINT: "http://" },
+  ];
+  const Bun_ = { s3: undefined as unknown, S3Client: undefined as unknown };
+  for (const extra of envs) {
+    const env = { S3_ACCESS_KEY_ID: "a", S3_SECRET_ACCESS_KEY: "b", S3_BUCKET: "x", ...extra };
+    const r = Bun.spawnSync(["bun", "-e", program], { env: { PATH: process.env.PATH!, ...env } });
+    const want = JSON.parse(r.stdout.toString() || "null");
+    const s3 = createS3({ ...deps, env: () => env });
+    Object.assign(Bun_, { s3: s3.s3, S3Client: s3.S3Client });
+    const got: unknown[] = [];
+    for (const [label, f] of new Function("Bun", `return ${ops}`)(Bun_) as [string, () => unknown][]) {
+      try {
+        got.push([label, String(await f()).replace(/X-Amz-.*/, "")]);
+      } catch (e) {
+        const x = e as Error & { code?: string };
+        got.push([label, [x.constructor.name, x.name, x.code, x.message]]);
+      }
+    }
+    same(`env ${JSON.stringify(extra)}`, got, want);
+  }
 }
 
 console.log(bad ? `${bad} of ${checks} checks failed` : `✓ s3 signing and operations: ${checks} checks match native Bun`);

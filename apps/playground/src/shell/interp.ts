@@ -255,6 +255,8 @@ export type CommandCtx = Io & {
   shell: ShellEnv;
   /** The exported variables plus this command's `x=1` prefix. */
   env: Record<string, string>;
+  /** This command's `x=1` prefix alone. */
+  local?: Record<string, string>;
   fs: ShellFs;
   /** A path resolved against the cwd: absolute and normalized. */
   path(p: string): string;
@@ -502,7 +504,11 @@ export class Shell {
   /** `x=1 y=2` alone: the shell's variables (expanded without splitting). */
   private async assign(list: Assign[], io: Io, env: ShellEnv, objs: unknown[]): Promise<number> {
     try {
-      for (const a of list) env.vars.set(a.label, (await this.expand(a.value, io, env, objs, true)).words.join(" "));
+      // assign_var: an exported name stays exported with the new value ($PWD excepted: get() reads it from vars).
+      for (const a of list) {
+        const value = (await this.expand(a.value, io, env, objs, true)).words.join(" ");
+        (env.exported.has(a.label) && a.label !== "PWD" ? env.exported : env.vars).set(a.label, value);
+      }
       return 0;
     } catch (e) {
       return this.fail(io, e);
@@ -642,6 +648,7 @@ export class Shell {
         argv,
         shell: env,
         env: { ...Object.fromEntries(env.exported), ...local },
+        local,
         fs: this.opts.fs,
         path: (p) => resolvePath(env.cwd, p),
         known: (n) => (Object.hasOwn(this.opts.builtins, n) ? "builtin" : (this.opts.commands && Object.hasOwn(this.opts.commands, n)) || this.opts.external?.(n, env.cwd, env.get("PATH")) ? "command" : undefined),

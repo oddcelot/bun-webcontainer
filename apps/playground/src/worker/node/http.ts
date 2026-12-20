@@ -2,7 +2,7 @@ import { Buffer } from "buffer";
 import EventEmitter from "events";
 import { capture, runIn } from "./asyncHooks";
 import dc from "./diagnosticsChannel";
-import { Server as NetServer, Socket } from "./net";
+import { Server as NetServer, Socket, TlsServer } from "./net";
 import { hooks, upgradeRequests, type FetchHandler, type NodeListener } from "./serve";
 import { Readable, Writable } from "./stream";
 import { untraced } from "./undiciChannels";
@@ -265,7 +265,7 @@ export class Server extends (NetServer as Any) {
       const context = capture();
       const addr = this.address();
       const socket = new Socket();
-      socket.encrypted = this.encrypted;
+      if (this.encrypted) socket.encrypted = true;
       // A loopback request has no Host header (fetch can't set one): the host it was made to, as the client sends it;
       // a preview request's URL is the playground's.
       const url = URL.canParse(req.url) ? new URL(req.url) : undefined;
@@ -552,13 +552,21 @@ const http = {
 };
 export default http;
 
+const HttpServer = Server;
+/** Bun 1.5: `https.Server` extends `tls.Server` (so it isn't an `http.Server`), with http.Server's handling of requests. */
+const HttpsServer = class Server extends (TlsServer as Any) {
+  // @ts-expect-error -- no super(): http.Server's constructor makes the object, with this class's prototype.
+  constructor(opts?: Any, handler?: (req: Any, res: Any) => void) {
+    // http.Server's constructor (its fields, the request listener) on an object of this class.
+    return Reflect.construct(HttpServer, [opts, handler, true], new.target);
+  }
+};
+for (const k of Object.getOwnPropertyNames(HttpServer.prototype))
+  if (k !== "constructor") Object.defineProperty(HttpsServer.prototype, k, Object.getOwnPropertyDescriptor(HttpServer.prototype, k)!);
+
 export const https = {
   Agent,
-  Server: class HttpsServer extends Server {
-    constructor(opts?: Any, handler?: (req: Any, res: Any) => void) {
-      super(opts, handler, true);
-    }
-  },
+  Server: HttpsServer,
   createServer(opts?: Any, handler?: (req: Any, res: Any) => void) {
     return new https.Server(opts, handler);
   },

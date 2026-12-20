@@ -62,8 +62,12 @@ const $ = createDollar({
     // `__native_bun__`: bunExe()'s basename, which tests run from $PATH.
     ["/__native_bun__", "__native_bun__", process.execPath, "bun", "bash", "sh", "grep", "sed", "awk", "head", "tail", "wc", "sort", "uniq", "tr", "env", "printf", "node", "sleep", "onlyintool", "test", "[", "ln", "chmod", "chown"].map((name) => [
       name,
-      async () => {
-        throw new bunTest.SkipError(`runs the native ${name}`);
+      async (ctx: { argv: string[]; env: Record<string, string>; stdout: { write(t: string): unknown } }) => {
+        // `bun -p '<expression over process.env>'`: what the export tests print, the env being the command's own.
+        if (!name.includes("bun") && name !== process.execPath) throw new bunTest.SkipError(`runs the native ${name}`);
+        if (ctx.argv.length !== 3 || ctx.argv[1] !== "-p" || !/^[\w.,[\]() ]*$/.test(ctx.argv[2])) throw new bunTest.SkipError(`runs the native ${name}`);
+        await ctx.stdout.write(`${new Function("process", `return (${ctx.argv[2]})`)({ env: { ...ctx.env } })}\n`);
+        return 0;
       },
     ]),
   ),

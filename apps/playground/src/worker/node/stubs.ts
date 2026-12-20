@@ -1,5 +1,6 @@
 import EventEmitter from "events";
 import { codeError, stubModule } from "./errors";
+import { TlsServer } from "./net";
 
 const lookup = (host: string, opts?: unknown, cb?: (...a: unknown[]) => void) => {
   const done = typeof opts === "function" ? opts : cb;
@@ -20,7 +21,7 @@ export const dns = stubModule("dns", "resolve resolve4 resolve6 reverse setServe
 });
 
 export const http2 = stubModule("http2", "connect createServer createSecureServer getDefaultSettings getPackedSettings getUnpackedSettings Http2ServerRequest Http2ServerResponse", { constants: {}, sensitiveHeaders: Symbol("nodejs.http2.sensitiveHeaders") });
-export const tls = stubModule("tls", "connect createServer createSecureContext checkServerIdentity getCiphers TLSSocket Server", { DEFAULT_MIN_VERSION: "TLSv1.2", DEFAULT_MAX_VERSION: "TLSv1.3", rootCertificates: [] });
+export const tls = stubModule("tls", "connect createServer createSecureContext checkServerIdentity getCiphers TLSSocket", { Server: TlsServer, DEFAULT_MIN_VERSION: "TLSv1.2", DEFAULT_MAX_VERSION: "TLSv1.3", rootCertificates: [] });
 
 /** The primary of a cluster without workers: an EventEmitter, as Bun's, whose `fork` throws (no processes to fork). */
 export const cluster = Object.assign(new EventEmitter(), stubModule("cluster", "fork disconnect setupPrimary setupMaster Worker"), { isPrimary: true, isMaster: true, isWorker: false, workers: {}, settings: {}, SCHED_NONE: 1, SCHED_RR: 2, schedulingPolicy: 2 });

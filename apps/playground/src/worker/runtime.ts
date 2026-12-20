@@ -42,6 +42,7 @@ import { MIME, mimeOf } from "./mime";
 import { hooks, type NodeSocket } from "./node/serve";
 import { acceptConnection, netAddresses, netHooks } from "./node/net";
 import { flushDatabases } from "./node/sqlite";
+import { gunzipAll } from "./node/zlib";
 import { SQL, flushSql, sql } from "./sql";
 import nodePath from "./node/path";
 import process, { env } from "./node/process";
@@ -171,10 +172,12 @@ g.__dynamicImport = (from: string, spec: unknown, options?: ImportCallOptions) =
   if (plugged) return plugged.then((url) => importUrl(url, options));
   // A package resolves from the importer's directory (CommonJS the worker runs itself rewrites literal imports to this too).
   const pkg = !/^(file:|\/|\.|[a-z][a-z\d+.-]*:)/i.test(s) && from.startsWith("file:") ? resolve(s, dirname(norm(decodeURIComponent(new URL(from).pathname))), "import", "bun") : null;
-  const path = pkg ?? (/^(file:|\/|\.)/.test(s) && decodeURIComponent(new URL(s, from).pathname));
+  const url = pkg === null && /^(file:|\/|\.)/.test(s) ? new URL(s, from) : undefined;
+  const path = pkg ?? (url && decodeURIComponent(url.pathname));
   if (!path) return importUrl(s, options);
   const file = norm(path);
-  return importUrl(`${VFS_ROOT}${file.endsWith(".css") ? "__css/" : ""}${file}`, options);
+  // Bun 1.5 keeps the query, as node does: `?t=1` and `?t=2` are two instances of the module (the page serves both).
+  return importUrl(`${VFS_ROOT}${file.endsWith(".css") ? "__css/" : ""}${file}${url?.search ?? ""}`, options);
 };
 /** `import.meta.resolve` in served modules (see rewriteMeta), bound to the module's path. */
 g.__importMetaResolve = importMetaResolve;
@@ -1492,7 +1495,12 @@ const fileFetch = async (input: RequestInfo | URL, init?: RequestInit) => {
   }
   const path = norm(decodeURIComponent(new URL(url).pathname));
   const data = vfs.readBytes(path);
-  if (data === undefined) throw new TypeError(`fetch failed: no such file /${path}`);
+  if (data === undefined) {
+    // Bun 1.5's error: a TypeError with the system error's fields (node-fetch takes it as a FetchError).
+    const [code, errno, syscall, what] = vfs.isDir(path) ? ["EISDIR", -21, "read", "illegal operation on a directory"] : ["ENOENT", -2, "stat", "no such file or directory"];
+    const shown = `/${path}${vfs.isDir(path) && url.endsWith("/") && path ? "/" : ""}`;
+    throw Object.assign(new TypeError(`${code}: ${what}, ${syscall} '${shown}'`), { code, path: shown, syscall, errno });
+  }
   return new Response(data.slice());
 };
 
@@ -1860,7 +1868,7 @@ async function main() {
     hash,
     // Bun's deflate is raw (no zlib header), like its inflate.
     gzipSync: (d: Compressible, o?: { level?: number }) => fflate.gzipSync(compressible(d), level(o)),
-    gunzipSync: (d: Compressible) => fflate.gunzipSync(compressible(d)),
+    gunzipSync: (d: Compressible) => gunzipAll(compressible(d)),
     deflateSync: (d: Compressible, o?: { level?: number }) => fflate.deflateSync(compressible(d), level(o)),
     inflateSync: (d: Compressible) => fflate.inflateSync(compressible(d)),
     // zstd runs in compress-wasm, instantiated on first use.
