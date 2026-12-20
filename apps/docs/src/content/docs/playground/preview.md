@@ -102,7 +102,7 @@ In a project with [`vite-plugin-vue-devtools`](https://devtools.vuejs.org/guide/
 
 ### Nuxt
 
-In a [Nuxt](https://nuxt.com/) project (the [Nuxt + DevTools](https://runbun.dev/?example=nuxt-demo) example), the tab shows [Nuxt DevTools](https://devtools.nuxt.com/): pages, components, imports, modules, the payload and the server's hooks, for the page in the active preview tab. The Nuxt button in the page goes; the tab is its panel. Actions that write files ask for a token Nuxt prints in the console, unless the project's `nuxt.config.ts` sets `devtools.disableAuthorization`.
+In a [Nuxt](https://nuxt.com/) project (the [Nuxt + DevTools](https://runbun.dev/?example=nuxt-demo) example), the tab shows [Nuxt DevTools](https://devtools.nuxt.com/): pages, components, imports, modules, the payload and the server's hooks, for the page in the active preview tab. The Nuxt button in the page goes (with DevTools 4, the Vite DevTools dock that holds it); the tab is its panel. DevTools 3 and 4 both show there. Nuxt 4.7 and later no longer bring DevTools along: add `@nuxt/devtools` (`^4`) to the project's dependencies. Actions that write files ask for a token Nuxt prints in the console, unless the project's `nuxt.config.ts` sets `devtools.disableAuthorization`.
 
 ### Where it works
 
