@@ -94,6 +94,12 @@ pub const DEBUG: u32 = 131072;
 /// the host's file system (the `bun_sys` imports; the VFS in the playground, whose root is the project's). A relative
 /// `path` is taken from the root (`/` before it), as the parser needs the importer's absolute path.
 pub const IMPORT_META_GLOB: u32 = 262144;
+/// Not a tsconfig option: a test file or preload of `bun test` (Bun's `TestRunRole::EntryPoint`). Top-level
+/// `vi.mock()`, `jest.mock()` and `vi.hoisted()` move above the imports, which become `await import()`; the test
+/// globals it uses without binding them are imported from `bun:test` (or `vitest`, see `VITEST_GLOBALS`).
+pub const TEST_ENTRY: u32 = 524288;
+/// With `TEST_ENTRY`: bunfig.toml's `[test] globals = "vitest"`, so the globals come from `vitest`.
+pub const VITEST_GLOBALS: u32 = 1048576;
 
 /// tsconfig `compilerOptions` for JSX, as strings ("" = not set). Per-file pragmas still win.
 #[derive(Clone, Default, Debug)]
@@ -607,6 +613,13 @@ fn parser_options<'r>(loader: Loader, flags: u32, rt: Option<&'r runtime::Runtim
     opts.features.trim_unused_imports = flags & TRIM_UNUSED_IMPORTS != 0;
     opts.features.inlining = flags & INLINE != 0;
     opts.tree_shaking = flags & TREE_SHAKING != 0;
+    if flags & TEST_ENTRY != 0 {
+        // As `bun test` parses one (`jsc_hooks.rs`); Bun's runtime has tree shaking on (target bun), and the mocks
+        // are only hoisted with it.
+        opts.features.test_role = bun_ast::runtime::TestRunRole::EntryPoint;
+        opts.features.vitest_globals = flags & VITEST_GLOBALS != 0;
+        opts.tree_shaking = true;
+    }
     if flags & SYNC_ESM != 0 {
         opts.features.hot_module_reloading = true;
         opts.tree_shaking = false;

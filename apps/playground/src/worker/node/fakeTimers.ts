@@ -191,5 +191,61 @@ export const fakeTimers = {
   },
 };
 
+/** Promise callbacks run out (a real macrotask), between the timers of an `*Async` function. */
+const settle = () => new Promise<void>((r) => void real.setTimeout(r, 0));
+
+/** `runUntil`, letting the promises a timer starts settle before the next one fires. */
+async function runUntilAsync(limit: number, only?: Set<number>) {
+  for (;;) {
+    await settle();
+    need();
+    const next = [...timers.values()].filter((t) => t.time <= limit && (!only || only.has(t.id))).sort(byTime)[0];
+    if (!next) break;
+    clock = Math.max(clock, next.time);
+    fire(next);
+  }
+}
+
+/** Bun 1.5's other fake-timer functions: the `*Async` ones (promises settle between timers), and the system times. */
+Object.assign(fakeTimers, {
+  async advanceTimersByTimeAsync(ms: number) {
+    need();
+    const limit = clock + Math.max(0, Number(ms) || 0);
+    await runUntilAsync(limit);
+    clock = limit;
+  },
+  async advanceTimersToNextTimerAsync(steps = 1) {
+    need();
+    for (let i = 0; i < steps; i++) {
+      await settle();
+      const next = [...timers.values()].sort(byTime)[0];
+      if (!next) break;
+      await runUntilAsync(next.time);
+    }
+  },
+  async runOnlyPendingTimersAsync() {
+    need();
+    await runUntilAsync(Infinity, new Set(timers.keys()));
+  },
+  async runAllTimersAsync() {
+    need();
+    for (let i = 0; ; i++) {
+      await settle();
+      if (!timers.size) break;
+      if (i >= MAX_RUN) throw new Error(`Ran ${MAX_RUN} timers, and there are still more! Assuming we've hit an infinite recursion and bailing out...`);
+      const next = [...timers.values()].sort(byTime)[0];
+      clock = Math.max(clock, next.time);
+      fire(next);
+    }
+  },
+  /** `process.nextTick` and `setImmediate` stay real here: nothing to run. */
+  runAllTicks() {},
+  runAllImmediates() {},
+  setTimerTickMode() {},
+  /** The faked clock as a `Date`, or null with real timers. */
+  getMockedSystemTime: () => (active ? new RealDate(clock) : null),
+  getRealSystemTime: () => RealDate.now(),
+});
+
 /** Ends faking, as when a test run starts or ends. */
 export const resetFakeTimers = fakeTimers.useRealTimers;

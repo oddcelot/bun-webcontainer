@@ -33,9 +33,10 @@ function save({ b, cache }: { b: Bucket; cache: Cache }, url: string, e: Entry) 
  * transpiler build, path, tsconfig options (decorators, JSX) and source. With `glob` (`transpile`'s), never cached: what
  * `import.meta.glob` finds depends on the other files.
  */
-export async function transpileCached(source: string, path: string, tsconfig: TsconfigFlags, resolve: Resolver, metaRequire = false, sourceMap = false, debug = false, keepDeadCode = false, glob?: VFS): Promise<string> {
-  // A debug run's instrumented files and a coverage run's are the project's own, and not worth keeping.
-  if (source.length < MIN_SIZE || debug || keepDeadCode || glob) return transpile(source, path, tsconfig, resolve, metaRequire, sourceMap, debug, keepDeadCode, glob);
+export async function transpileCached(source: string, path: string, tsconfig: TsconfigFlags, resolve: Resolver, metaRequire = false, sourceMap = false, debug = false, keepDeadCode = false, test = 0, glob?: VFS): Promise<string> {
+  // A debug run's instrumented files and a coverage run's are the project's own, and not worth keeping; test files too,
+  // and files whose import.meta.glob depends on what else is in the project.
+  if (source.length < MIN_SIZE || debug || keepDeadCode || test || glob) return transpile(source, path, tsconfig, resolve, metaRequire, sourceMap, debug, keepDeadCode, test, glob);
   const flags = `${tsconfig.experimentalDecorators ? 1 : 0}${tsconfig.emitDecoratorMetadata ? 1 : 0}${metaRequire ? 1 : 0}${sourceMap ? 1 : 0}\0${jsxKey(tsconfig)}`;
   const key = hex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${await transpilerId()}\0${path}\0${flags}\0${source}`)));
   const url = new URL(`__transpile/${key}`, location.href).href;

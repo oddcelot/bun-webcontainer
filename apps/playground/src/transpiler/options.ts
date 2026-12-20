@@ -21,6 +21,10 @@ export const FLAGS = {
   DEBUG: 131072,
   /** Expand `import.meta.glob(...)` over the host's file system (the `bun_sys` imports). */
   IMPORT_META_GLOB: 262144,
+  /** A `bun test` file or preload: top-level `vi.mock`/`jest.mock`/`vi.hoisted` hoisted above its imports (src/lib.rs). */
+  TEST_ENTRY: 524288,
+  /** With TEST_ENTRY: bunfig.toml's `[test] globals = "vitest"`. */
+  VITEST_GLOBALS: 1048576,
 } as const;
 
 /** transpile-wasm's loader numbers (`Loader::from_u32`), by `Bun.Transpiler` loader name. */
