@@ -58,8 +58,10 @@ Reported version: `Bun.version` is `1.5.0-browser`. Labels are explained on the 
 | `Bun.FileSystemRouter` | ✅ Works | A port of Bun's router over the project's files, with `match()` and `reload()`. [Details](#bunfilesystemrouter) |
 | `Bun.plugin` | 🟡 Partial | Runtime plugins with `onResolve` and `onLoad`; register them in a preload file. No `css`, `xml` or `md` loader. [Details](#bunplugin) |
 | `Bun.mmap` | ❌ Missing | |
-| `Bun.Archive`, `Bun.diff`, `Bun.Image` | ❌ Missing | Not in the playground yet. |
-| `Bun.FetchSession`, `Bun.ModuleGraph` | ❌ Missing | |
+| `Bun.diff` | ✅ Works | A port of Bun's: `lines`, `words`, `chars`, `arrays`, `hunks`, `createPatch`, `parsePatch` and `applyPatch`, with Bun's options and errors. On inputs of about 70,000 tokens or more it always finds the shortest diff, where Bun can stop early. |
+| `Bun.Archive` | 🟡 Partial | Creates tar, tar.gz and zip (deflate, store, zstd) and reads them with `files()` and `extract()`. Tarballs are byte for byte Bun's; gzip and zip bytes differ but each side reads the other's. No encrypted zip entries or Deflate64; `extract()` skips symlinks and sets no permissions. |
+| `Bun.FetchSession` | 🟡 Partial | Checks its options as Bun does, and `session.fetch` and `fetch(url, { session })` work. The browser owns the connections, so `tls`, `proxy`, `keepAlive` and `unix` have no effect. |
+| `Bun.Image`, `Bun.ModuleGraph` | ❌ Missing | |
 | `HTMLRewriter` | 🟡 Partial | Bun's own `lol-html` as wasm, loaded on first use. A string or buffer handler can't return a promise. [Details](#htmlrewriter) |
 
 Try a few of them:
@@ -577,6 +579,7 @@ describe("add", () => {
 | `import.meta.dir`, `file`, `path`, `main`, `env` | ✅ Works | `env` is `process.env`. In browser code (HTML imports), only `url`, `dirname` and `filename` are filled in. |
 | `import.meta.resolve` | ✅ Works | A package resolves to its `file:///<path>` URL; browser code gets the browser's own. [Details](#importmetaresolve) |
 | `import(expr)` with a computed path | ✅ Works | |
+| `Promise.allKeyed`, `Promise.allSettledKeyed` | ✅ Works | No browser has them yet; the playground adds them with JavaScriptCore's behavior and errors. |
 | `fetch("file:///…")` | ✅ Works | Reads project files; `http://localhost:<port>` reaches the program's own servers and those of its child processes and threads. Other URLs go to the network. [Details](#fetchfile) |
 | `Headers#toJSON` | ✅ Works | As in Bun: a plain object of lower-cased names, values joined with `, `, Set-Cookie as an array. |
 | `new Request()` headers | ✅ Works | `request.headers` keeps Cookie, Host, Origin, Referer and Content-Length, as in Bun. `fetch()` sends only what browsers allow. [Details](#new-request-headers) |

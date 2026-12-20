@@ -3,6 +3,7 @@ import { parseArgs } from "./parseArgs";
 
 import { inspect, format, formatWithOptions, stripVTControlCharacters } from "./inspect";
 import { types } from "./types";
+import { diff } from "./utilDiff";
 
 export { inspect, format, formatWithOptions, stripVTControlCharacters };
 
@@ -99,6 +100,7 @@ export default {
   promisify,
   callbackify,
   aborted,
+  diff,
   inherits(ctor: Function & { super_?: unknown }, superCtor: Function) {
     Object.defineProperty(ctor, "super_", { value: superCtor, writable: true, configurable: true });
     Object.setPrototypeOf(ctor.prototype, superCtor.prototype);

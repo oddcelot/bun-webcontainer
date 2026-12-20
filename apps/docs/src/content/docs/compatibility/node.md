@@ -320,7 +320,7 @@ Works:
 
 Works:
 
-- `format`, `inspect` (Bun's port of Node's, with its options), `promisify`, `callbackify`, `aborted`, `inherits`, `deprecate`, `types`, `isDeepStrictEqual`, `parseEnv`, `parseArgs`, `styleText` (no colors).
+- `format`, `inspect` (Bun's port of Node's, with its options), `promisify`, `callbackify`, `aborted`, `diff` (Bun 1.5), `inherits`, `deprecate`, `types`, `isDeepStrictEqual`, `parseEnv`, `parseArgs`, `styleText` (no colors).
 
 Differs from Node:
 

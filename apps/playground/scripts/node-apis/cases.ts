@@ -8,6 +8,7 @@ import { wasiCases } from "./wasi.ts";
 import { fsPathCases } from "./fsPath.ts";
 import { streamConsumersCases } from "./streamConsumers.ts";
 import { bun15Cases } from "./bun15.ts";
+import { utilDiffCases } from "./utilDiff.ts";
 import module, { createRequire } from "node:module";
 
 export type Case = (label: string, f: () => unknown) => void;
@@ -40,4 +41,5 @@ export async function run(log: (line: string) => void) {
   await fsPathCases(t);
   await streamConsumersCases(t, log);
   await bun15Cases(t, log);
+  utilDiffCases(t);
 }
