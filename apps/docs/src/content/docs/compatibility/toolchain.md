@@ -187,8 +187,6 @@ Bun's own resolver, compiled to WebAssembly (~900 KB, loaded with the first modu
 
   The list: `ws` (`ws/lib/websocket`), `undici`, `node-fetch`, `isomorphic-fetch` and `@vercel/fetch` over `fetch`, `abort-controller` (`abort-controller/polyfill`) as the global `AbortController`, `utf-8-validate`, and Next.js's copies (`next/dist/compiled/ws`, `node-fetch`, `undici`). `import`, `require`, `import.meta.resolve` and `Bun.resolveSync` give them, by their names.
 
-  - Like Bun's, `undici` has `request` (its body a stream with `json()`/`text()`) and `fetch`; its `Agent`, `Pool` and `MockAgent` are empty stand-ins.
-  - `node-fetch` responses have node stream bodies and `buffer()`, `headers.raw()`.
   - As in Bun, `ws` has a client: `new WebSocket(url)` reaches the program's own servers in-process and other hosts through the browser, with ws's events, `binaryType`, `pause()`/`resume()`, close codes (1005 for `close()` without one) and errors (an `'error'` without a listener is an uncaught exception), and `createWebSocketStream`. Unlike Bun's: no handshake `headers`, no pings sent, no `'upgrade'` or `'unexpected-response'` events, no `ws+unix:`.
   - Like Bun's, `undici` has `request` (its body a stream with `json()`, `text()`, `bytes()` and `dump()`) and `fetch`; its `Agent`, `Pool` and `MockAgent` are empty stand-ins.
   - `node-fetch` responses have node stream bodies and `buffer()`, `headers.raw()`. A failed request rejects with `FetchError`, as in Bun; a network error the browser reports has no `code`.
