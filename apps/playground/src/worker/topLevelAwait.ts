@@ -6,6 +6,7 @@
 import { hold, release, touch } from "./loop";
 import { mapLocation } from "./sourceMaps";
 import { XHR } from "./xhr";
+import { WORKER_HREF } from "./workerLocation";
 
 /** Each module that waits, by its served URL: which of its marked `await`s. In the order they began to wait. */
 const waiting = new Map<string, number>();
@@ -61,7 +62,7 @@ export function whileLoading<T>(p: Promise<T>): Promise<T> {
 function topLevelDone(root: string, path: string) {
   if (!waiting.size) return;
   for (const url of waiting.keys()) {
-    const rel = new URL(url, location.href).href.slice(root.length).replace(/^__entry\//, "");
+    const rel = new URL(url, WORKER_HREF).href.slice(root.length).replace(/^__entry\//, "");
     if (`/${rel}` === path) waiting.delete(url);
   }
 }
@@ -90,7 +91,7 @@ const MAX_LINE_LENGTH = 1024;
 
 /** One waiting module's warning, as Bun's `Suspended::write`; with its line and caret where the file has them. */
 function warning(root: string, url: string, n: number, read: (path: string) => string | undefined): string {
-  const href = new URL(url, location.href).href;
+  const href = new URL(url, WORKER_HREF).href;
   const path = "/" + decodeURIComponent(href.slice(root.length).replace(/[?#].*$/, "").replace(/^__entry\//, ""));
   const head = `Warning: Detected unsettled top-level await at ${fileUrl(path)}`;
   const text = served(href);

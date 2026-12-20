@@ -119,6 +119,26 @@ const selfPost = (self as unknown as Worker).postMessage.bind(self);
 const selfClose = self.close.bind(self);
 const post = (msg: unknown, transfer: Transferable[] = []) => selfPost(msg, transfer);
 
+// A page that isn't cross-origin isolated (an embed whose host isn't) has no `SharedArrayBuffer` global, which Bun
+// always has and packages read when they load (webidl-conversions, under whatwg-url and jsdom). Chrome still has the
+// class, as a shared wasm memory's buffer's. Elsewhere, an object with its prototype's `byteLength` (which no value
+// passes), but not a function: the worker's code that blocks with one (halt, sleepSync) leaves it alone.
+if (typeof SharedArrayBuffer !== "function") {
+  let value: unknown;
+  try {
+    value = new WebAssembly.Memory({ initial: 0, maximum: 0, shared: true }).buffer.constructor;
+  } catch {
+    const prototype = Object.defineProperty({}, "byteLength", {
+      get() {
+        throw new TypeError("Receiver is not a SharedArrayBuffer");
+      },
+      configurable: true,
+    });
+    value = { prototype };
+  }
+  Object.defineProperty(g, "SharedArrayBuffer", { value, writable: true, configurable: true });
+}
+
 // The worker's copy of the page VFS (sent with "start"); node:fs and Bun.file read it synchronously, and
 // writes are mirrored to the page.
 const vfs = new VFS();
@@ -1439,6 +1459,7 @@ async function runChildTests(filters: string[], flags: string[], cwd: string) {
     ...options,
     preload: () => bunfigPreloads(true),
     globals: bunfigTestGlobals,
+    bunfigEnvironment: bunfigTestEnvironment,
     coverage: finish,
     // Named as Bun does for a child: relative to its working directory.
     label: (f) => (root && f.startsWith(`${root}/`) ? f.slice(root.length + 1) : f),
@@ -2627,6 +2648,18 @@ function bunfigTestGlobals(): string | undefined {
   return typeof globals === "string" ? globals : undefined;
 }
 
+/** bunfig.toml's `[test] environment` (in the working directory): the DOM of test files without a comment naming one. */
+function bunfigTestEnvironment(): string | undefined {
+  const dir = norm(process.cwd());
+  const text = vfs.readText(dir ? `${dir}/bunfig.toml` : "bunfig.toml");
+  if (text === undefined) return undefined;
+  const environment = (parseData(text, "toml") as { test?: { environment?: unknown } } | null)?.test?.environment;
+  if (environment === undefined) return undefined;
+  if (typeof environment !== "string") throw new Error(`expected string but received ${typeof environment}`);
+  if (!["node", "jsdom", "happy-dom"].includes(environment)) throw new Error(`expected "environment" to be "node", "jsdom" or "happy-dom" but received ${JSON.stringify(environment)}`);
+  return environment;
+}
+
 /**
  * `bun test --coverage` (the flags, bunfig.toml's `[test]`): the files that load from now on count, and what reports
  * them once the tests are done (whether that fails the run). Undefined without coverage; throws Bun's error for an
@@ -2739,7 +2772,7 @@ self.addEventListener("message", async (e: MessageEvent) => {
       post({ type: "ready", failed: 1 });
       return;
     }
-    const { failed, results, coverageFailed } = await runTestFiles(e.data.tests, (f) => importUrl(`${VFS_ROOT}${f}`), (g.Bun as { version: string }).version, { ...options, preload: () => bunfigPreloads(true), globals: bunfigTestGlobals, coverage: finish }).catch((err) => (post({ type: "console", level: "error", text: fmt(err) }), { failed: 1, results: undefined, coverageFailed: undefined }));
+    const { failed, results, coverageFailed } = await runTestFiles(e.data.tests, (f) => importUrl(`${VFS_ROOT}${f}`), (g.Bun as { version: string }).version, { ...options, preload: () => bunfigPreloads(true), globals: bunfigTestGlobals, bunfigEnvironment: bunfigTestEnvironment, coverage: finish }).catch((err) => (post({ type: "console", level: "error", text: fmt(err) }), { failed: 1, results: undefined, coverageFailed: undefined }));
     post({ type: "ready", failed, results, coverageFailed });
     return;
   }

@@ -340,7 +340,7 @@ Not supported: `Serializer`, `Deserializer` and heap snapshots throw (the first 
 
 ### `vm`
 
-Works: `runInThisContext`, `Script`, `createContext`, `runInContext`, `runInNewContext`, `isContext`, `compileFunction` (with `contextExtensions` and `parsingContext`), `constants`.
+Works: `runInThisContext`, `Script`, `createContext`, `runInContext`, `runInNewContext`, `isContext`, `compileFunction` (with `contextExtensions` and `parsingContext`), `constants` (`createContext(vm.constants.DONT_CONTEXTIFY)` gives a context that is its own global, with the worker's standard globals).
 
 **A context is not a sandbox**: the worker has one realm, so a context is the object you pass plus a fresh set of the standard globals (`Array`, `JSON`, `Math`, `Promise` and so on, no `process`, `Bun`, `fetch` or timers), and the code can reach the worker through any prototype (`({}).constructor.constructor("return process")()`). Don't run code you don't trust with it.
 

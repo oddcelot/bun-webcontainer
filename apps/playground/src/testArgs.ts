@@ -4,7 +4,7 @@
 // (runtime/cli/Arguments.rs).
 
 /** Flags that take a value: the next argument, or `--name=value`. */
-const VALUE_FLAGS = ["-t", "--test-name-pattern", "--timeout", "--rerun-each", "--coverage-reporter", "--coverage-dir"];
+const VALUE_FLAGS = ["-t", "--test-name-pattern", "--timeout", "--rerun-each", "--coverage-reporter", "--coverage-dir", "--environment"];
 /** Flags without one, but `--bail`, which takes one only as `--bail=<n>`. */
 const FLAGS = ["-u", "--update-snapshots", "--coverage", "--todo", "--only", "--bail"];
 
@@ -49,7 +49,13 @@ export type TestOptions = {
   todo: boolean;
   /** `--only`: only `.only` tests run, in every file. */
   only: boolean;
+  /** `--environment`: the DOM of test files without an environment comment (worker/node/testEnvironment.ts). */
+  environment?: TestEnvironmentName;
 };
+
+/** What `--environment` and bunfig.toml's `[test] environment` take. */
+export type TestEnvironmentName = "node" | "jsdom" | "happy-dom";
+export const TEST_ENVIRONMENTS: readonly string[] = ["node", "jsdom", "happy-dom"];
 
 /** The options of `flags` (splitTestArgs's; coverage's are coverage/options.ts's). Throws Bun's message for a bad value. */
 export function testOptions(flags: string[]): TestOptions {
@@ -82,6 +88,10 @@ export function testOptions(flags: string[]): TestOptions {
       o.bail = eq < 0 || v === "" ? 1 : count("--bail", v);
       if (!o.bail) throw new Error("--bail expects a number greater than 0");
     } else if (name === "--rerun-each") o.rerunEach = count("--rerun-each", v);
+    else if (name === "--environment") {
+      if (!TEST_ENVIRONMENTS.includes(v)) throw new Error(`--environment expects 'node', 'jsdom' or 'happy-dom', received ${JSON.stringify(v)}`);
+      o.environment = v as TestEnvironmentName;
+    }
   }
   return o;
 }

@@ -2,6 +2,9 @@ import { Buffer } from "buffer";
 
 export { Buffer };
 
+// The package's mark of a polyfill, which Bun's Buffer doesn't have: jsdom's @exodus/bytes refuses to load beside it.
+delete (Buffer as { TYPED_ARRAY_SUPPORT?: boolean }).TYPED_ARRAY_SUPPORT;
+
 // The `buffer` package predates "base64url" (its base64 decoder already accepts the URL alphabet).
 const B = Buffer as unknown as { from: (...a: unknown[]) => unknown; isEncoding: (e: unknown) => boolean };
 const { from, isEncoding } = B;

@@ -1,9 +1,10 @@
 import { charDiff, isUtf8Cont } from "./charDiff";
 import { fakeTimers, real, realNow, resetFakeTimers, useVitestFakeTimers } from "./fakeTimers";
-import { dedent, prettyFormat, serialize, skipBalanced, skipLiteral, SnapshotFile, withMatchers, type SnapshotCounts, type SnapshotIO } from "./snapshot";
+import { dedent, domNodesEqual, prettyFormat, printDom, serialize, skipBalanced, skipLiteral, SnapshotFile, withMatchers, type SnapshotCounts, type SnapshotIO } from "./snapshot";
 import { bunInspect, formatLog } from "../inspect";
 import { inspect, isDeepStrictEqual } from "./util";
-import type { TestOptions } from "../../testArgs";
+import { TEST_ENVIRONMENTS, type TestEnvironmentName, type TestOptions } from "../../testArgs";
+import { EnvironmentError, environmentPragmas, testEnvironments } from "./testEnvironment";
 import type { MockHost } from "./module";
 
 // `bun:test`: a compact Jest-style runner. Files register suites while they load; `runTestFiles` loads each file in
@@ -50,6 +51,9 @@ function pretty(v: unknown, ind = "", seen: unknown[] = [], forDiff = false): st
   if (typeof v !== "object" || v === null) return typeof v === "function" ? `[Function: ${v.name || "(anonymous)"}]` : String(v);
   if (v instanceof Asym) return v.label;
   if (seen.includes(v)) return "[Circular]";
+  // A DOM node as markup: on lines of its own in a diff, on one in a message.
+  const dom = printDom(v, forDiff ? "indented" : "min", forDiff ? "bun" : "jest", (x, indent) => pretty(x, "  ".repeat(indent), [...seen, v], forDiff), ind.length / 2);
+  if (dom !== undefined) return dom;
   // Bun prints these three by what `toJSON()` gives (URLSearchParams) or as empty (Headers, URL).
   if (v instanceof URLSearchParams) return JSON.stringify(paramsJSON(v));
   if (v instanceof Headers) return "Headers {}";
@@ -318,6 +322,9 @@ function equals(a: unknown, b: unknown, strict = false): boolean {
   if (b instanceof Asym) return b.test(a);
   if (Object.is(a, b)) return true;
   if (typeof a !== "object" || typeof b !== "object" || !a || !b) return false;
+  // DOM nodes: by isEqualNode() (Bun 1.5).
+  const nodes = domNodesEqual(a, b, strict ? "strict" : "equal");
+  if (nodes !== undefined) return nodes;
   if (strict && Object.getPrototypeOf(a) !== Object.getPrototypeOf(b)) return false;
   if (Array.isArray(a) !== Array.isArray(b)) return false;
   if (a instanceof Date || a instanceof RegExp || a instanceof Map || a instanceof Set || ArrayBuffer.isView(a)) return isDeepStrictEqual(a, b, false);
@@ -340,6 +347,8 @@ const containsAll = (v: unknown, a: unknown[]) => Array.isArray(v) && a.every((x
 function subset(obj: unknown, sub: unknown): boolean {
   if (sub instanceof Asym) return sub.test(obj);
   if (typeof sub !== "object" || sub === null || typeof obj !== "object" || obj === null) return equals(obj, sub);
+  const nodes = domNodesEqual(obj, sub, "match");
+  if (nodes !== undefined) return nodes;
   if (Array.isArray(sub)) return Array.isArray(obj) && obj.length === sub.length && sub.every((s, i) => subset(obj[i], s));
   return Object.keys(sub).every((k) => subset((obj as Record<string, unknown>)[k], (sub as Record<string, unknown>)[k]));
 }
@@ -739,6 +748,7 @@ function verdict(name: string, args: unknown[], not: boolean, ctx: Ctx, res: Res
   const hasExpected = "expected" in res;
   if (not) detail = hasExpected ? `${label}: not ${pretty(res.expected)}` : `Received: ${pretty(res.received)}`;
   else if (res.diff) detail = diff(res.expected, res.received);
+  else if (name === "toBe" && hasExpected && pretty(res.expected) === pretty(res.received)) detail = `${label}: ${pretty(res.expected)}\nReceived: serializes to the same string`;
   else detail = hasExpected ? `${label}: ${pretty(res.expected)}\n${res.rlabel ?? "Received"}: ${pretty(res.received)}` : `${label}\nReceived: ${pretty(res.received)}`;
   throw new ExpectError(`${sig}\n\n${detail}`);
 }
@@ -2000,7 +2010,15 @@ export async function runTestFiles(
   files: string[],
   load: (file: string) => Promise<unknown>,
   version: string,
-  opts: Partial<TestOptions> & { io?: SnapshotIO; preload?: () => string[]; coverage?: () => boolean; label?: (file: string) => string; globals?: () => string | undefined } = {},
+  opts: Partial<TestOptions> & {
+    io?: SnapshotIO;
+    preload?: () => string[];
+    coverage?: () => boolean;
+    label?: (file: string) => string;
+    globals?: () => string | undefined;
+    /** bunfig.toml's `[test] environment` (throws Bun's message for a value it rejects). */
+    bunfigEnvironment?: () => string | undefined;
+  } = {},
 ): Promise<TestOutcome> {
   update = !!opts.update;
   runOpts = { namePattern: opts.namePattern, bail: opts.bail, todo: !!opts.todo, only: !!opts.only };
@@ -2015,6 +2033,15 @@ export async function runTestFiles(
   invocations = 0;
   for (const lines of Object.values(listedLines)) lines.length = 0;
   const results: TestOutcome["results"] = [];
+  // The DOM of files without an environment comment: `--environment`, else bunfig.toml's.
+  let projectEnvironment: TestEnvironmentName;
+  try {
+    const fromBunfig = opts.bunfigEnvironment?.();
+    projectEnvironment = opts.environment ?? (fromBunfig as TestEnvironmentName | undefined) ?? "node";
+  } catch (e) {
+    report.error(`error: ${e instanceof Error ? e.message : String(e)}\n\nInvalid Bunfig: failed to load bunfig`);
+    return { failed: 1, results };
+  }
   report.log(`bun test v${version.replace(/-.*/, "")}`);
   // bunfig.toml's `[test] preload`: resolved up front, run with the first file. Its hooks are global: `beforeEach` and
   // `afterEach` around every test, `beforeAll` before the first file's tests, `afterAll` after the last file's.
@@ -2027,6 +2054,7 @@ export async function runTestFiles(
   }
   const global = newSuite("");
   let globalStarted = false;
+  const environments = testEnvironments(reportUncaught);
   const globals = testGlobals();
   let vitestGlobals = false;
   try {
@@ -2054,8 +2082,19 @@ export async function runTestFiles(
       for (let run = 1; run <= runs; run++) {
         report.log(`\n${opts.label?.(file) ?? file}:${runs > 1 ? ` (run #${run})` : ""}`);
         if (run === 1) {
+          // Its DOM (testEnvironment.ts): a comment's that can't be had is a warning, the run's an error of the file.
+          const dom = environmentOf(file, io.read(file), projectEnvironment);
+          if (dom.unsupported !== undefined) report.error(dom.unsupported);
           try {
             globals.use(vitestGlobals || importsVitest(io.read(file)));
+            // The preloads run once: in the run's environment, as in Bun, even where the first file asks for another.
+            if (preloads.length && (dom.name !== projectEnvironment || dom.options !== undefined)) {
+              environments.setup(projectEnvironment, undefined, file, false);
+              root = current = global;
+              for (const p of preloads.splice(0)) await load(p);
+            }
+            const warning = environments.setup(dom.name, dom.options, file, dom.fromComment);
+            if (warning !== undefined) report.error(warn(warning));
             if (preloads.length) {
               root = current = global;
               for (const p of preloads.splice(0)) await load(p);
@@ -2067,7 +2106,10 @@ export async function runTestFiles(
             // Its async mock factories have finished before its tests run (a module served already doesn't wait).
             await host?.settled();
           } catch (e) {
-            report.error(`${failure(e)}\n\x1b[31m✗\x1b[0m\x1b[31m ${file}\x1b[0m`);
+            if (e instanceof EnvironmentError) {
+              unhandledErrors++;
+              report.error(`\n# Unhandled error between tests\n-------------------------------\nerror: ${e.message}\n-------------------------------\n`);
+            } else report.error(`${failure(e)}\n\x1b[31m✗\x1b[0m\x1b[31m ${file}\x1b[0m`);
             results.push({ file, failed: 1 });
             countFailure();
             break;
@@ -2085,6 +2127,7 @@ export async function runTestFiles(
     }
   } catch (e) {
     globals.remove();
+    environments.end();
     if (e !== BAIL) throw e;
     // `--bail`: no summary, as in Bun, but how far it got.
     report.log(`Ran ${plural(ran(), "test")} across ${plural(started, "file")}. ${dim(`[${ms(real.now() - t0)}]`)}`);
@@ -2094,6 +2137,7 @@ export async function runTestFiles(
   }
   if (globalStarted) await globalHook("afterAll");
   globals.remove();
+  environments.end();
   const n = ran();
   if (runOpts.namePattern && !n) {
     report.log("");
@@ -2129,6 +2173,28 @@ export async function runTestFiles(
   report.log(`Ran ${plural(n, "test")} across ${plural(files.length, "file")}. ${dim(`[${ms(real.now() - t0)}]`)}`);
   resetFakeTimers();
   return { failed: totals.fail + unhandledErrors, results, ...(coverageFailed && { coverageFailed }) };
+}
+
+const warn = (text: string) => `\x1b[33mwarn\x1b[0m\x1b[2m:\x1b[0m ${text}`;
+const note = (text: string) => `\x1b[34mnote\x1b[0m\x1b[2m:\x1b[0m ${text}`;
+
+/**
+ * The DOM environment `file` asks for: its comment's, else `project`. `unsupported`: the warning for a comment that names
+ * one Bun doesn't have (the file runs without one).
+ */
+function environmentOf(file: string, source: string | undefined, project: TestEnvironmentName) {
+  const { environment, options } = environmentPragmas(source ?? "");
+  if (environment === undefined) return { name: project, options, fromComment: false };
+  if (TEST_ENVIRONMENTS.includes(environment)) return { name: environment as TestEnvironmentName, options, fromComment: true };
+  const unsupported = `${warn(`The ${JSON.stringify(environment)} test environment requested by "/${file}" is not supported`)}\n${note('the supported environments are "node", "jsdom" and "happy-dom"')}`;
+  return { name: "node" as const, options, fromComment: true, unsupported };
+}
+
+/** An error a DOM environment's window reports (an event listener's): the running test's, else one between tests. */
+function reportUncaught(error: unknown) {
+  if (failRunning(error)) return;
+  unhandledErrors++;
+  report.error(`\n# Unhandled error between tests\n-------------------------------\n${failure(error)}\n-------------------------------\n`);
 }
 
 /**

@@ -354,7 +354,16 @@ class Client extends Dispatcher {
 }
 class DispatcherBase extends EventEmitter {}
 class ProxyAgent extends DispatcherBase {}
-class EnvHttpProxyAgent extends DispatcherBase {}
+class EnvHttpProxyAgent extends DispatcherBase {
+  // As in Bun: `fetch` ignores `dispatcher`, so no interceptor runs; only this class has `compose()`.
+  compose() {
+    return this;
+  }
+}
+/** Bun's `fetch` decodes the body: the interceptor `interceptors.decompress()` gives has nothing to wrap. */
+function decompressInterceptor(_dispatch: unknown): never {
+  return notImplemented();
+}
 class RetryAgent extends Dispatcher {}
 class RetryHandler {}
 class DecoratorHandler {}
@@ -450,7 +459,7 @@ const undici: Any = {
   getGlobalDispatcher: () => (globalDispatcher ??= new Dispatcher()),
   getGlobalOrigin: () => {},
   getSetCookies: notImplemented,
-  interceptors: { redirect: () => {}, retry: () => {}, dump: () => {} },
+  interceptors: { redirect: () => {}, retry: () => {}, dump: () => {}, decompress: () => decompressInterceptor },
   MessageEvent: globalThis.MessageEvent,
   MockAgent,
   MockClient,

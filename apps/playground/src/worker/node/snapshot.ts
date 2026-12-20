@@ -8,6 +8,330 @@ const HEADER = "// Bun Snapshot v1, https://bun.sh/docs/test/snapshots\n";
 type Labelled = { label: string; test: (v: unknown) => boolean };
 const isAsym = (v: unknown): v is Labelled => typeof v === "object" && v !== null && typeof (v as Labelled).test === "function" && typeof (v as Labelled).label === "string";
 
+// ---- DOM nodes ----
+// As pretty-format's DOMElement and DOMCollection plugins print them (bun/src/runtime/test_runner/dom_format.rs): in
+// snapshots and diffs on lines of their own ("indented"), in messages on one line ("min"), and in Vitest's inline
+// snapshots of a value inside another one ("inline").
+
+type DomKind =
+  | { kind: "element"; tag: string }
+  | { kind: "fragment" }
+  | { kind: "text"; data: string }
+  | { kind: "comment"; data: string }
+  | { kind: "list" | "map" | "record"; name: string };
+
+/** A DOM node or collection, by its constructor's name and `nodeType`, as the plugins tell them; else undefined. */
+function classifyDom(v: unknown): DomKind | undefined {
+  if (typeof v !== "object" || v === null || Array.isArray(v)) return;
+  const proto = Object.getPrototypeOf(v);
+  if (proto === Object.prototype || proto === null) return;
+  const o = v as Record<string, unknown>;
+  const ctor = o.constructor as { name?: unknown } | undefined;
+  if (typeof ctor !== "function" || /\{\s*\[native code\]\s*\}$/.test(Function.prototype.toString.call(ctor))) return;
+  const name = typeof ctor.name === "string" ? ctor.name : "";
+  const nodeType = typeof o.nodeType === "number" ? o.nodeType : 0;
+  if (nodeType === 1) {
+    if (typeof o.tagName !== "string") return;
+    const isElement = /^((HTML|SVG)\w*)?Element$/.test(name) || o.tagName.includes("-") || (typeof o.hasAttribute === "function" && !!(o.hasAttribute as (n: string) => boolean)("is"));
+    return isElement ? { kind: "element", tag: o.tagName } : undefined;
+  }
+  if (nodeType === 3 && name === "Text") return typeof o.data === "string" ? { kind: "text", data: o.data } : undefined;
+  if (nodeType === 8 && name === "Comment") return typeof o.data === "string" ? { kind: "comment", data: o.data } : undefined;
+  if (nodeType === 11 && name === "DocumentFragment") return { kind: "fragment" };
+  if (name === "NamedNodeMap") return { kind: "map", name };
+  // pretty-format has no DOMTokenList plugin and prints it as a plain object.
+  if (name === "DOMStringMap" || name === "DOMTokenList") return { kind: "record", name };
+  return /^(HTML\w*Collection|NodeList)$/.test(name) ? { kind: "list", name } : undefined;
+}
+
+/** A value whose getters throw isn't one. */
+function isDom(v: unknown): boolean {
+  try {
+    return classifyDom(v) !== undefined;
+  } catch {
+    return false;
+  }
+}
+
+export type DomLayout = "indented" | "min" | "inline";
+/** How a value that isn't a DOM node prints inside one: its printer's, at `indent` (in steps of two spaces). */
+type DomHost = (v: unknown, indent: number) => string;
+
+const unquotable = (k: string) => k !== "__proto__" && /^[A-Za-z_]\w*$/.test(k);
+const ellipsis = "\u2026";
+
+class DomPrinter {
+  out = "";
+  constructor(
+    readonly layout: DomLayout,
+    /** Jest's and Vitest's files keep carriage returns, Bun's makes them line feeds. */
+    readonly format: SnapshotFormat,
+    readonly host: DomHost,
+    readonly maxDepth = Infinity,
+    readonly maxWidth = Infinity,
+  ) {}
+
+  line(indent: number) {
+    this.out += this.layout === "inline" ? " " : this.layout === "min" ? "" : `\n${"  ".repeat(indent)}`;
+  }
+  itemLine(indent: number) {
+    if (this.layout !== "indented") this.out += " ";
+    else this.line(indent);
+  }
+  separate(first: boolean, indent: number) {
+    if (first) this.line(indent);
+    else (this.out += ","), this.itemLine(indent);
+  }
+  close(indent: number) {
+    if (this.layout === "indented") this.out += ",";
+    this.line(indent);
+  }
+  text(s: string) {
+    s = s.replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    this.out += this.format === "bun" ? s.replace(/\r\n?/g, "\n") : s;
+  }
+  /** pretty-format's `escapeString`: on in a message, off in a snapshot. */
+  quoted(s: string) {
+    if (this.layout === "inline") return void (this.out += `'${s}'`);
+    if (this.layout === "min") s = s.replace(/["\\]/g, (c) => `\\${c}`);
+    else if (this.format === "bun") s = s.replace(/\r\n?/g, "\n");
+    this.out += `"${s}"`;
+  }
+
+  /** Whether `v` was a DOM value (and printed). */
+  dom(v: unknown, indent: number, depth: number): boolean {
+    const dom = classifyDom(v);
+    if (!dom) return false;
+    const o = v as Record<string, any>;
+    switch (dom.kind) {
+      case "text":
+        this.text(dom.data);
+        break;
+      case "comment":
+        this.out += "<!--";
+        this.text(dom.data);
+        this.out += "-->";
+        break;
+      case "element":
+        this.element(o, dom.tag.toLowerCase(), true, indent, depth);
+        break;
+      case "fragment":
+        this.element(o, "DocumentFragment", false, indent, depth);
+        break;
+      case "list":
+        if (this.open(dom.name, "[", depth, false)) {
+          this.items(o, indent, depth + 1);
+          this.out += "]";
+        }
+        break;
+      case "map":
+        if (this.open(dom.name, "{", depth, false)) {
+          this.entries(this.attributes(o, indent + 1, depth + 1, this.layout !== "inline"), indent);
+          this.out += "}";
+        }
+        break;
+      case "record": {
+        // Under `min`, Vitest only drops the names its DOMCollection plugin prints. DOMTokenList isn't one.
+        const keepsName = this.layout === "inline" && dom.name === "DOMTokenList";
+        if (this.open(dom.name, "{", depth, keepsName)) {
+          const entries: [string, string | { printed: string }][] = Object.keys(o).map((k) => [k, this.capture(o[k], indent + 1, depth + 1)]);
+          if (this.layout !== "inline") entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+          this.entries(entries, indent);
+          this.out += "}";
+        }
+      }
+    }
+    return true;
+  }
+
+  value(v: unknown, indent: number, depth: number) {
+    if (typeof v === "string") this.quoted(v);
+    else if (!this.dom(v, indent, depth)) this.out += this.host(v, indent);
+  }
+
+  capture(v: unknown, indent: number, depth: number): string | { printed: string } {
+    if (typeof v === "string") return v;
+    const start = this.out.length;
+    this.value(v, indent, depth);
+    const printed = this.out.slice(start);
+    this.out = this.out.slice(0, start);
+    return { printed };
+  }
+
+  element(node: Record<string, any>, tag: string, hasAttributes: boolean, indent: number, depth: number) {
+    this.out += `<${tag}`;
+    if (depth >= this.maxDepth) return void (this.out += ` ${ellipsis} />`);
+    depth++;
+    const attributes = hasAttributes && node.attributes ? this.attributes(node.attributes, indent + 2, depth, true) : [];
+    for (let i = 0; i < attributes.length; ) {
+      let j = i;
+      while (j + 1 < attributes.length && attributes[j + 1][0] === attributes[i][0]) j++;
+      const last = attributes[j][1];
+      for (; i <= j; i++) {
+        this.itemLine(indent + 1);
+        this.out += `${attributes[i][0]}=`;
+        if (typeof last === "string") this.quoted(last);
+        else {
+          const multiline = last.printed.includes("\n");
+          this.out += "{";
+          if (multiline) this.line(indent + 2);
+          this.out += last.printed;
+          if (multiline) this.line(indent + 1);
+          this.out += "}";
+        }
+      }
+    }
+    if (attributes.length) this.line(indent);
+    const endOfOpenTag = this.out.length;
+    this.out += ">";
+    if (this.format === "vitest" && hasAttributes) this.shadowRoot(node, indent + 1, depth);
+    let children = node.childNodes;
+    if (typeof children !== "object" || children === null) children = node.children;
+    if (typeof children === "object" && children !== null) {
+      const length = typeof children.length === "number" ? children.length : 0;
+      for (let i = 0; i < length; i++) {
+        const child = children[i];
+        if (child === undefined) break;
+        this.line(indent + 1);
+        if (typeof child === "string") this.text(child);
+        else this.value(child, indent + 1, depth);
+      }
+    }
+    if (this.out.length === endOfOpenTag + 1) {
+      this.out = this.out.slice(0, endOfOpenTag);
+      if (!attributes.length || this.layout !== "indented") this.out += " ";
+      this.out += "/>";
+    } else {
+      this.line(indent);
+      this.out += `</${tag}>`;
+    }
+  }
+
+  shadowRoot(host: Record<string, any>, indent: number, depth: number) {
+    const children = host.shadowRoot?.children;
+    if (typeof children !== "object" || children === null) return;
+    for (let i = 0; i < children.length; i++) {
+      if (i === 0) this.line(indent), (this.out += "#shadow-root");
+      this.line(indent + 1);
+      this.value(children[i], indent + 1, depth);
+    }
+  }
+
+  open(name: string, bracket: string, depth: number, keepsName: boolean): boolean {
+    if (depth >= this.maxDepth) return void (this.out += `[${name}]`), false;
+    if (this.layout === "indented" || keepsName) this.out += `${name} `;
+    this.out += bracket;
+    return true;
+  }
+
+  /** `list`'s items: iterated, else by index up to its length. */
+  each(list: Record<string, any>, f: (item: unknown) => void) {
+    if (typeof (list as { [Symbol.iterator]?: unknown })[Symbol.iterator] === "function") for (const item of list as Iterable<unknown>) f(item);
+    else
+      for (let i = 0; i < (typeof list.length === "number" ? list.length : 0); i++) {
+        if (list[i] === undefined) break;
+        f(list[i]);
+      }
+  }
+
+  items(list: Record<string, any>, indent: number, depth: number) {
+    let count = 0;
+    this.each(list, (item) => {
+      if (count <= this.maxWidth) {
+        this.separate(count === 0, indent + 1);
+        if (count === this.maxWidth) this.out += ellipsis;
+        else this.value(item, indent + 1, depth);
+      }
+      count++;
+    });
+    if (this.layout === "inline" && count > this.maxWidth) this.out += `(${count - this.maxWidth})`;
+    if (count > 0) this.close(indent);
+  }
+
+  attributes(attributes: Record<string, any>, indent: number, depth: number, sorted: boolean) {
+    const entries: [string, string | { printed: string }][] = [];
+    this.each(attributes, (attribute) => {
+      if (typeof attribute === "object" && attribute !== null) {
+        const a = attribute as { name?: unknown; value?: unknown };
+        entries.push([String(a.name), this.capture(a.value, indent, depth)]);
+      }
+    });
+    if (sorted) entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    return entries;
+  }
+
+  entries(entries: [string, string | { printed: string }][], indent: number) {
+    let group = 0;
+    for (let i = 0; i < entries.length; group++) {
+      let j = i;
+      while (j + 1 < entries.length && entries[j + 1][0] === entries[i][0]) j++;
+      this.separate(group === 0, indent + 1);
+      if (this.layout === "inline" && group === this.maxWidth) {
+        let groups = 0;
+        for (let k = i; k < entries.length; groups++) {
+          let l = k;
+          while (l + 1 < entries.length && entries[l + 1][0] === entries[k][0]) l++;
+          k = l + 1;
+        }
+        this.out += `${ellipsis}(${groups})`;
+        break;
+      }
+      const key = entries[i][0];
+      if (this.layout === "inline" && unquotable(key)) this.out += key;
+      else this.quoted(key);
+      this.out += ": ";
+      const last = entries[j][1];
+      if (typeof last === "string") this.quoted(last);
+      else this.out += last.printed;
+      i = j + 1;
+    }
+    if (entries.length) this.close(indent);
+  }
+}
+
+/**
+ * `v` printed as a DOM node or collection, at `indent` (steps of two spaces) and `depth`; undefined for any other value.
+ * A message (`min`) gives up on depth and width (10 each, halved) until it is under 10,000 characters, as Bun's does.
+ */
+export function printDom(v: unknown, layout: DomLayout, format: SnapshotFormat, host: DomHost, indent = 0, depth = 0): string | undefined {
+  if (!isDom(v)) return;
+  if (layout !== "min") {
+    const printer = new DomPrinter(layout, format, host);
+    printer.dom(v, indent, depth);
+    return printer.out;
+  }
+  for (let maxDepth = 10, maxWidth = 10; ; ) {
+    const printer = new DomPrinter("min", "jest", host, maxDepth, maxWidth);
+    printer.dom(v, indent, depth);
+    if (printer.out.length < 10_000) return printer.out;
+    if (maxDepth > 1) maxDepth >>= 1;
+    else if (maxWidth > 1) maxWidth >>= 1;
+    else return printer.out;
+  }
+}
+
+/** Jest's and Vitest's `isDomNode`: what `equals` compares with `isEqualNode()`. */
+function isDomNode(v: object): v is { isEqualNode(other: unknown): boolean } {
+  const proto = Object.getPrototypeOf(v);
+  if (proto === Object.prototype || proto === null || Array.isArray(v) || !("isEqualNode" in v)) return false;
+  const o = v as Record<string, unknown>;
+  return typeof o.nodeType === "number" && typeof o.nodeName === "string" && typeof o.isEqualNode === "function";
+}
+
+/**
+ * The DOM node step of Jest's and Vitest's `equals`: whether two objects are equal nodes, or undefined to compare
+ * their properties. `match` (toMatchObject): only when both are nodes.
+ */
+export function domNodesEqual(a: object, b: object, how: "equal" | "strict" | "match"): boolean | undefined {
+  const isNodeA = isDomNode(a);
+  const isNodeB = isDomNode(b);
+  if (how === "match" ? !(isNodeA && isNodeB) : !(isNodeA || isNodeB)) return;
+  if (Object.prototype.toString.call(a) !== Object.prototype.toString.call(b)) return false;
+  if (!isNodeA || !isNodeB) return;
+  if (how === "strict" && (a as { constructor?: unknown }).constructor !== (b as { constructor?: unknown }).constructor) return false;
+  return !!a.isEqualNode(b);
+}
+
 // ---- serializing ----
 
 const TYPED = [Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array, Float32Array, Float64Array, BigInt64Array, BigUint64Array];
@@ -35,6 +359,8 @@ export function serialize(v: unknown, ind = "", seen: unknown[] = []): string {
   if (v === null) return "null";
   if (isAsym(v)) return v.label;
   if (seen.includes(v)) return "[Circular]";
+  const dom = printDom(v, "indented", "bun", (x, indent) => serialize(x, "  ".repeat(indent), [...seen, v]), ind.length / 2);
+  if (dom !== undefined) return dom;
   if (v instanceof Date) return Number.isNaN(v.getTime()) ? "Invalid Date" : v.toISOString();
   if (v instanceof RegExp) return String(v);
   if (v instanceof Error) return `[${v.name}: ${v.message}]`;
@@ -88,6 +414,8 @@ export function prettyFormat(v: unknown, ind = "", seen: unknown[] = []): string
   if (v === null) return "null";
   if (isAsym(v)) return v.label;
   if (seen.includes(v)) return "[Circular]";
+  const dom = printDom(v, "indented", "jest", (x, indent) => prettyFormat(x, "  ".repeat(indent), [...seen, v]), ind.length / 2);
+  if (dom !== undefined) return dom;
   if (v instanceof Date) return Number.isNaN(v.getTime()) ? "Invalid Date" : v.toISOString();
   if (v instanceof RegExp) return `/${v.source.replace(/[\\^$*+?.()|[\]{}]/g, (c) => `\\${c}`)}/${v.flags}`;
   if (v instanceof Error) return `[${v.name}: ${v.message}]`;

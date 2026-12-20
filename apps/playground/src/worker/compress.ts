@@ -6,6 +6,7 @@ import { XHR } from "./xhr";
 import * as fflate from "fflate";
 import { Buffer } from "./node/buffer";
 import { brotliConstants } from "./node/zlibConstants";
+import { WORKER_HREF } from "./workerLocation";
 
 type Exports = {
   memory: WebAssembly.Memory;
@@ -26,7 +27,7 @@ let exports: Exports | undefined;
 function wasm(): Exports {
   if (exports) return exports;
   const xhr = new XHR();
-  xhr.open("GET", new URL(`${BASE}bun_compress_wasm.wasm`, location.href).href, false);
+  xhr.open("GET", new URL(`${BASE}bun_compress_wasm.wasm`, WORKER_HREF).href, false);
   xhr.responseType = "arraybuffer";
   xhr.send();
   if (xhr.status !== 200) throw new Error(`could not load bun_compress_wasm.wasm (${xhr.status})`);

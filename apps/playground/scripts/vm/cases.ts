@@ -134,6 +134,14 @@ export function run(vm: VM, log: (line: string) => void) {
   t("thrown by sandbox code", () => vm.runInNewContext("throw 5"));
   t("createCachedData", () => Buffer.isBuffer(new vm.Script("1").createCachedData()));
   t("constants", () => [keys(vm.constants), typeof vm.constants.DONT_CONTEXTIFY].join());
+  // A context that is its own global, as jsdom makes its window.
+  t("DONT_CONTEXTIFY", () => {
+    const g = vm.createContext(vm.constants.DONT_CONTEXTIFY as never) as Record<string, unknown>;
+    vm.runInContext("var x = 1; function f() { return 2 } y = 3", g);
+    g.z = 4;
+    const own = Object.getOwnPropertyDescriptor(g, "Array");
+    return [vm.isContext(g), Object.keys(g).sort().join("|"), typeof g.Array, own?.enumerable, vm.runInContext("globalThis", g) === g, vm.runInContext("this", g) === g, g.x, typeof g.f, g.y, vm.runInContext("typeof Object + (z + 1)", g), "console" in g].join();
+  });
   t("timeout accepted", () => vm.runInNewContext("1", {}, { timeout: 1000 }));
   t("string options", () => vm.runInNewContext("1", {}, "f.js"));
   t("measureMemory", () => vm.measureMemory() instanceof Promise);

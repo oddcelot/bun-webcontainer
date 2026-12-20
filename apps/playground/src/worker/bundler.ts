@@ -2,6 +2,7 @@ import { BASE } from "../base";
 import type { VFS } from "@runbun/vfs";
 import { createSysImports } from "@runbun/vfs/sysHost";
 import { jspi, type BuildPlugins } from "./buildPlugins";
+import { WORKER_HREF } from "./workerLocation";
 
 /** What `bundle_c` takes (see crates/bundle-wasm/src/lib.rs); `write` is left out: outputs always come back in memory. */
 export interface BundleConfig {
@@ -95,7 +96,7 @@ let compiled: Promise<WebAssembly.Module> | undefined;
 
 /** Fetched and compiled on first use (about 7.5 MB), then kept: each bundle instantiates it afresh. */
 function loadModule() {
-  compiled ??= fetch(new URL(`${BASE}bun_bundle_wasm.wasm`, location.href))
+  compiled ??= fetch(new URL(`${BASE}bun_bundle_wasm.wasm`, WORKER_HREF))
     .then((r) => {
       if (!r.ok) throw new Error(`bun_bundle_wasm.wasm: HTTP ${r.status}`);
       return r.arrayBuffer();

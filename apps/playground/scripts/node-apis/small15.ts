@@ -5,7 +5,7 @@ import https from "node:https";
 import net from "node:net";
 import tls from "node:tls";
 import nodeFetch, { FetchError } from "node-fetch";
-import { request } from "undici";
+import { Agent, EnvHttpProxyAgent, interceptors, request } from "undici";
 import type { Case } from "./cases.ts";
 
 export async function small15Cases(t: Case) {
@@ -73,4 +73,12 @@ export async function small15Cases(t: Case) {
   await settle("undici body.dump({ limit })", () => big.body.dump({ limit: 10 }));
   await settle("undici body.dump({ signal: 5 })", async () => (await request(`${base}/`)).body.dump({ signal: 5 as never }));
   server.close();
+
+  // What jsdom reads when it loads and makes a window: undici's decompress interceptor and EnvHttpProxyAgent#compose,
+  // and a Buffer without the `buffer` package's TYPED_ARRAY_SUPPORT (@exodus/bytes refuses a polyfill).
+  const decompress = (interceptors as Record<string, ((o?: unknown) => unknown) | undefined>).decompress;
+  t("undici interceptors.decompress", () => [typeof decompress, typeof decompress?.({ preserveHeaders: true })]);
+  const agent = new EnvHttpProxyAgent() as unknown as { compose?: () => unknown };
+  t("undici EnvHttpProxyAgent compose", () => [typeof agent.compose, agent.compose?.() === agent, typeof (new Agent() as unknown as { compose?: unknown }).compose]);
+  t("Buffer.TYPED_ARRAY_SUPPORT", () => ["TYPED_ARRAY_SUPPORT" in Buffer, typeof SharedArrayBuffer]);
 }
