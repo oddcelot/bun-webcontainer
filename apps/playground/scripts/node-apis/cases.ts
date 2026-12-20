@@ -10,6 +10,7 @@ import { streamConsumersCases } from "./streamConsumers.ts";
 import { bun15Cases } from "./bun15.ts";
 import { utilDiffCases } from "./utilDiff.ts";
 import { small15Cases } from "./small15.ts";
+import { zipCases } from "./zip.ts";
 import module, { createRequire } from "node:module";
 
 export type Case = (label: string, f: () => unknown) => void;
@@ -44,4 +45,5 @@ export async function run(log: (line: string) => void) {
   await bun15Cases(t, log);
   utilDiffCases(t);
   await small15Cases(t);
+  await zipCases(t, log);
 }

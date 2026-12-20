@@ -6,6 +6,7 @@ import { brotliCompress, brotliDecompress, BROTLI_TRUNCATED, zstdCompress, zstdD
 import { brotliConstants, zstdConstants } from "./zlibConstants";
 import { codeError } from "./errors";
 import stream from "./stream";
+import zip from "./zip";
 
 type Data = string | ArrayBuffer | ArrayBufferView;
 type Options = { level?: number; memLevel?: number; dictionary?: Data; info?: boolean; finishFlush?: number; params?: Record<number, number> };
@@ -333,5 +334,7 @@ for (const kind of Object.keys(SYNC) as Kind[]) {
     return createStream(kind, opts);
   };
 }
+// Bun 1.5's ZIP archives: ZipEntry, ZipBuffer, ZipFile, createZipArchive(Sync), zipFiles, get/setMaxZipContentSize.
+Object.assign(zlib, zip);
 
 export default zlib;

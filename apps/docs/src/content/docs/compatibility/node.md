@@ -61,7 +61,7 @@ Built-ins import with or without the `node:` prefix. Labels are explained on the
 | `vm` | 🟡 Partial | `Script`, `createContext` and `runInContext` work, but a context is not a sandbox. [Details](#vm) |
 | `wasi` | 🟡 Partial | `WASI` runs wasm32-wasi (preview 1) programs over the project's files; no symlinks or sockets. [Details](#wasi) |
 | `worker_threads` | 🟡 Partial | `new Worker(file)` starts a thread with `postMessage`, `workerData` and `terminate()`; no `resourceLimits`. [Details](#worker_threads) |
-| `zlib` | 🟡 Partial | gzip, deflate, Brotli and zstd in sync, callback and stream APIs; compressed bytes can differ from Node's. [Details](#zlib) |
+| `zlib` | 🟡 Partial | gzip, deflate, Brotli and zstd in sync, callback and stream APIs, and Bun 1.5's ZIP archive API; compressed bytes can differ from Node's. [Details](#zlib) |
 
 Try a few of them:
 
@@ -397,7 +397,7 @@ Not supported: `SHARE_ENV` gives a copy, not a shared `env`; no `resourceLimits`
 
 ### `zlib`
 
-Works: gzip, deflate (zlib and raw), `unzip`, Brotli and zstd: sync, callback and stream APIs, `crc32`, `constants`.
+Works: gzip, deflate (zlib and raw), `unzip`, Brotli and zstd: sync, callback and stream APIs, `crc32`, `constants`, and the ZIP archive API of Bun 1.5 (`ZipFile`, `ZipBuffer`, `ZipEntry`, `createZipArchive`, `createZipArchiveSync`, `zipFiles`, `getMaxZipContentSize`, `setMaxZipContentSize`) on the project's files, with Bun's headers and errors.
 
 Differs from Node:
 
@@ -405,5 +405,4 @@ Differs from Node:
 - zstd reads only the compression level (`ZSTD_c_compressionLevel`) of its parameters, and writes no checksum or dictionary.
 - As in Bun 1.5, zstd decompression of empty or truncated input throws `Z_BUF_ERROR` ("unexpected end of file"); `Bun.zstdDecompress*` of empty input returns an empty buffer.
 - The compressed bytes can differ from Node's but decompress anywhere.
-
-Not supported: the zip archive API of Bun 1.5 (`ZipFile`, `ZipBuffer`, `ZipEntry`, `createZipArchive`, `zipFiles`).
+- ZIP archives: stored entries are byte for byte what Bun writes; deflated and zstd entries can compress to other bytes, which any reader reads. Encrypted and Deflate64 entries throw `ERR_ZIP_UNSUPPORTED_FEATURE`, and an archive of 65,535 entries or 4 GiB can be read but not written. `zipFiles` archives no symlinks (the project has none). The asynchronous methods do their work synchronously, and `contentIterator()` decompresses an entry before its first chunk.
