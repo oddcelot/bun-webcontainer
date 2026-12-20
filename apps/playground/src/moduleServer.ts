@@ -5,6 +5,7 @@ import bunWrap from "./bunWrap.js?raw";
 import { loadTranspiler, type Resolver } from "./transpiler";
 import { restoreContextMapped } from "./asyncAwait";
 import { transpileCached } from "./transpileCache";
+import { FLAGS } from "./transpiler/options";
 import { instrumenting } from "./debugSession";
 import { counterName, fileId, isCovered, isTestName, type CoverageOptions } from "./coverage/options";
 import { tsconfigFor } from "./tsconfig";
@@ -539,6 +540,25 @@ const syncEsm = new Map<string, { names: Promise<string[] | null>; settle: (name
 const servedEsm = new Set<string>();
 /** Modules `mock.module` replaced in the worker (worker/node/module.ts mockModule), by path: their export names. */
 const mocks = new Map<string, string[]>();
+/**
+ * Mocks whose exports the worker is still making (an async factory, `importOriginal`, automocking): serving the
+ * module waits for their names (null: the factory threw, see mockedModule).
+ */
+const pendingMocks = new Map<string, { names: Promise<string[] | null>; settle: (names: string[] | null) => void }>();
+/** Mocks whose factory threw: the module throws what it threw. */
+const failedMocks = new Set<string>();
+/** The stand-ins served for mocked modules, by path: their export names. A later mock of the module that fits in them sets their bindings. */
+const standIns = new Map<string, string[]>();
+/** Whether mock exports `names` can go where the module is served already: in its stand-in, if they fit. */
+function fitsStandIn(key: string, names: string[]): boolean {
+  if (!servedEsm.has(key)) return true;
+  const served = standIns.get(key);
+  return !!served && names.every((n) => served.includes(n));
+}
+/** The `bun test` files and preloads of each worker's run: transpiled as Bun's test entry points (their mocks hoisted), the value their flags. */
+const testEntries = new Map<string, number>();
+/** `__actual/<path>`: the module itself, though mocked (`importOriginal`, `vi.importActual`; worker/node/module.ts). */
+export const ACTUAL_PREFIX = "__actual/";
 
 /** The key of `path` as `worker` (the service worker's client id of the Worker that asked; "" if it didn't say) has it. */
 const at = (worker: string, path: string) => `${worker}\n${path}`;
@@ -548,19 +568,63 @@ export function resetSyncEsm() {
   syncEsm.clear();
   servedEsm.clear();
   mocks.clear();
+  pendingMocks.clear();
+  failedMocks.clear();
+  standIns.clear();
+  testEntries.clear();
   plugins = pluginToken = undefined;
   pluginWorkers.clear();
 }
 
 /** The worker's synchronous requests about the ES modules it runs itself: `claim/<path>`, `done/<names>/<path>`, `fail/<path>`. */
 function syncEsmRequest(req: string, worker: string): ModuleResponse {
-  const [, what, rest] = /^(claim|done|fail|mock|plugins)\/(.*)$/.exec(req) ?? [];
-  // `mock/<names>/<path>`: refused once the module has been served (it is, or is being, imported).
+  const [, what, rest] = /^(claim|done|fail|mock|mockwait|mockfail|unmock|mockreset|tests|plugins)\/(.*)$/.exec(req) ?? [];
+  // `mock/<names>/<path>`: refused once the module has been served (it is, or is being, imported), unless the worker
+  // announced it (`mockwait`) and has its exports now.
   if (what === "mock") {
     const slash = rest.indexOf("/");
-    const path = norm(rest.slice(slash + 1));
-    if (servedEsm.has(at(worker, path))) return { status: 409, body: "" };
-    mocks.set(at(worker, path), JSON.parse(decodeURIComponent(rest.slice(0, slash))) as string[]);
+    const key = at(worker, norm(rest.slice(slash + 1)));
+    const names = JSON.parse(decodeURIComponent(rest.slice(0, slash))) as string[];
+    const pending = pendingMocks.get(key);
+    if (!fitsStandIn(key, names)) return { status: 409, body: "" };
+    mocks.set(key, names);
+    failedMocks.delete(key);
+    pendingMocks.delete(key);
+    pending?.settle(names);
+    return { status: 200, body: "" };
+  }
+  // `mockwait/<path>`: a mock whose exports are on the way (`mock/` or `mockfail/` follows); imports wait for them.
+  if (what === "mockwait") {
+    const key = at(worker, norm(rest));
+    if (servedEsm.has(key) && !standIns.has(key)) return { status: 409, body: "" };
+    let settle!: (names: string[] | null) => void;
+    const names = new Promise<string[] | null>((r) => (settle = r));
+    pendingMocks.get(key)?.settle(null);
+    pendingMocks.set(key, { names, settle });
+    return { status: 200, body: "" };
+  }
+  if (what === "mockfail" || what === "unmock") {
+    const key = at(worker, norm(rest));
+    mocks.delete(key);
+    if (what === "mockfail") failedMocks.add(key);
+    else failedMocks.delete(key);
+    pendingMocks.get(key)?.settle(what === "mockfail" ? null : []);
+    pendingMocks.delete(key);
+    return { status: 200, body: "" };
+  }
+  // `mockreset/`: a test file ended; its mocks don't apply to the next one (Bun 1.5).
+  if (what === "mockreset") {
+    const prefix = at(worker, "");
+    for (const map of [mocks, pendingMocks] as Map<string, unknown>[]) for (const k of [...map.keys()]) if (k.startsWith(prefix)) map.delete(k);
+    for (const k of [...failedMocks]) if (k.startsWith(prefix)) failedMocks.delete(k);
+    return { status: 200, body: "" };
+  }
+  // `tests/<{ files, vitest }>`: the run's test files and preloads (bunfig.toml's `[test] globals = "vitest"`: `vitest`).
+  if (what === "tests") {
+    const { files, vitest } = JSON.parse(decodeURIComponent(rest)) as { files: string[]; vitest?: boolean };
+    const prefix = at(worker, "");
+    for (const k of [...testEntries.keys()]) if (k.startsWith(prefix)) testEntries.delete(k);
+    for (const f of files) testEntries.set(at(worker, norm(f)), FLAGS.TEST_ENTRY | (vitest ? FLAGS.VITEST_GLOBALS : 0));
     return { status: 200, body: "" };
   }
   // `plugins/<filters>`: the worker's runtime plugins now (worker/plugins.ts), before it imports anything else.
@@ -589,12 +653,16 @@ function syncEsmRequest(req: string, worker: string): ModuleResponse {
   return { status: 404, body: "" };
 }
 
-/** In place of a module `mock.module` replaced: the exports of what the worker holds for it (`globalThis.__bunMock`). */
+/**
+ * In place of a module `mock.module` replaced: the exports of what the worker holds for it, as live bindings
+ * (`globalThis.__bunMockBind`), which a later mock of the module sets again, and the end of a test file to the original's.
+ */
 function mockedModule(path: string, names: string[]): string {
   const q = JSON.stringify;
-  const named = names.filter((n) => n !== "default");
-  return `const __m = globalThis.__bunMock(${q(path)});
-${names.includes("default") ? "export default __m.default;\n" : ""}${named.length ? `export const { ${named.join(", ")} } = __m;` : ""}`;
+  const locals = names.map((n, i) => (n === "default" ? "__d" : `__b${i}`));
+  return `let ${["__d", ...locals.filter((l) => l !== "__d")].join(", ")};
+globalThis.__bunMockBind(${q(path)}, (__m) => { ${names.map((n, i) => `${locals[i]} = __m[${q(n)}];`).join(" ")} });
+${names.length ? `export { ${names.map((n, i) => `${locals[i]} as ${q(n)}`).join(", ")} };` : ""}`;
 }
 
 /** In place of an ES module the worker ran itself: that instance's exports (their values when imported, not live). */
@@ -693,11 +761,19 @@ async function serveModuleOnce(vfs: VFS, rawPath: string, onError: (msg: string)
   // `__entry/<path>`: the program the worker runs, whose extension can make it CommonJS or an ES module (moduleKindOf).
   const entry = path.startsWith(ENTRY_PREFIX);
   if (entry) path = path.slice(ENTRY_PREFIX.length);
+  const actual = target === "bun" && path.startsWith(ACTUAL_PREFIX);
+  if (actual) path = path.slice(ACTUAL_PREFIX.length);
   await loadResolver(vfs);
-  const mocked = target === "bun" && !plugin ? mocks.get(at(worker, path)) : undefined;
-  if (mocked) {
-    servedEsm.add(at(worker, path));
-    return { status: 200, body: mockedModule(path, mocked) };
+  if (target === "bun" && !plugin && !actual) {
+    const key = at(worker, path);
+    await pendingMocks.get(key)?.names;
+    if (failedMocks.has(key)) return { status: 200, body: `throw globalThis.__bunMockError(${JSON.stringify(path)});` };
+    const mocked = mocks.get(key);
+    if (mocked) {
+      servedEsm.add(key);
+      standIns.set(key, mocked);
+      return { status: 200, body: mockedModule(path, mocked) };
+    }
   }
   if (path.startsWith("__node/")) {
     if (target === "bun") servedEsm.add(at(worker, path));
@@ -743,14 +819,16 @@ async function serveModuleOnce(vfs: VFS, rawPath: string, onError: (msg: string)
     const debug = target === "bun" && !plugin && instrumenting() && !/(^|\/)node_modules\//.test(path);
     // In a coverage run, the project's files count what runs (coverage/instrument.ts).
     const cover = covering(path, target, debug, plugin);
-    let [plain, mappings, table] = (await transpileCached(src, path, tsconfigFor(vfs, path), resolver(vfs, plugin?.dir ?? dirname(path), target === "bun" ? (plugin?.importer ?? "/" + path) : undefined), target === "bun", target === "bun", debug, cover)).split("\0");
+    // A `bun test` file or preload: Bun's test entry point (worker/node/module.ts testEntries).
+    const test = target === "bun" && !plugin && !actual ? (testEntries.get(at(worker, path)) ?? 0) : 0;
+    let [plain, mappings, table] = (await transpileCached(src, path, tsconfigFor(vfs, path), resolver(vfs, plugin?.dir ?? dirname(path), target === "bun" ? (plugin?.importer ?? "/" + path) : undefined), target === "bun", target === "bun", debug, cover, test)).split("\0");
     const counted = cover && mappings !== undefined ? await coverModule(plain, mappings, plugin?.importer ?? `/${path}`, false) : undefined;
     if (counted) ({ code: plain, mappings } = counted);
     // In the worker, each `await` keeps the AsyncLocalStorage context (asyncAwait.ts).
     const restored = target === "bun" ? restoreContextMapped(plain) : { code: plain, inserts: new Map<number, [number, number][]>() };
     const transpiled = restored.code;
     let code = transpiled;
-    if (target === "bun") {
+    if (target === "bun" && !actual) {
       const sync = plugin ? undefined : syncEsm.get(at(worker, path));
       const names = sync && (await sync.names);
       if (names) return { status: 200, body: syncEsmModule(path, names) };
@@ -772,6 +850,12 @@ async function serveModuleOnce(vfs: VFS, rawPath: string, onError: (msg: string)
       // A runtime plugin's module: its namespace by its key, for later imports of it from elsewhere (servePlugin).
       body += `\nimport * as __bwcSelf from ${JSON.stringify(plugin.url)};\nglobalThis.__pluginLoaded?.(${JSON.stringify(plugin.key)}, __bwcSelf);`;
       // In a coverage run, its counters' registration first (see below).
+      if (counted) body = `import ${JSON.stringify(`data:text/javascript,${encodeURIComponent(counted.register)}`)};${body}`;
+      if (mappings !== undefined) body += inlineSourceMap(path, shiftFirstColumn(insertColumns(mappings, restored.inserts), firstLineLength(body) - firstLineLength(transpiled)));
+    } else if (actual) {
+      // The original of a mock: not the module imports and require() get, so it registers as the original only
+      // (for `jest.requireActual`), with its counters in a coverage run.
+      body += `\nimport * as __bwcSelf from ${JSON.stringify(`${VFS_ROOT}${ACTUAL_PREFIX}${path}`)};\nglobalThis.__esmActualLoaded?.(${JSON.stringify(path)}, __bwcSelf);`;
       if (counted) body = `import ${JSON.stringify(`data:text/javascript,${encodeURIComponent(counted.register)}`)};${body}`;
       if (mappings !== undefined) body += inlineSourceMap(path, shiftFirstColumn(insertColumns(mappings, restored.inserts), firstLineLength(body) - firstLineLength(transpiled)));
     } else if (target === "bun") {

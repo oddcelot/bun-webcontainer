@@ -19,6 +19,10 @@ export const FLAGS = {
   TARGET_BUN: 65536,
   /** The step debugger's probes (src/debug.rs); the output ends in a NUL and their table. */
   DEBUG: 131072,
+  /** A `bun test` file or preload: top-level `vi.mock`/`jest.mock`/`vi.hoisted` hoisted above its imports (src/lib.rs). */
+  TEST_ENTRY: 262144,
+  /** With TEST_ENTRY: bunfig.toml's `[test] globals = "vitest"`. */
+  VITEST_GLOBALS: 524288,
 } as const;
 
 /** transpile-wasm's loader numbers (`Loader::from_u32`), by `Bun.Transpiler` loader name. */

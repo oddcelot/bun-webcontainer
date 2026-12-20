@@ -4,6 +4,7 @@ import { dedent, serialize, SnapshotFile, withMatchers, type SnapshotCounts, typ
 import { bunInspect, formatLog } from "../inspect";
 import { inspect, isDeepStrictEqual } from "./util";
 import type { TestOptions } from "../../testArgs";
+import type { MockHost } from "./module";
 
 // `bun:test`: a compact Jest-style runner. Files register suites while they load; `runTestFiles` loads each file in
 // turn, runs what it registered and reports in the style of `bun test`. Coverage is worker/coverage.ts; not supported: --watch.
@@ -15,9 +16,9 @@ type Case = { kind: "case"; name: string; fn: Fn; body: boolean; mode: Mode; tim
 type Flags = { mode: Mode; failing: boolean; vitest: boolean };
 type Suite = { kind: "suite"; name: string; parent?: Suite; items: (Suite | Case)[]; mode: Mode; hooks: Record<Hook, Fn[]> };
 type Mode = "run" | "skip" | "todo" | "only";
-type Hook = "beforeAll" | "beforeEach" | "afterEach" | "afterAll";
+type Hook = "beforeAll" | "beforeEach" | "afterEach" | "afterAll" | "aroundEach" | "aroundAll";
 
-const newSuite = (name: string, parent?: Suite, mode: Mode = "run"): Suite => ({ kind: "suite", name, parent, items: [], mode, hooks: { beforeAll: [], beforeEach: [], afterEach: [], afterAll: [] } });
+const newSuite = (name: string, parent?: Suite, mode: Mode = "run"): Suite => ({ kind: "suite", name, parent, items: [], mode, hooks: { beforeAll: [], beforeEach: [], afterEach: [], afterAll: [], aroundEach: [], aroundAll: [] } });
 
 let root = newSuite("");
 let current = root;
@@ -941,14 +942,205 @@ function callerPath(): string {
   }
   return "/";
 }
+/** worker/node/module.ts's side of module mocks. */
+function mockHost(): MockHost {
+  const host = (globalThis as { __bwcMocks?: MockHost }).__bwcMocks;
+  if (!host) throw new Error("mock.module() is not supported here");
+  return host;
+}
+
 /** `mock.module(specifier, factory)`: imports of the module that follow (and requires) get what the factory returns. */
-mock.module = (spec: string, factory: () => object) => {
-  const g = globalThis as { __mockModule?: (spec: string, from: string, exports: object) => void };
-  if (!g.__mockModule) throw new Error("mock.module() is not supported here");
-  g.__mockModule(spec, callerPath(), factory());
+mock.module = (spec: string, factory: () => object) => mockWith(spec, factory, callerPath());
+
+/**
+ * `vi.mock`/`jest.mock` (hoisted above the imports of a test file, see moduleServer.ts testEntries) and `vi.doMock`:
+ * the factory's exports (it gets `importOriginal`), the module's own functions as spies (`{ spy: true }`), its
+ * `__mocks__` file, or else the module automocked. The factory runs now, not on the first import as in Bun.
+ */
+function mockWith(spec: string, factory: unknown, from: string) {
+  const host = mockHost();
+  // Started after `host.mock` has marked the module mocked, so it is the original that loads.
+  const later = <T>(fn: () => T | PromiseLike<T>) => Promise.resolve().then(fn);
+  if (typeof factory === "function") {
+    let exports: object | PromiseLike<object>;
+    try {
+      exports = (factory as (importOriginal: () => Promise<object>) => object)(() => later(() => host.importActual(spec, from)));
+    } catch (e) {
+      exports = Promise.reject(e);
+    }
+    return host.mock(spec, from, exports);
+  }
+  if (isObject(factory) && (factory as { spy?: unknown }).spy) return host.mock(spec, from, later(() => host.importActual(spec, from)).then((m) => spyObject(m)));
+  const manual = host.manualMock(spec, from);
+  host.mock(spec, from, later(() => (manual ? host.importFile(manual) : host.importActual(spec, from).then((m) => automock(m) as object))));
+}
+
+const PLAIN_FUNCTION_KEYS = new Set(["length", "name", "prototype", "caller", "arguments"]);
+const isClass = (f: Function) => /^class\b/.test(Function.prototype.toString.call(f));
+
+/**
+ * Jest's automock (Bun 1.5's for `jest.mock(path)` without a factory, `createMockFromModule`, `vi.mockObject`):
+ * functions become mocks that return undefined (a class's methods too), objects are copied so, arrays are empty, and
+ * other values stay.
+ */
+function automock(value: unknown, seen = new Map<object, unknown>()): unknown {
+  if (typeof value === "function") {
+    if (seen.has(value)) return seen.get(value);
+    const m = mock();
+    seen.set(value, m);
+    const proto = (value as { prototype?: object }).prototype;
+    if (proto) {
+      const methods: Record<string, unknown> = {};
+      for (let p: object | null = proto; p && p !== Object.prototype && p !== Function.prototype; p = Object.getPrototypeOf(p)) {
+        for (const k of Object.getOwnPropertyNames(p)) {
+          if (k === "constructor" || k in methods) continue;
+          const d = Object.getOwnPropertyDescriptor(p, k);
+          if (typeof d?.value === "function") methods[k] = mock();
+        }
+      }
+      m.prototype = Object.assign(Object.create(Object.prototype), methods, { constructor: m });
+    }
+    for (const k of Object.getOwnPropertyNames(value)) {
+      if (PLAIN_FUNCTION_KEYS.has(k) || k in m) continue;
+      const d = Object.getOwnPropertyDescriptor(value, k);
+      if (d && "value" in d) (m as Record<string, unknown>)[k] = automock(d.value, seen);
+    }
+    return m;
+  }
+  if (Array.isArray(value)) return [];
+  if (isObject(value)) {
+    if (seen.has(value)) return seen.get(value);
+    const out: Record<string, unknown> = {};
+    seen.set(value, out);
+    for (const k of Object.keys(value)) out[k] = automock((value as Record<string, unknown>)[k], seen);
+    return out;
+  }
+  return value;
+}
+
+/** `{ spy: true }`: the module's functions (in its objects too) as mocks that call them. Classes stay as they are. */
+function spyObject(value: object, seen = new Map<object, object>()): object {
+  if (seen.has(value)) return seen.get(value)!;
+  const out: Record<string, unknown> = {};
+  seen.set(value, out);
+  for (const k of Object.keys(value)) {
+    const v = (value as Record<string, unknown>)[k];
+    if (typeof v === "function" && !isClass(v)) out[k] = mock(v as (...a: unknown[]) => unknown);
+    else if (isObject(v) && !Array.isArray(v)) out[k] = spyObject(v, seen);
+    else out[k] = v;
+  }
+  return out;
+}
+
+/** `vi.stubEnv`, `vi.stubGlobal`: what was there first, put back by `unstubAll*` (and at the end of a test file). */
+const stubbedEnv = new Map<string, string | undefined>();
+const stubbedGlobals = new Map<PropertyKey, PropertyDescriptor | undefined>();
+const env = () => (globalThis as unknown as { process: { env: Record<string, string | undefined> } }).process.env;
+function unstubAllEnvs() {
+  const e = env();
+  for (const [k, v] of stubbedEnv) if (v === undefined) delete e[k];
+  else e[k] = v;
+  stubbedEnv.clear();
+}
+function unstubAllGlobals() {
+  const g = globalThis as Record<PropertyKey, unknown>;
+  for (const [k, d] of stubbedGlobals) if (d) Object.defineProperty(g, k, d);
+  else delete g[k];
+  stubbedGlobals.clear();
+}
+
+/** `vi.waitFor`: calls `cb` until it doesn't throw (or reject), every `interval` ms, for up to `timeout` ms. */
+async function waitFor<T>(cb: () => T | Promise<T>, opts: number | { timeout?: number; interval?: number } = {}): Promise<T> {
+  const { timeout = 1000, interval = 50 } = typeof opts === "number" ? { timeout: opts } : opts;
+  const end = performance.now() + timeout;
+  for (;;) {
+    try {
+      return await cb();
+    } catch (e) {
+      if (performance.now() + interval > end) throw e;
+    }
+    await new Promise((r) => real.setTimeout(r, interval));
+  }
+}
+/** `vi.waitUntil`: calls `cb` until it returns something truthy, which it returns; Vitest's error after `timeout` ms. */
+async function waitUntil<T>(cb: () => T | Promise<T>, opts: number | { timeout?: number; interval?: number } = {}): Promise<T> {
+  const { timeout = 1000, interval = 50 } = typeof opts === "number" ? { timeout: opts } : opts;
+  const end = performance.now() + timeout;
+  for (;;) {
+    const v = await cb();
+    if (v) return v;
+    if (performance.now() + interval > end) throw new Error("Timed out in waitUntil!");
+    await new Promise((r) => real.setTimeout(r, interval));
+  }
+}
+
+/** What `vi` and `jest` share (Bun 1.5): mocks, module mocks, fake timers. */
+const mockApi = {
+  fn: mock,
+  spyOn,
+  mock: (spec: string, factory?: unknown) => mockWith(spec, factory, callerPath()),
+  doMock: (spec: string, factory?: unknown) => mockWith(spec, factory, callerPath()),
+  unmock: (spec: string) => mockHost().unmock(spec, callerPath()),
+  mocked: <T>(v: T) => v,
+  /** Bun evaluates modules again after it; here they stay as they are. */
+  resetModules() {
+    return this;
+  },
+  ...mockHelpers,
+  ...fakeTimers,
 };
-const jest = { fn: mock, spyOn, mock: mock.module, ...mockHelpers, ...fakeTimers };
-const vi = { fn: mock, spyOn, mock: mock.module, ...mockHelpers, ...fakeTimers };
+const jest = {
+  ...mockApi,
+  dontMock: (spec: string) => mockHost().unmock(spec, callerPath()),
+  requireActual: (spec: string) => mockHost().requireActual(spec, callerPath()),
+  requireMock(spec: string) {
+    const host = mockHost();
+    const from = callerPath();
+    const mocked = (globalThis as { __bunMock?: (path: string) => object | undefined }).__bunMock?.(host.path(spec, from));
+    return mocked ?? automock(host.requireActual(spec, from));
+  },
+  createMockFromModule: (spec: string) => automock(mockHost().requireActual(spec, callerPath())),
+};
+const vi = {
+  ...mockApi,
+  doUnmock: (spec: string) => mockHost().unmock(spec, callerPath()),
+  hoisted: <T>(fn: () => T) => fn(),
+  importActual: (spec: string) => mockHost().importActual(spec, callerPath()),
+  async importMock(spec: string) {
+    const host = mockHost();
+    const from = callerPath();
+    const path = host.path(spec, from);
+    return host.isMocked(path) ? host.importFile(path) : automock(await host.importActual(spec, from));
+  },
+  mockObject: (obj: object, opts?: { spy?: boolean }) => (opts?.spy ? spyObject(obj) : automock(obj)),
+  stubEnv(name: string, value: string | undefined) {
+    const e = env();
+    if (!stubbedEnv.has(name)) stubbedEnv.set(name, e[name]);
+    if (value === undefined) delete e[name];
+    else e[name] = String(value);
+    return this;
+  },
+  unstubAllEnvs() {
+    unstubAllEnvs();
+    return this;
+  },
+  stubGlobal(name: PropertyKey, value: unknown) {
+    const g = globalThis as Record<PropertyKey, unknown>;
+    if (!stubbedGlobals.has(name)) stubbedGlobals.set(name, Object.getOwnPropertyDescriptor(g, name));
+    Object.defineProperty(g, name, { value, writable: true, configurable: true, enumerable: true });
+    return this;
+  },
+  unstubAllGlobals() {
+    unstubAllGlobals();
+    return this;
+  },
+  waitFor,
+  waitUntil,
+  dynamicImportSettled: () => new Promise<void>((r) => void real.setTimeout(r, 0)),
+  /** Bun takes these for Vitest's sake; none of the options changes a run. */
+  setConfig() {},
+  resetConfig() {},
+};
 
 // ---- registration ----
 
@@ -1225,16 +1417,54 @@ async function runSuite(s: Suite, only: boolean, skipAll: boolean, allHooks: boo
     }
     return true;
   };
-  if (await hooks(s.hooks.beforeAll))
-    for (const item of s.items) {
-      if (item.kind === "suite") {
-        await runSuite(item, only, skipAll || s.mode === "skip" || item.mode === "skip", allHooks);
-        continue;
+  const inner = async () => {
+    if (await hooks(s.hooks.beforeAll))
+      for (const item of s.items) {
+        if (item.kind === "suite") {
+          await runSuite(item, only, skipAll || s.mode === "skip" || item.mode === "skip", allHooks);
+          continue;
+        }
+        await runCase(s, item, ancestors, fate(s, item, only, skipAll), label(item));
       }
-      await runCase(s, item, ancestors, fate(s, item, only, skipAll), label(item));
-    }
-  await hooks(s.hooks.afterAll);
-  if (teardowns.length) await hooks(teardowns.splice(0));
+    await hooks(s.hooks.afterAll);
+    if (teardowns.length) await hooks(teardowns.splice(0));
+  };
+  // Its `aroundAll` hooks around all of that, unless none of its tests runs.
+  if (!useHooks || inactive) return inner();
+  await around(s.hooks.aroundAll, inner, (e) => {
+    report.error(`${failure(e)}\n${listed("fail", `\x1b[31m✗\x1b[0m\x1b[31m ${hookLabel}\x1b[0m`)}`);
+    countFailure();
+  }, "aroundAll");
+}
+
+/** What a hook of Bun 1.5's `aroundEach`/`aroundAll` did wrong, named as Bun's errors are. */
+class AroundHookError extends Error {
+  constructor(name: string, message: string) {
+    super(message);
+    this.name = name;
+  }
+}
+
+/**
+ * Runs `inner` inside `hooks` (`aroundEach`'s or `aroundAll`'s, the first outermost); each gets the function that runs
+ * the rest (and `context`). A hook that throws, never calls it or calls it twice goes to `fail`.
+ */
+async function around(hooks: Fn[], inner: () => Promise<void>, fail: (e: unknown) => void, kind: "aroundEach" | "aroundAll", context?: unknown): Promise<void> {
+  const [hook, ...rest] = hooks;
+  if (!hook) return inner();
+  const run = kind === "aroundEach" ? "runTest" : "runSuite";
+  let ran: Promise<void> | undefined;
+  const next = () => {
+    if (ran) return Promise.reject(new AroundHookError("AroundHookMultipleCallsError", `The \`${run}()\` callback was called multiple times in the \`${kind}\` hook. The callback can only be called once per hook.`));
+    return (ran = around(rest, inner, fail, kind, context));
+  };
+  try {
+    await (hook as (run: () => Promise<void>, context?: unknown) => unknown)(next, context);
+  } catch (e) {
+    fail(e);
+  }
+  if (!ran) fail(new AroundHookError("AroundHookSetupError", `The \`${run}()\` callback was not called in the \`${kind}\` hook. Make sure to call \`${run}()\` to run the ${kind === "aroundEach" ? "test" : "suite"}.`));
+  else await ran;
 }
 
 /** One test of `s` (`ancestors`: the suites it is in, outermost first), with its `beforeEach`/`afterEach` hooks. */
@@ -1271,51 +1501,55 @@ const todoRun = item.mode === "todo" || s.mode === "todo";
     const v = await call(h, defaultTimeout, { context });
     if (typeof v === "function") teardowns.unshift(v as Fn);
   };
-  finishing = [];
-  pendingChecks = [];
-  if (item.vitest) clearAllMocks();
-  // As in Bun: a `beforeEach` that throws skips the rest of them and the test, not the `afterEach` hooks; an
-  // `afterEach` that throws skips the ones after it.
-  try {
-    for (const a of ancestors) for (const h of a.hooks.beforeEach) await runHook(h);
-  } catch (e) {
-    fail(e);
-  }
-  if (!failed) {
+  // `aroundEach` hooks (outer suites' first) around the rest: the `beforeEach` hooks, the test, what runs after it.
+  const inner = async () => {
+    finishing = [];
+    pendingChecks = [];
+    if (item.vitest) clearAllMocks();
+    // As in Bun: a `beforeEach` that throws skips the rest of them and the test, not the `afterEach` hooks; an
+    // `afterEach` that throws skips the ones after it.
     try {
-      await call(item.fn, item.timeout, item.vitest ? { context, failing: item.failing } : { failing: item.failing });
-      // The matchers' promises it didn't await (an async function's `toThrow`).
-      for (const p of pendingChecks.splice(0)) {
-        const r = (await p) as { failed: unknown } | undefined;
-        if (r) throw r.failed;
-      }
-      if (expectedAssertions !== undefined && testAssertions !== expectedAssertions) {
-        throw new AssertionError(`expected ${expectedAssertions} assertion${expectedAssertions === 1 ? "" : "s"}, but test ended with ${testAssertions} assertion${testAssertions === 1 ? "" : "s"}`);
-      }
-      if (needAssertions && testAssertions === 0) throw new AssertionError("received 0 assertions, but expected at least one assertion to be called");
-    } catch (e) {
-      // `ctx.skip()`: skipped, not failed. `.failing`: the test is meant to throw; the afterEach hooks run all the same.
-      if (e === SKIP) {
-        /* counted by runningMark */
-      } else if (item.failing) threw = true;
-      else fail(e);
-    }
-  }
-  try {
-    for (const a of [...ancestors].reverse()) for (const h of a.hooks.afterEach) await runHook(h);
-  } catch (e) {
-    fail(e);
-  }
-  // Then the teardowns, then `onTestFinished` (and, if it failed, `onTestFailed`) callbacks, last first.
-  const after = [...teardowns, ...(finishing ?? []).reverse().filter((f) => !f.failedOnly || failed).map((f) => f.fn)];
-  finishing = undefined;
-  for (const fn of after) {
-    try {
-      await call(fn, defaultTimeout);
+      for (const a of ancestors) for (const h of a.hooks.beforeEach) await runHook(h);
     } catch (e) {
       fail(e);
     }
-  }
+    if (!failed) {
+      try {
+        await call(item.fn, item.timeout, item.vitest ? { context, failing: item.failing } : { failing: item.failing });
+        // The matchers' promises it didn't await (an async function's `toThrow`).
+        for (const p of pendingChecks.splice(0)) {
+          const r = (await p) as { failed: unknown } | undefined;
+          if (r) throw r.failed;
+        }
+        if (expectedAssertions !== undefined && testAssertions !== expectedAssertions) {
+          throw new AssertionError(`expected ${expectedAssertions} assertion${expectedAssertions === 1 ? "" : "s"}, but test ended with ${testAssertions} assertion${testAssertions === 1 ? "" : "s"}`);
+        }
+        if (needAssertions && testAssertions === 0) throw new AssertionError("received 0 assertions, but expected at least one assertion to be called");
+      } catch (e) {
+        // `ctx.skip()`: skipped, not failed. `.failing`: the test is meant to throw; the afterEach hooks run all the same.
+        if (e === SKIP) {
+          /* counted by runningMark */
+        } else if (item.failing) threw = true;
+        else fail(e);
+      }
+    }
+    try {
+      for (const a of [...ancestors].reverse()) for (const h of a.hooks.afterEach) await runHook(h);
+    } catch (e) {
+      fail(e);
+    }
+    // Then the teardowns, then `onTestFinished` (and, if it failed, `onTestFailed`) callbacks, last first.
+    const after = [...teardowns, ...(finishing ?? []).reverse().filter((f) => !f.failedOnly || failed).map((f) => f.fn)];
+    finishing = undefined;
+    for (const fn of after) {
+      try {
+        await call(fn, defaultTimeout);
+      } catch (e) {
+        fail(e);
+      }
+    }
+  };
+  await around(ancestors.flatMap((a) => a.hooks.aroundEach), inner, fail, "aroundEach", context);
   const time = dim(`[${ms(performance.now() - t0)}]`);
   const mark = runningMark;
   runningMark = undefined;
@@ -1403,6 +1637,8 @@ export async function runTestFiles(
   } catch {
     /* a bunfig.toml that doesn't parse: preload reported it */
   }
+  // The page transpiles these as Bun's test entry points: their top-level `vi.mock`s go above their imports.
+  (globalThis as { __bwcMocks?: MockHost }).__bwcMocks?.tests([...files, ...preloads], vitestGlobals);
   const globalHook = (hook: "beforeAll" | "afterAll") =>
     (async () => {
       for (const h of global.hooks[hook]) await call(h, defaultTimeout);
@@ -1428,7 +1664,11 @@ export async function runTestFiles(
               for (const p of preloads.splice(0)) await load(p);
             }
             root = current = newSuite("", global);
+            const host = (globalThis as { __bwcMocks?: MockHost }).__bwcMocks;
+            await host?.prepare(file);
             await load(file);
+            // Its async mock factories have finished before its tests run (a module served already doesn't wait).
+            await host?.settled();
           } catch (e) {
             report.error(`${failure(e)}\n\x1b[31m✗\x1b[0m\x1b[31m ${file}\x1b[0m`);
             results.push({ file, failed: 1 });
@@ -1439,6 +1679,7 @@ export async function runTestFiles(
         }
         await runSuite(root, runOpts.only || hasOnly(root), false, !hasOnly(root) && !runOpts.namePattern);
       }
+      await endOfFile();
       // (A file that didn't load leaves its snapshot file as it is.)
       if (results.at(-1)?.file === file) continue;
       snapshots.flush();
@@ -1492,6 +1733,18 @@ export async function runTestFiles(
   return { failed: totals.fail + unhandledErrors, results, ...(coverageFailed && { coverageFailed }) };
 }
 
+/**
+ * What a test file leaves behind ends with it (Bun 1.5): its fake timers, spies, stubbed variables and globals, and
+ * module mocks. (A module it imported stays loaded: the browser can't evaluate one again.)
+ */
+async function endOfFile() {
+  resetFakeTimers();
+  mockHelpers.restoreAllMocks();
+  unstubAllEnvs();
+  unstubAllGlobals();
+  await (globalThis as { __bwcMocks?: MockHost }).__bwcMocks?.reset();
+}
+
 /** `bun:test` (and `"@jest/globals"`). */
 const bunTest = {
   describe,
@@ -1512,6 +1765,8 @@ const bunTest = {
   beforeEach: hook("beforeEach"),
   afterEach: hook("afterEach"),
   afterAll: hook("afterAll"),
+  aroundEach: hook("aroundEach"),
+  aroundAll: hook("aroundAll"),
   setDefaultTimeout: (t: number) => void (defaultTimeout = t),
 };
 export default bunTest;
@@ -1547,7 +1802,7 @@ export const vitestModule = {
 };
 
 /** The names `bun test` gives test files without an import, by the module they come from (bun/src/js_parser Jest::GLOBALS). */
-const GLOBALS = ["test", "it", "describe", "expect", "expectTypeOf", "beforeAll", "beforeEach", "afterEach", "afterAll", "onTestFinished"];
+const GLOBALS = ["test", "it", "describe", "expect", "expectTypeOf", "beforeAll", "beforeEach", "afterEach", "afterAll", "onTestFinished", "aroundEach", "aroundAll"];
 const BUN_ONLY = ["jest", "vi", "xit", "xtest", "xdescribe"];
 const VITEST_ONLY = ["vi", "suite", "vitest", "onTestFailed", "assertType"];
 /** A file that imports `"vitest"` gets its globals (as Bun's transpiler picks them per file). */

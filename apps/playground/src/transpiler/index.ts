@@ -147,10 +147,11 @@ const dec = new TextDecoder();
  * modules for its runtime. With `sourceMap`, the JS is followed by a NUL and its source map's `mappings` (see
  * src/sourceMap.ts). With `debug`, instrumented for the step debugger, then a NUL and the probe table (debugProtocol.ts).
  * With `keepDeadCode`, unused expressions stay, as Bun keeps them in a `bun test --coverage` run (coverage/instrument.ts).
+ * `test`: FLAGS.TEST_ENTRY (and VITEST_GLOBALS) for a `bun test` file or preload, else 0.
  */
-export async function transpile(source: string, path: string, tsconfig: TsconfigFlags = {}, resolve?: Resolver, metaRequire = false, sourceMap = false, debug = false, keepDeadCode = false): Promise<string> {
+export async function transpile(source: string, path: string, tsconfig: TsconfigFlags = {}, resolve?: Resolver, metaRequire = false, sourceMap = false, debug = false, keepDeadCode = false, test = 0): Promise<string> {
   const w = await (ready ??= load());
-  const flags = tsFlags(tsconfig) | (metaRequire ? IMPORT_META_REQUIRE : 0) | (sourceMap ? SOURCE_MAP : 0) | (debug ? DEBUG : 0) | (keepDeadCode ? NO_DEAD_CODE_ELIMINATION : 0);
+  const flags = tsFlags(tsconfig) | (metaRequire ? IMPORT_META_REQUIRE : 0) | (sourceMap ? SOURCE_MAP : 0) | (debug ? DEBUG : 0) | (keepDeadCode ? NO_DEAD_CODE_ELIMINATION : 0) | test;
   const loader = loaderOf(path);
   current = resolve;
   resolveError = undefined;
