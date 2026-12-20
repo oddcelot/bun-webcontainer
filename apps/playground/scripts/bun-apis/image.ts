@@ -342,7 +342,7 @@ export async function image(log: Log) {
   });
   await at("image placeholder big", async () => pixels(new I(await new I(rgbaPng(240, 130, (x, y) => [x & 255, y * 2, (x ^ y) & 255, 255])).placeholder("dataurl"))));
 
-  // PNGs of every colour type and depth, as Bun's decoder expands them.
+  // PNG files of every colour type and depth, as Bun's decoder expands them.
   const bits = (w: number, depth: number, values: number[]) => {
     const row = new Uint8Array(Math.ceil((w * depth) / 8));
     values.forEach((v, x) => (row[(x * depth) >> 3] |= v << (8 - depth - ((x * depth) & 7))));
