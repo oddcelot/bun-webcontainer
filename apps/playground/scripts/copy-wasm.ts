@@ -8,6 +8,7 @@ const files = [
   ["../../../target/wasm64-unknown-unknown/release/bun_resolve_wasm.wasm", "bun_resolve_wasm.wasm"],
   ["../../../target/wasm64-unknown-unknown/release/bun_fmt_wasm.wasm", "bun_fmt_wasm.wasm"],
   ["../../../target/wasm64-unknown-unknown/release/bun_check_wasm.wasm", "bun_check_wasm.wasm"],
+  ["../../../target/wasm64-unknown-unknown/release/bun_lint_wasm.wasm", "bun_lint_wasm.wasm"],
   ["../../../crates/tsrs-ls-wasm/target/wasm32-wasip1/release/tsrs_ls_wasm.wasm", "tsrs_ls_wasm.wasm"],
   ["../../../crates/git-wasm/target/wasm32-wasip1/release/git.wasm", "git.wasm"],
   ["../../../target/wasm64-unknown-unknown/release/bun_shell_wasm.wasm", "bun_shell_wasm.wasm"],

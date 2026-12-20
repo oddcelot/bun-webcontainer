@@ -12,6 +12,7 @@ members = [
   "crates/sys-wasm",
   "crates/resolve-wasm",
   "crates/fmt-wasm",
+  "crates/lint-wasm",
   "crates/check-wasm",
   "crates/shell-wasm",
   "crates/htmlrewriter-wasm",

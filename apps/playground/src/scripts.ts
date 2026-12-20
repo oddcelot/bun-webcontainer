@@ -158,5 +158,41 @@ export function entryOf(has: Has, read: Read): string {
 export const shellCommand = (script: string): Command => ({ entry: "sh", args: ["-c", script] });
 export const isShellCommand = (entry: string, args: string[]) => entry === "sh" && args[0] === "-c" && args.length >= 2;
 
+/**
+ * The commands that ran the package.json script of their name before they were Bun's own (bun/src/runtime/cli/
+ * script_or_command.rs): where a project has such a script, `bun <command>` still runs it, with the arguments after.
+ */
+export const FORMER_SCRIPTS = new Set(["check", "lint", "fmt", "compile"]);
+
+/**
+ * Whether `args` (after `bun <command>`) ask Bun's own command, which then runs whatever scripts the project has:
+ * `--no-script`, `--help` and a few flags the tools behind such scripts don't have (script_or_command.rs
+ * `asks_the_command`). What follows `--` is for the script.
+ */
+export function asksTheCommand(command: string, args: string[]): boolean {
+  for (const arg of args) {
+    if (arg === "--") return false;
+    // `bun fmt` takes that for "off", and goes on to write files.
+    if (arg.endsWith("=false")) continue;
+    const name = arg.split("=")[0];
+    if (name === "--help" || name === "-h" || name === "--no-script") return true;
+    if ((name === "--help-all" || name === "--doctor") && (command === "lint" || command === "fmt")) return true;
+    if ((name === "--aot" && command === "check") || (name === "--library" && command === "compile") || (name === "--explain" && command === "lint")) return true;
+  }
+  return false;
+}
+
+/**
+ * The arguments of a script that is just `bun <command> [args]` (`"lint": "bun lint src"`), where Bun runs its own
+ * command: in a command's script, and in what it runs, `bun <command>` is the command. Undefined for anything else.
+ */
+export function ownCommandArgs(script: string, command: string): string[] | undefined {
+  const m = new RegExp(`^\\s*bun\\s+${command}((?:\\s+[\\w@./:=,+-]+)*)\\s*$`).exec(script);
+  return m ? m[1]!.trim().split(/\s+/).filter(Boolean) : undefined;
+}
+
+/** Whether a script runs `bun <command>` anywhere in its line (`"lint": "tsc && bun lint"`). */
+export const callsOwnCommand = (script: string, command: string) => new RegExp(`(^|[;&|(]\\s*)bun\\s+${command}\\b`).test(script.trim());
+
 /** Files `bun test` picks up: `*.test.*`, `*_test.*`, `*.spec.*`, `*_spec.*`, outside node_modules. */
 export const isTestFile = (path: string) => /(^|\/)[^/]+[._](test|spec)\.[cm]?[jt]sx?$/.test(path) && !/(^|\/)node_modules\//.test(path);

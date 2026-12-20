@@ -49,8 +49,9 @@ tasks:
     # native bun on a local S3 (scripts/s3-signing.ts; scripts/s3.ts is the browser run), and where the preview's scripts go
     # in a page that is still streaming (src/previewInject.test.ts), and which saves Watch leaves to a program that watches
     # the files itself (src/watched.test.ts), and that the hosting files name wrangler.jsonc's hosts
-    # (scripts/hosting-check.ts).
-    script: 'bun scripts/inspect-corpus/diff.ts && bun scripts/data-apis/jsonl.ts && bun scripts/data-apis/xml-stringify.ts && bun scripts/requests.ts && bun scripts/request-fields.ts && bun scripts/vfs-mirror.ts && bun scripts/test-results.ts && bun scripts/persist-skip.ts && bun scripts/runner-stop.ts && bun scripts/remote-snapshots.ts && bun scripts/change-origin.ts && bun scripts/request-headers.ts && bun scripts/install-prune.ts && bun scripts/native-only.ts && bun scripts/patches-unit.ts && bun scripts/packument-cache.ts && bun scripts/project-config.ts && bun scripts/hash-compat.ts && bun scripts/workspaces-unit.ts && bun scripts/async-await.ts && bun scripts/s3-signing.ts && bun scripts/cookie-compat.ts && bun src/previewInject.test.ts && bun src/watched.test.ts && bun scripts/hosting-check.ts'
+    # (scripts/hosting-check.ts), and when `bun lint`/`fmt`/`check`/`compile` run the project's script of that name
+    # instead, against native bun (scripts/former-scripts.ts).
+    script: 'bun scripts/inspect-corpus/diff.ts && bun scripts/data-apis/jsonl.ts && bun scripts/data-apis/xml-stringify.ts && bun scripts/requests.ts && bun scripts/request-fields.ts && bun scripts/vfs-mirror.ts && bun scripts/test-results.ts && bun scripts/persist-skip.ts && bun scripts/runner-stop.ts && bun scripts/remote-snapshots.ts && bun scripts/change-origin.ts && bun scripts/request-headers.ts && bun scripts/install-prune.ts && bun scripts/native-only.ts && bun scripts/patches-unit.ts && bun scripts/packument-cache.ts && bun scripts/project-config.ts && bun scripts/hash-compat.ts && bun scripts/workspaces-unit.ts && bun scripts/async-await.ts && bun scripts/s3-signing.ts && bun scripts/cookie-compat.ts && bun src/previewInject.test.ts && bun src/watched.test.ts && bun scripts/hosting-check.ts && bun scripts/former-scripts.ts'
     toolchains: ['bun']
     inputs:
       - 'scripts/inspect-corpus/**/*'
@@ -59,6 +60,9 @@ tasks:
       - 'src/watched.ts'
       - 'src/watched.test.ts'
       - 'scripts/hosting-check.ts'
+      - 'scripts/former-scripts.ts'
+      - 'src/scripts.ts'
+      - 'src/worker/processes.ts'
       - 'hosting/**/*'
       - 'wrangler.jsonc'
       - 'scripts/hash-compat.ts'
@@ -334,6 +338,16 @@ tasks:
     toolchains: ['bun', 'node']
     options:
       cache: false
+  test-lint-console:
+    # `bun lint` typed into the embed's console in headless Chrome (scripts/lint-console.ts): reports, configs, --fix,
+    # --help and a package.json "lint" script against native `bun lint` on the same files. Needs Chrome and the wasm
+    # copied (scripts/copy-wasm.ts), so it isn't part of `test`.
+    command: 'bun scripts/lint-console.ts'
+    toolchains: ['bun']
+    deps:
+      - 'lint-wasm:build'
+    options:
+      cache: false
   test-devtools-dock:
     # The dock under the preview and its Devtools tab (scripts/devtools-dock.ts): the console alone, the Debug tab at a
     # pause, a failed run's console; Solid's devtools in the dock for solid-start-devtools and solid-ssr-dashboard, their
@@ -436,6 +450,7 @@ tasks:
       - 'resolve-wasm:build'
       - 'fmt-wasm:build'
       - 'check-wasm:build'
+      - 'lint-wasm:build'
       - 'tsrs-ls-wasm:build'
       - 'git-wasm:build'
       - 'shell-wasm:build'
@@ -469,6 +484,7 @@ tasks:
       - 'resolve-wasm:build'
       - 'fmt-wasm:build'
       - 'check-wasm:build'
+      - 'lint-wasm:build'
       - 'tsrs-ls-wasm:build'
       - 'git-wasm:build'
       - 'shell-wasm:build'
@@ -502,6 +518,7 @@ tasks:
       - 'resolve-wasm:build'
       - 'fmt-wasm:build'
       - 'check-wasm:build'
+      - 'lint-wasm:build'
       - 'tsrs-ls-wasm:build'
       - 'git-wasm:build'
       - 'shell-wasm:build'
@@ -546,6 +563,7 @@ tasks:
       - 'resolve-wasm:build'
       - 'fmt-wasm:build'
       - 'check-wasm:build'
+      - 'lint-wasm:build'
       - 'tsrs-ls-wasm:build'
       - 'git-wasm:build'
       - 'shell-wasm:build'

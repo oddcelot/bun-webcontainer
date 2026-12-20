@@ -7,7 +7,7 @@
 import { escape } from "../shell/dollar";
 import { builtins as shellBuiltins } from "../shell/builtins";
 import { normalize } from "../shell/interp";
-import { binFile, parseBunArgs, pathBinFile, type Has, type List, type Pkg, type Read } from "../scripts";
+import { asksTheCommand, binFile, callsOwnCommand, FORMER_SCRIPTS, parseBunArgs, pathBinFile, type Has, type List, type Pkg, type Read } from "../scripts";
 import { splitTestArgs } from "../testArgs";
 import { hold, release } from "./loop";
 import { decodeVfs, Part, SyncReader, type VfsOp } from "./syncChannel";
@@ -41,7 +41,7 @@ const parse = <T>(text: string | undefined): T | undefined => {
 const SCRIPT = /\.[cm]?[jt]sx?$/;
 const SHELLS = new Set(["sh", "bash", "zsh", "dash"]);
 /** Bun's subcommands, which a spawned `bun` can't run here (a file or script of that name still runs). */
-const SUBCOMMANDS = new Set(["install", "i", "add", "a", "remove", "rm", "update", "link", "unlink", "pm", "test", "build", "init", "create", "upgrade", "x", "repl", "exec", "publish", "outdated", "audit", "info", "why", "patch", "fmt", "check"]);
+const SUBCOMMANDS = new Set(["install", "i", "add", "a", "remove", "rm", "update", "link", "unlink", "pm", "test", "build", "init", "create", "upgrade", "x", "repl", "exec", "publish", "outdated", "audit", "info", "why", "patch", "fmt", "check", "lint", "compile"]);
 
 /** Where the files live, relative to the project root as the VFS names them (`src/a.ts`). */
 const projectPath = (cwd: string, p: string) => normalize(p.startsWith("/") ? p : `${cwd}/${p}`).slice(1);
@@ -94,7 +94,10 @@ export function launchOf(argv: string[], cwd: string, has: Has, read: Read, PATH
     if (entry) return { entry, args, ...flags };
     if (base === "bun") {
       const s = parse<Pkg>(read(projectPath(cwd, "package.json")))?.scripts?.[target];
-      if (s !== undefined) return script(s, args);
+      // `bun lint --no-script` is the command; so is a `bun lint` that the "lint" script itself runs (Bun's
+      // BUN_INTERNAL_SCRIPTS_OF_COMMANDS), which here would start the script again and again.
+      const isCommand = FORMER_SCRIPTS.has(target) && (asksTheCommand(target, args) || (s !== undefined && callsOwnCommand(s, target)));
+      if (s !== undefined && !isCommand) return script(s, args);
       if (SUBCOMMANDS.has(target)) return { error: `bun ${target} can't run from a spawned process here` };
       const bin = binFile(target, has, read);
       if (bin) return { entry: bin, args };

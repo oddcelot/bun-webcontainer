@@ -1,0 +1,19 @@
+$schema: 'https://moonrepo.dev/schemas/project.json'
+
+language: 'rust'
+tags: ['wasm64']
+
+tasks:
+  build:
+    inputs:
+      # Cargo.toml's `build`, and src/lib.rs's `libs`: check-wasm's TypeScript libraries.
+      - '/crates/check-wasm/build.rs'
+      - '/crates/check-wasm/src/libs.rs'
+      # src/lib.rs's `native`: fmt-wasm's stand-ins for JavaScriptCore's regular expressions.
+      - '/crates/fmt-wasm/src/native.rs'
+    outputs:
+      - '/target/wasm64-unknown-unknown/release/bun_lint_wasm.wasm'
+  test:
+    # Lints fixture projects and compares with native `bun lint` in a temp directory.
+    options:
+      cache: false
