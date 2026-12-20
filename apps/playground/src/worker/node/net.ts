@@ -3,6 +3,14 @@ import { Buffer } from "buffer";
 import { Duplex } from "./stream";
 import fs from "./fs";
 import { hold, release } from "../loop";
+import dc from "./diagnosticsChannel";
+
+// What Bun 1.5's net publishes (http.Server's listen comes through here too).
+const onClientSocket = dc.channel("net.client.socket");
+const onServerSocket = dc.channel("net.server.socket");
+const onListenStart = dc.channel("tracing:net.server.listen:asyncStart");
+const onListenEnd = dc.channel("tracing:net.server.listen:asyncEnd");
+const onListenError = dc.channel("tracing:net.server.listen:error");
 
 const v4 = /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
 const v6 = /^(([0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|(([0-9a-f]{1,4}:){0,6}[0-9a-f]{1,4})?::(([0-9a-f]{1,4}:){0,6}[0-9a-f]{1,4})?)(%\w+)?$/i;
@@ -94,6 +102,7 @@ export class Socket extends (Duplex as any) {
     const [code, errno, at] = typeof address === "string" ? ["ENOENT", -2, address] : ["ECONNREFUSED", -61, `${host}:${address}`];
     this.#refused = Object.assign(new Error(`connect ${code} ${at}`), { errno, code, syscall: "connect", address: typeof address === "string" ? address : host, ...(typeof address === "number" && { port: address }) });
     if (cb) this.once("connect", cb);
+    if (onClientSocket.hasSubscribers) onClientSocket.publish({ socket: this });
     this.connecting = true;
     if (typeof address === "number") this.remotePort = address;
     const { port1, port2 } = new MessageChannel();
@@ -147,12 +156,21 @@ export class Server extends EventEmitter {
   /** Binds `port`/`host`; subclasses hook `onListen`/`onClose`. */
   listen(...args: any[]): this {
     const cb = typeof args[args.length - 1] === "function" ? args.pop() : undefined;
-    const o = typeof args[0] === "object" && args[0] !== null ? args[0] : { port: args[0], host: typeof args[1] === "string" ? args[1] : undefined };
+    // The options as Bun publishes them (a subscriber may change them): `{}` for none, `{ path }` for a string that
+    // isn't a number >= 0 (Node's isPipeName: " " is port 0, and an error).
+    const isPipe = (a: unknown) => typeof a === "string" && !(Number(a) >= 0);
+    const o =
+      typeof args[0] === "object" && args[0] !== null ? args[0] : args.length === 0 ? {} : isPipe(args[0]) ? { path: args[0] } : typeof args[1] === "string" ? { port: args[0], host: args[1] } : { port: args[0] };
+    if (onListenStart.hasSubscribers) onListenStart.publish({ server: this, options: o });
+    const fail = (err: Error) => {
+      if (onListenError.hasSubscribers) onListenError.publish({ server: this, error: err });
+      return err;
+    };
     // A blank port string, or a number that isn't a port, is an error (Bun 1.5); another string is a path.
     const p = o.path === undefined ? o.port : undefined;
     if ((typeof p === "string" && !p.trim()) || (typeof p === "number" && !(Number.isInteger(p) && p >= 0 && p < 65536)))
-      throw Object.assign(new RangeError(`options.port should be >= 0 and < 65536. Received ${p}`), { code: "ERR_SOCKET_BAD_PORT" });
-    if (this.listening) throw Object.assign(new Error("Listen method has been called more than once without closing."), { code: "ERR_SERVER_ALREADY_LISTEN" });
+      throw fail(Object.assign(new RangeError(`options.port should be >= 0 and < 65536. Received ${p}`), { code: "ERR_SOCKET_BAD_PORT" }));
+    if (this.listening) throw fail(Object.assign(new Error("Listen method has been called more than once without closing."), { code: "ERR_SERVER_ALREADY_LISTEN" }));
     const host = o.host ?? "::";
     const path = pathOf(o.path ?? o.port);
     let port: number;
@@ -163,11 +181,13 @@ export class Server extends EventEmitter {
       if (own === undefined) this.#bind(path ?? port);
     } catch (e) {
       // EADDRINUSE and the like: an "error" event, as Node's listen reports them.
+      fail(e as Error);
       queueMicrotask(() => this.emit("error", e));
       return this;
     }
     this._addr = this.#at === path && path ? path : { address: host === "localhost" ? "127.0.0.1" : host, family: host.includes(":") ? "IPv6" : "IPv4", port };
     this.listening = true;
+    if (onListenEnd.hasSubscribers) onListenEnd.publish({ server: this });
     if (this.#refed) hold(this);
     if (cb) this.once("listening", cb as () => void);
     queueMicrotask(() => this.emit("listening"));
@@ -191,7 +211,11 @@ export class Server extends EventEmitter {
     const socket = new Socket();
     socket.attach(port);
     port.postMessage({ type: "accepted" });
-    this.emit("connection", socket);
+    try {
+      this.emit("connection", socket);
+    } finally {
+      if (onServerSocket.hasSubscribers) onServerSocket.publish({ socket });
+    }
   }
   address() {
     return this._addr;

@@ -17,7 +17,7 @@ import { Glob } from "./glob";
 import { FileSink } from "./fileSink";
 import { FileSystemRouter } from "./fileSystemRouter";
 import { plugin, pluginImportUrl, pluginRequire, setPluginHost } from "./plugins";
-import { pluginModuleHost, setPluginHook } from "./node/module";
+import { pluginModuleHost, setPluginHook, traceImport } from "./node/module";
 import { installConsole, table } from "./console";
 import { bunInspect, formatLog as formatValues, installWebInspect } from "./inspect";
 import { trackBodies } from "./bodies";
@@ -176,7 +176,7 @@ const importUrl = (url: string, options?: ImportCallOptions): Promise<unknown> =
  * `import(expr)` in served modules (see rewriteMeta): `file:` URLs and paths, as Bun takes them, load from the VFS. The
  * program waits for its modules to load as for its other work (loop.ts); once they run, as they do.
  */
-g.__dynamicImport = (from: string, spec: unknown, options?: ImportCallOptions) => whileLoading(dynamicImport(from, spec, options));
+g.__dynamicImport = (from: string, spec: unknown, options?: ImportCallOptions) => whileLoading(traceImport(from, spec, () => dynamicImport(from, spec, options)));
 const dynamicImport = (from: string, spec: unknown, options?: ImportCallOptions) => {
   const s = String(spec);
   const builtin = builtinName(s);
@@ -288,7 +288,7 @@ hooks.listen = (fetch, port) => {
  * Requests the worker made for a page's WebSocket: `server.upgrade(req)` accepts them, once, with the Set-Cookie
  * headers Bun's 101 response would carry.
  */
-const upgrades = new WeakMap<Request, (data: unknown, setCookies: string[]) => void>();
+const upgrades = new WeakMap<Request, (data: unknown, setCookies: string[], headers: [string, string][]) => void>();
 /** Requests `server.upgrade` accepted: their handler may return nothing. */
 const upgraded = new WeakSet<Request>();
 
@@ -391,7 +391,7 @@ class ServerWebSocket {
     else this.#deliver(data);
   }
   #deliver(data: string | Uint8Array) {
-    wsCall(this.inst, this, () => this.inst.websocket.message?.(this, data));
+    wsCall(this.inst, this, () => this.inst.websocket.message?.call(undefined, this, data));
   }
   close(code = 1000, reason = "") {
     if (this.readyState !== 1) return;
@@ -409,13 +409,13 @@ class ServerWebSocket {
     this.#subs.clear();
     this.#held = [];
     this.port.close();
-    wsCall(this.inst, this, () => this.inst.websocket.close?.(this, code, reason));
+    wsCall(this.inst, this, () => this.inst.websocket.close?.call(undefined, this, code, reason));
   }
 }
 
 /**
- * Runs a `websocket` handler as Bun does: what it throws goes to `websocket.error(error, ws)` (Bun 1.5; `this` is
- * undefined), or is an uncaught exception if there is none. What `error` throws is uncaught too.
+ * Runs a `websocket` handler as Bun does (`this` is undefined in every one): what it throws goes to
+ * `websocket.error(error, ws)` (Bun 1.5), or is an uncaught exception if there is none. What `error` throws is uncaught too.
  */
 function wsCall(inst: Instance, ws: ServerWebSocket, run: () => unknown, onThrow?: () => void) {
   try {
@@ -460,6 +460,36 @@ function listen(opts: ServeOptions): Instance {
   if (port !== 0 && (taken.has(port) || servers.some((s) => s.port === port)))
     throw Object.assign(new Error(`Failed to start server. Is port ${port} in use?`), { code: "EADDRINUSE", syscall: "listen", errno: -48, port });
   return createInstance(opts);
+}
+
+/**
+ * What `server.fetch` gives for a `Bun.file` whose file is gone, as Bun's: the Response, whose body fails to read with
+ * Bun's ENOENT for the file (a request to the server gets a 404 instead, see dispatch).
+ */
+function unreadFile(value: unknown): unknown {
+  const file = value instanceof Response ? served.get(value)?.blob : undefined;
+  if (!(file instanceof BunFile) || vfs.files.has(file.name)) return value;
+  const res = value as Response;
+  res.body?.cancel().catch(() => {});
+  const err = fsError("ENOENT", "open", BunFile.givenPath(file));
+  const out = new Response(new ReadableStream({ start: (c) => c.error(err) }), { status: res.status, statusText: res.statusText, headers: res.headers });
+  Object.defineProperty(out, "url", { value: res.url, configurable: true });
+  // The browser's text() & co. reject a failed stream with its own "Failed to fetch": Bun's error instead.
+  for (const m of ["text", "json", "arrayBuffer", "bytes", "blob", "formData"] as const) {
+    const read = NativeResponse.prototype[m] as ((this: Response) => Promise<unknown>) | undefined;
+    if (!read) continue;
+    Object.defineProperty(out, m, {
+      value: function (this: Response) {
+        return read.call(this).then(
+          () => Promise.reject(err),
+          () => Promise.reject(err),
+        );
+      },
+      configurable: true,
+      writable: true,
+    });
+  }
+  return out;
 }
 
 /** `maxRequestBodySize` as Bun takes it: 128 MiB unless a size is given; a negative one is no limit. */
@@ -530,8 +560,9 @@ function createInstance(opts: ServeOptions): Instance {
       if (!accept) return false;
       upgrades.delete(req);
       upgraded.add(req);
-      const setCookies = [...(o?.headers ? new Headers(o.headers).getSetCookie() : []), ...(requestCookies.get(req)?.toSetCookieHeaders() ?? [])];
-      accept(o?.data, setCookies);
+      const given = o?.headers ? new Headers(o.headers) : undefined;
+      const setCookies = [...(given?.getSetCookie() ?? []), ...(requestCookies.get(req)?.toSetCookieHeaders() ?? [])];
+      accept(o?.data, setCookies, given ? [...given].filter(([k]) => k !== "set-cookie") : []);
       return true;
     },
     publish(topic: string, message: WsPayload) {
@@ -571,9 +602,9 @@ function createInstance(opts: ServeOptions): Instance {
       }
       if (value instanceof Error) return Promise.reject(value);
       if (value === undefined || value === null) return Promise.reject(new Error("fetch() returned an empty value"));
-      if (value instanceof Promise) return value;
+      if (value instanceof Promise) return value.then(unreadFile);
       if (value instanceof Response) Object.defineProperty(value, "url", { value: req.url, configurable: true });
-      return Promise.resolve(value);
+      return Promise.resolve(unreadFile(value));
     },
     subscriberCount: (topic: string) => inst.topics.get(topic)?.size ?? 0,
     get pendingWebSockets() {
@@ -611,7 +642,7 @@ function createInstance(opts: ServeOptions): Instance {
  */
 const NativeResponse = Response;
 /** What Bun.serve adds to a response it sends: a default content type, and the body's length where it is known. */
-type Served = { type?: string; implicitType?: boolean; length?: number; bodyType?: string; blob?: Blob };
+type Served = { type?: string; implicitType?: boolean; length?: number; bodyType?: string; blob?: Blob; ownHeaders?: boolean };
 const served = new WeakMap<Response, Served>();
 const REDIRECT_STATUS = new Set([301, 302, 303, 307, 308]);
 const hasType = (init?: ResponseInit) => new Headers(init?.headers).has("content-type");
@@ -665,7 +696,8 @@ class ServerResponse extends NativeResponse {
     super(body, init);
     const headers = new Headers(init?.headers);
     for (const [k, v] of super.headers) if (!headers.has(k)) headers.set(k, v);
-    const info: Served = { length: knownLength(body) };
+    // Made with headers of its own: Bun's then has the body's content type among them too (see fileRange).
+    const info: Served = { length: knownLength(body), ownHeaders: init?.headers !== undefined };
     // The type a stream of this body carries (bodyStreams): the one Bun gives the body itself, whatever the headers say.
     if (typeof body === "string") info.bodyType = "text/plain;charset=utf-8";
     else if (body instanceof ReadableStream) info.bodyType = streamTypes.get(body);
@@ -807,25 +839,36 @@ async function openSocket(inst: Instance, port: MessagePort, path: string, heade
   const req = url ? new Request(url.replace(/^ws/, "http"), { headers: all }) : serverRequest(path, {}, all);
   const toJar = (setCookies: string[]) => !url && setCookies.length && post({ type: "cookies", path, setCookies });
   let ws: ServerWebSocket | undefined;
-  let status: number | undefined;
-  upgrades.set(req, (data, setCookies) => {
+  /** The 101's own headers (`server.upgrade`'s), its Set-Cookie headers first. */
+  let upgradeHeaders: [string, string][] = [];
+  /** Not upgraded: the response, which the program's own client (`ws`'s 'unexpected-response') can read. */
+  let refused: { status?: number; statusText?: string; headers?: [string, string][]; body?: ArrayBuffer } = {};
+  upgrades.set(req, (data, setCookies, extra) => {
     ws = new ServerWebSocket(port, inst, data);
     // The page's WebSocket never sees the 101's headers: its cookies go to the preview's cookie jar (runner.ts),
     // before the socket opens, so the page's next request carries them.
     toJar(setCookies);
+    upgradeHeaders = [...setCookies.map((c): [string, string] => ["set-cookie", c]), ...extra];
   });
   try {
     const { res, setCookies } = await dispatch(inst, req);
     // Not upgraded: as in Bun, the handler's Response goes back with its Set-Cookie headers, then those of what it
     // set or deleted in `req.cookies`. The page's socket only fails; the cookies go to the jar all the same.
     if (!ws) toJar([...(res instanceof Response ? res.headers.getSetCookie() : []), ...setCookies]);
-    if (!ws && res instanceof Response) status = res.status;
+    if (!ws && res instanceof Response) {
+      refused.status = res.status;
+      // A body of a known length (not a stream, which might never end) goes along.
+      if (url) {
+        refused = { status: res.status, statusText: res.statusText, headers: [...servedHeaders(res, setCookies), ["date", new Date().toUTCString()]] };
+        if (served.get(res)?.length !== undefined) refused.body = await res.arrayBuffer().catch(() => undefined);
+      }
+    }
   } catch (err) {
     console.error(err);
   }
   upgrades.delete(req);
   if (!ws) {
-    port.postMessage({ type: "close", code: 1006, reason: "", status });
+    port.postMessage({ type: "close", code: 1006, reason: "", ...refused }, refused.body ? [refused.body] : []);
     return port.close();
   }
   const socket = ws;
@@ -841,9 +884,20 @@ async function openSocket(inst: Instance, port: MessagePort, path: string, heade
     }
   };
   const protocol = headers.find(([k]) => k === "sec-websocket-protocol")?.[1].split(",")[0].trim();
-  port.postMessage({ type: "open", protocol });
+  // The program's own client gets the 101's headers, as Bun sends them (`ws`'s 'upgrade' event).
+  const head: [string, string][] | undefined = url
+    ? [
+        ...upgradeHeaders,
+        ["upgrade", "websocket"],
+        ["connection", "Upgrade"],
+        ["sec-websocket-accept", new CryptoHasher("sha1").update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest("base64") as string],
+        ...(protocol ? [["sec-websocket-protocol", protocol] as [string, string]] : []),
+        ["date", new Date().toUTCString()],
+      ]
+    : undefined;
+  port.postMessage({ type: "open", protocol, headers: head });
   // An `open` that throws drops the connection (1006, `close` runs first), then `error` gets it, as in Bun.
-  wsCall(inst, socket, () => inst.websocket.open?.(socket), () => socket.close(1006));
+  wsCall(inst, socket, () => inst.websocket.open?.call(undefined, socket), () => socket.close(1006));
 }
 
 const isHtmlImport = (v: unknown): v is HtmlImport => typeof v === "object" && v !== null && "__htmlImport" in v;
@@ -1008,8 +1062,12 @@ function routeRequest(req: Request, params: Record<string, string>) {
 async function dispatch(inst: Instance, req: Request, bodySize?: number): Promise<{ res: Response; setCookies: string[] }> {
   if (!inst.unix && !peers.has(req)) peers.set(req, localPeer(new URL(req.url).hostname));
   let res: unknown;
+  // A method Bun's server doesn't know gets its 501. Lower case passes too: Bun's own client sends `patch` as `PATCH`,
+  // the browser's fetch as written.
+  if (!SERVER_METHODS.has(req.method.toUpperCase()) || (req.method !== req.method.toUpperCase() && req.method !== req.method.toLowerCase()))
+    res = new Response(null, { status: 501, headers: { connection: "close" } });
   // A body over `maxRequestBodySize` (its size known: the preview's, a loopback fetch's) never reaches the handler.
-  if (bodySize !== undefined && bodySize > inst.maxBody) res = new Response(null, { status: 413, headers: { connection: "close" } });
+  else if (bodySize !== undefined && bodySize > inst.maxBody) res = new Response(null, { status: 413, headers: { connection: "close" } });
   else
     try {
       res = await route(inst, req);
@@ -1022,8 +1080,62 @@ async function dispatch(inst: Instance, req: Request, bodySize?: number): Promis
   if (blob instanceof BunFile && !vfs.files.has(blob.name)) {
     (res as Response).body?.cancel().catch(() => {});
     res = new Response(null, { status: 404 });
+  } else if (blob instanceof BunFile) {
+    const part = fileRange(req, res as Response, blob);
+    if (part) {
+      (res as Response).body?.cancel().catch(() => {});
+      res = part;
+    }
   }
   return { res: res as Response, setCookies: requestCookies.get(req)?.toSetCookieHeaders() ?? [] };
+}
+
+/** The methods Bun's server takes (http_types/Method.rs); any other gets a 501. */
+const SERVER_METHODS = new Set(
+  "ACL BIND CHECKOUT CONNECT COPY DELETE GET HEAD LINK LOCK M-SEARCH MERGE MKACTIVITY MKADDRESSBOOK MKCALENDAR MKCOL MOVE NOTIFY OPTIONS PATCH POST PROPFIND PROPPATCH PURGE PUT QUERY REBIND REPORT SEARCH SOURCE SUBSCRIBE TRACE UNBIND UNLINK UNLOCK UNSUBSCRIBE".split(" "),
+);
+
+/**
+ * A GET or HEAD of a file (a `Bun.file` Response, a file route) with one byte range, as Bun 1.5 answers it: a 206 with
+ * that part, or a 416 for a range past the end (with the Response's headers, which have its content type only if it
+ * was made with headers). Several ranges,
+ * another unit, an end before the start, an If-Range that isn't the response's strong ETag or its Last-Modified, or a
+ * Content-Range of the response's own: the whole file (undefined).
+ */
+function fileRange(req: Request, res: Response, file: Blob): Response | undefined {
+  const range = req.headers.get("range");
+  if (!range || (req.method !== "GET" && req.method !== "HEAD") || res.status !== 200 || res.headers.has("content-range")) return;
+  const m = /^\s*bytes\s*=\s*(\d*)\s*-\s*(\d*)\s*$/i.exec(range);
+  if (!m || (!m[1] && !m[2])) return;
+  const ifRange = req.headers.get("if-range")?.trim();
+  if (ifRange) {
+    const etag = res.headers.get("etag")?.trim();
+    const modified = Date.parse(res.headers.get("last-modified") ?? "");
+    const holds = ifRange.startsWith('"') ? etag === ifRange : !ifRange.startsWith("W/") && !Number.isNaN(modified) && Date.parse(ifRange) === modified;
+    if (!holds) return;
+  }
+  const size = blobSize.call(file) as number;
+  let start: number;
+  let end = size - 1;
+  if (!m[1]) start = Number(m[2]) === 0 ? size : Math.max(0, size - Number(m[2]));
+  else {
+    start = Number(m[1]);
+    if (m[2]) {
+      if (Number(m[2]) < start) return;
+      end = Math.min(Number(m[2]), end);
+    }
+  }
+  const headers = new Headers(res.headers);
+  headers.delete("content-length");
+  headers.set("accept-ranges", "bytes");
+  if (start >= size) {
+    const info = served.get(res);
+    if (info?.implicitType && !info.ownHeaders) headers.delete("content-type");
+    headers.set("content-range", `bytes */${size}`);
+    return new Response(null, { status: 416, headers });
+  }
+  headers.set("content-range", `bytes ${start}-${end}/${size}`);
+  return new Response(Blob.prototype.slice.call(file, start, end + 1), { status: 206, headers });
 }
 
 /**
@@ -1107,23 +1219,35 @@ function etagOf(value: Response | Blob) {
 /**
  * A route whose value is a `Response`, a Blob (with an ETag) or a `Bun.file()` (read when asked, with its
  * Last-Modified; a missing file isn't served: the request goes on to the next route or `fetch`). Any method gets it,
- * and conditional GETs and HEADs get Bun's 304 or 412 (FileRoute.rs `status_for_preconditions`, without ranges).
+ * and conditional GETs and HEADs get Bun's 304 or 412 (FileRoute.rs `status_for_preconditions`); a file's, a byte
+ * range (fileRange). A static Response or Blob ignores Range, as in Bun.
  */
 async function staticRoute(req: Request, value: Response | Blob): Promise<Response | undefined> {
   let res: Response;
   let etag: string | undefined;
   let lastModified: number | undefined;
-  if (value instanceof BunFile) {
-    if (!vfs.files.has(value.name)) return;
-    lastModified = value.lastModified;
-    res = new Response(await value.bytes(), { headers: { "content-type": value.type, "last-modified": new Date(lastModified).toUTCString() } });
+  // A `new Response(Bun.file(...))` is a file route too: its headers, the file's Last-Modified, no ETag.
+  const given = value instanceof Response ? served.get(value)?.blob : undefined;
+  const file = value instanceof BunFile ? value : given instanceof BunFile ? given : undefined;
+  let bytes: Uint8Array<ArrayBuffer> | undefined;
+  if (file) {
+    if (!vfs.files.has(file.name)) return;
+    lastModified = file.lastModified;
+    const headers = value instanceof Response ? new Headers(value.headers) : new Headers({ "content-type": file.type });
+    if (!headers.has("last-modified")) headers.set("last-modified", new Date(lastModified).toUTCString());
+    bytes = (await file.bytes()) as Uint8Array<ArrayBuffer>;
+    res = new Response(bytes, { status: value instanceof Response ? value.status : 200, headers });
   } else {
     res = value instanceof Response ? value.clone() : new Response(value, { headers: value.type ? { "content-type": value.type } : {} });
     etag = res.headers.get("etag") ?? (await etagOf(value));
     if (etag && !res.headers.has("etag")) res.headers.set("etag", etag);
   }
   const status = precondition(req, res.status, etag, lastModified);
-  if (status === res.status) return res;
+  if (status === res.status) {
+    const part = bytes && fileRange(req, res, new Blob([bytes]));
+    if (part) res.body?.cancel().catch(() => {});
+    return part || res;
+  }
   res.body?.cancel().catch(() => {});
   return new Response(null, { status, headers: servedHeaders(res, []).filter(([k]) => k !== "content-length") });
 }

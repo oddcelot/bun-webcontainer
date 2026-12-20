@@ -2,6 +2,9 @@ import { Buffer } from "buffer";
 import EventEmitter from "events";
 import { Duplex } from "./stream";
 import { upgradeRequests, type NodeSocketPeer } from "./serve";
+import { IncomingMessage, STATUS_CODES } from "./http";
+import { HANDSHAKE, type Handshake } from "../loopbackSocket";
+import { extensionFormat, extensionParse, subprotocolParse } from "./wsExtension";
 
 type Any = any;
 
@@ -16,8 +19,34 @@ class ServerSocket extends EventEmitter {
   bufferedAmount = 0;
   protocol = "";
   extensions = "";
+  #paused = false;
+  /** Messages that came while paused, delivered on `resume()`. */
+  #held: [Buffer, boolean][] = [];
   constructor(private peer: NodeSocketPeer) {
     super();
+  }
+  get isPaused() {
+    return this.#paused;
+  }
+  /** As ws's: stops reading; what the client sends waits until `resume()`. */
+  pause() {
+    if (this.readyState === 0 || this.readyState === 3) return;
+    this.#paused = true;
+  }
+  resume() {
+    if (this.readyState === 0 || this.readyState === 3) return;
+    this.#paused = false;
+    // On a later turn, as a socket reads: not inside the `resume()` call.
+    if (this.#held.length) setTimeout(() => this.#drain(), 0);
+  }
+  #drain() {
+    while (this.#held.length && !this.#paused && this.readyState !== 3) this.emit("message", ...this.#held.shift()!);
+  }
+  /** @internal A message from the page's side. */
+  received(data: Buffer, isBinary: boolean) {
+    if (this.readyState === 3) return;
+    if (this.#paused || this.#held.length) this.#held.push([data, isBinary]);
+    else this.emit("message", data, isBinary);
   }
   send(data: string | ArrayBufferView | ArrayBuffer, a?: unknown, b?: unknown) {
     const cb = (typeof a === "function" ? a : b) as ((e?: Error) => void) | undefined;
@@ -44,6 +73,7 @@ class ServerSocket extends EventEmitter {
   closed(code: number, reason: string) {
     if (this.readyState === 3) return;
     this.readyState = 3;
+    this.#held = [];
     this.emit("close", code, Buffer.from(reason));
   }
 }
@@ -65,7 +95,7 @@ class WebSocketServer extends EventEmitter {
         client.once("close", () => this.clients.delete(client!));
         cb(client, req);
       },
-      message: (data) => client?.emit("message", Buffer.from(data as Any), typeof data !== "string"),
+      message: (data) => client?.received(Buffer.from(data as Any), typeof data !== "string"),
       close: (code, reason) => client?.closed(code, reason),
     });
     if (!accepted) socket?.destroy?.();
@@ -157,12 +187,29 @@ class WsMessageEvent extends WsEvent {
 }
 
 type SendCallback = (err?: Error | null) => void;
+type ClientOptions = { protocols?: string | string[]; headers?: Record<string, string> | [string, string][] };
+
+/** The handshake's response as an `http.IncomingMessage`: the 101 (read already), or a refused one with its body. */
+function response(h: Handshake, upgraded: boolean) {
+  const res = new IncomingMessage() as Any;
+  res.statusCode = h.status;
+  res.statusMessage = h.statusText || STATUS_CODES[h.status] || "";
+  for (const [k, v] of h.headers) {
+    res.rawHeaders.push(k, v);
+    const prev = res.headers[k];
+    res.headers[k] = k === "set-cookie" ? [...(prev ?? []), v] : prev === undefined ? v : `${prev}, ${v}`;
+  }
+  if (upgraded) res.complete = true;
+  else if (h.body) res.body = new Uint8Array(h.body);
+  return res;
+}
 
 /**
  * Bun's `ws` client (a port of ws 8 since Bun 1.4.4) over the program's WebSocket: to the program's own servers
- * in-process, elsewhere the browser's. So no custom handshake headers, no pings (`ping()`/`pong()` send nothing), no
- * 'upgrade' or 'unexpected-response' events, and `fin`/`compress` are ignored. As in Bun, an 'error' without a
- * listener is an uncaught exception, and `close()` without a code sends none (the server reads 1005).
+ * in-process, elsewhere the browser's. To its own servers it sends the `headers` option and has the 'upgrade' and
+ * 'unexpected-response' events; the browser's can do neither. No pings (`ping()`/`pong()` send nothing), and
+ * `fin`/`compress` are ignored. As in Bun, an 'error' without a listener is an uncaught exception, and `close()`
+ * without a code sends none (the server reads 1005).
  */
 class WebSocket extends EventEmitter {
   declare static readonly CONNECTING: 0;
@@ -188,13 +235,16 @@ class WebSocket extends EventEmitter {
   #terminated = false;
   #failure = "";
 
-  constructor(address: string | URL, protocols?: string | string[] | { protocols?: string | string[] }, options?: { protocols?: string | string[] }) {
+  constructor(address: string | URL, protocols?: string | string[] | ClientOptions, options?: ClientOptions) {
     super();
     if (protocols === undefined) protocols = options?.protocols ?? [];
     else if (!Array.isArray(protocols)) {
-      if (typeof protocols === "object" && protocols !== null) protocols = (protocols as { protocols?: string | string[] }).protocols ?? [];
-      else protocols = [protocols];
+      if (typeof protocols === "object" && protocols !== null) {
+        options = protocols as ClientOptions;
+        protocols = options.protocols ?? [];
+      } else protocols = [protocols];
     }
+    const headers = options?.headers;
     const list = ([] as string[]).concat(protocols as string | string[]);
     const text = address instanceof URL ? address.href : String(address);
     if (!URL.canParse(text)) throw new SyntaxError(`Invalid URL: ${text}`);
@@ -208,7 +258,8 @@ class WebSocket extends EventEmitter {
     let socket: globalThis.WebSocket;
     try {
       if (url.protocol === "ws+unix:") throw new Error("ws+unix: connections are not supported in the playground");
-      socket = new (ClientSocket ?? globalThis.WebSocket)(url.href, list);
+      // The program's WebSocket takes Bun's options (`headers`), and passes only the protocols on to the browser's.
+      socket = ClientSocket && headers ? new ClientSocket(url.href, { protocols: list, headers } as never) : new (ClientSocket ?? globalThis.WebSocket)(url.href, list);
     } catch (err) {
       this._readyState = 2;
       queueMicrotask(() => this.#errorAndClose(err as Error));
@@ -218,6 +269,8 @@ class WebSocket extends EventEmitter {
     socket.binaryType = "arraybuffer";
     socket.addEventListener("open", () => {
       if (this.#detached) return;
+      const handshake = (socket as { [HANDSHAKE]?: Handshake })[HANDSHAKE];
+      if (handshake && this.listenerCount("upgrade")) this.emit("upgrade", response(handshake, true));
       this._readyState = 1;
       this._protocol = socket.protocol;
       this.emit("open");
@@ -233,7 +286,17 @@ class WebSocket extends EventEmitter {
     socket.addEventListener("close", (e: CloseEvent) => {
       if (this.#detached) return;
       this.#detached = true;
-      if (this._readyState === 0) return this.#errorAndClose(this.#connectError(url));
+      if (this._readyState === 0) {
+        // As ws: a listener of 'unexpected-response' takes the refused handshake's response, and ends it itself
+        // (terminate()); without one it is an error.
+        const handshake = (socket as { [HANDSHAKE]?: Handshake })[HANDSHAKE];
+        if (handshake && this.listenerCount("unexpected-response")) {
+          const req = Object.assign(new EventEmitter(), { method: "GET", path: url.pathname + url.search, host: url.hostname, protocol: url.protocol === "wss:" ? "https:" : "http:", destroy: () => req, abort() {} });
+          this.emit("unexpected-response", req, response(handshake, false));
+          return;
+        }
+        return this.#errorAndClose(this.#connectError(url));
+      }
       if (!this.#terminated) {
         this._closeFrameReceived = true;
         this._closeCode = e.code;
@@ -544,9 +607,11 @@ class Receiver {
 // As Bun's: the module is the WebSocket class, with the rest on it.
 export default Object.assign(WebSocket, {
   createWebSocketStream,
+  extension: { format: extensionFormat, parse: extensionParse },
   Receiver,
   Sender,
   Server: WebSocketServer,
+  subprotocol: { parse: subprotocolParse },
   WebSocket,
   WebSocketServer,
 });

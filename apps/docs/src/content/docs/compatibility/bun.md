@@ -398,7 +398,9 @@ The rest of the table rows above, in the same order.
 ### `routes`
 - Exact paths, `:param` (in `req.params`), trailing `*`, per-method handlers, static `Response`s, Blobs and `Bun.file()`s, for any method.
 - A Blob or static `Response` route sends Bun's `etag`; a `Bun.file()` route is read on each request and sends `last-modified`. A missing file isn't served: the request goes on to the next route or `fetch`.
-- Conditional GETs and HEADs (`If-None-Match`, `If-Match`, `If-Modified-Since`, `If-Unmodified-Since`) get a 304 or 412 as in Bun. No `Range` or `If-Range`.
+- Conditional GETs and HEADs (`If-None-Match`, `If-Match`, `If-Modified-Since`, `If-Unmodified-Since`) get a 304 or 412 as in Bun. A `Bun.file()` (a file route, or a `fetch` handler's `new Response(Bun.file(…))`) answers one byte `Range` with a 206, or a 416 past its end; `If-Range` must match its strong ETag or Last-Modified. Static `Response`s and Blobs ignore `Range`, as in Bun.
+- A method Bun's server doesn't know (`BREW`) gets a 501 with no body. Unlike Bun, the lower-case form of a known one (`patch`) is accepted: a browser sends it as written.
+- `server.fetch()` of a `Bun.file()` that doesn't exist resolves; reading its body rejects with Bun's `ENOENT`.
 - A response whose body is a `Bun.file()` that doesn't exist is a 404 with no body (Bun 1.5), for HEAD too.
 - `server.fetch(input, init?)` calls the `fetch` handler with a Request (a path is joined to the server's origin), without the routes or the `error` handler, and rejects as Bun's does.
 - `Response.json()` of a value with no JSON (`undefined`, a function, a symbol) throws `TypeError: Value is not JSON serializable`, as in Bun 1.5.
@@ -421,6 +423,7 @@ The rest of the table rows above, in the same order.
 - `server.upgrade(req, { data, headers })`. Of `headers`, only Set-Cookie has an effect: the page's socket never sees the others.
 - `open`/`message`/`close`/`drain`/`error`, `send`, `publish`, `subscribe`, `cork`, `close`, and `pause()`/`resume()`/`isPaused` (Bun 1.5: what the client sends while paused arrives after `resume()`). `ping`/`pong` do nothing.
 - What a handler throws goes to `websocket.error(error, ws)`, or is uncaught without one; an `open` that throws closes the socket with 1006.
+- The handlers' `this` is `undefined`, as in Bun.
 - The preview page connects, and so does the program itself: `new WebSocket("ws://localhost:<port>")` to one of its own servers connects in-process, as Bun's client does (binary messages as Buffers by default, `binaryType` `"arraybuffer"` or `"blob"`).
 - A child process's server isn't reachable that way.
 

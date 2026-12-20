@@ -10,6 +10,16 @@ export type Connect = (url: URL) => ((headers: [string, string][], port: Message
 const HANDLERS = ["open", "message", "error", "close"] as const;
 
 /**
+ * What the handshake of an in-process socket answered, for `ws` ('upgrade', 'unexpected-response'): the 101's headers
+ * once open; a refused one's status, headers and body (one of a known length).
+ */
+export const HANDSHAKE = Symbol("handshake");
+export type Handshake = { status: number; statusText?: string; headers: [string, string][]; body?: ArrayBuffer };
+
+/** Bun's `new WebSocket(url, { protocols, headers })`, besides the standard protocols argument. */
+type Options = { protocols?: string | string[]; headers?: HeadersInit };
+
+/**
  * The program's `WebSocket`: to a server it started itself (`ws://localhost:<port>`), connected in-process as Bun's
  * client reaches it on a machine; anything else, the browser's (`Browser`). Like Bun's, it holds the program while it is
  * connecting or open, and its binary messages are Buffers until `binaryType` says otherwise.
@@ -39,13 +49,18 @@ export function loopbackWebSocket(Browser: typeof WebSocket, connect: Connect): 
     /** Sends in order (a Blob is read first). */
     #queue = Promise.resolve();
 
-    constructor(url: string | URL, protocols?: string | string[]) {
+    declare [HANDSHAKE]?: Handshake;
+    constructor(url: string | URL, options?: string | string[] | Options) {
       const u = new URL(url);
       const { port1, port2 } = new MessageChannel();
+      const o: Options = typeof options === "object" && options !== null && !Array.isArray(options) ? options : { protocols: options };
+      const protocols = o.protocols;
       const offered = ([] as string[]).concat(protocols ?? []);
-      const headers: [string, string][] = [["host", u.host]];
+      // The program's headers (not Host, which is the URL's), then the handshake's own.
+      const headers: [string, string][] = [["host", u.host], ...[...new Headers(o.headers)].filter(([k]) => k !== "host" && !/^sec-websocket-(key|version|protocol)$/.test(k))];
       if (offered.length) headers.push(["sec-websocket-protocol", offered.join(", ")]);
       const start = u.protocol === "ws:" ? connect(u) : undefined;
+      // The browser's can't send headers of its own.
       if (!start) return new Browser(url, protocols) as never;
       super();
       Object.defineProperty(this, "url", { value: u.href, enumerable: true });
@@ -61,13 +76,14 @@ export function loopbackWebSocket(Browser: typeof WebSocket, connect: Connect): 
     #emit(event: Event) {
       this.dispatchEvent(event);
     }
-    #receive(m: { type: string; protocol?: string; data?: string | ArrayBuffer; code?: number; reason?: string; status?: number }): void {
+    #receive(m: { type: string; protocol?: string; data?: string | ArrayBuffer; code?: number; reason?: string; status?: number; statusText?: string; headers?: [string, string][]; body?: ArrayBuffer }): void {
       if (m.type === "open") {
         // Closed while connecting: the connection fails.
         if (this.readyState !== 0) {
           this.#port.postMessage({ type: "close", code: 1006, reason: "" });
           return this.#receive({ type: "close", code: 1006 });
         }
+        if (m.headers) this[HANDSHAKE] = { status: 101, statusText: "Switching Protocols", headers: m.headers };
         this.#opened = true;
         this.readyState = 1;
         this.protocol = m.protocol ?? "";
@@ -79,6 +95,7 @@ export function loopbackWebSocket(Browser: typeof WebSocket, connect: Connect): 
       } else if (m.type === "close") {
         if (this.readyState === 3) return;
         const failed = !this.#opened;
+        if (failed && m.status && m.headers) this[HANDSHAKE] = { status: m.status, statusText: m.statusText, headers: m.headers, body: m.body };
         this.readyState = 3;
         this.#port.close();
         release(this);

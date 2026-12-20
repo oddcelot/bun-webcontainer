@@ -8,6 +8,19 @@ import { FUNCTION_HEADER_LINES, registerSource } from "../sourceMaps";
 import { tsconfigFor } from "../../tsconfig";
 import { XHR } from "../xhr";
 import { SourceMap } from "./sourceMap";
+import dc from "./diagnosticsChannel";
+
+/**
+ * Bun 1.5's `module.require` and `module.import` tracing channels, for what goes through the worker: `require()` from
+ * code it runs and computed requires of served CommonJS, and `import(expr)` it loads (`__dynamicImport`). The literal
+ * ones the page wires up statically aren't traced.
+ */
+const onRequire = dc.tracingChannel("module.require");
+const onImport = dc.tracingChannel("module.import");
+const traceContext = (o: object) => Object.assign(Object.create(null), o);
+export function traceImport<T>(parentURL: string, url: unknown, load: () => Promise<T>): Promise<T> {
+  return onImport.hasSubscribers ? onImport.tracePromise(load, traceContext({ parentURL, url })) : load();
+}
 
 /** The step debugger's global in a debug run (worker/debugger.ts; read here, not imported: the page loads this file too). */
 const debug = () => (globalThis as { __dbg?: { active?: boolean; file(id: number, path: string, table: unknown): void } }).__dbg;
@@ -196,6 +209,10 @@ export function createModule(
 
   /** What `require(id)` returns from `from` (a module path or directory ending in `/`), loading it synchronously if needed. */
   function requireFrom(id: string, from: string): unknown {
+    if (typeof id === "string" && id !== "" && onRequire.hasSubscribers) return onRequire.traceSync(requireUntraced, traceContext({ parentFilename: from, id }), undefined, id, from);
+    return requireUntraced(id, from);
+  }
+  function requireUntraced(id: string, from: string): unknown {
     id = String(id);
     if (isBuiltin(id)) return registry[name(id)];
     if (id === "bun:wrap") return (bunWrap ??= evaluateBunWrap());

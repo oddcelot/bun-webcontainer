@@ -8,8 +8,21 @@ import { DBCONFIG_DEFENSIVE, DBCONFIG_DQS_DDL, DBCONFIG_DQS_DML, DBCONFIG_ENABLE
 import fs from "./fs";
 import path from "./path";
 import { fileURLToPath } from "./url";
+import dc from "./diagnosticsChannel";
 
 type Row = Record<string, unknown>;
+
+/**
+ * Bun 1.5's `sqlite.db.query`: each statement once it is done (run to its end, failed, or reset early), with its SQL as
+ * `sqlite3_expanded_sql` writes it and the database. The duration is how long it ran here.
+ */
+const onQuery = dc.channel("sqlite.db.query");
+function publishQuery(s: Stmt, database: DatabaseSync, start: number, exec = false) {
+  if (!onQuery.hasSubscribers) return;
+  // sqlite3_exec skips the whitespace before each statement.
+  const sql = exec ? s.expanded.replace(/^\s+/, "") : s.expanded;
+  onQuery.publish(Object.assign(Object.create(null), { sql, database, duration: Math.round((performance.now() - start) * 1e6) }));
+}
 type Fn = (...args: any[]) => any;
 
 /** An error with a Node `code` that, as in Bun, isn't one of its enumerable keys. */
@@ -233,7 +246,12 @@ export class DatabaseSync {
     const db = this.#db;
     try {
       db.conn.eachStatement(sql, (s) => {
-        while (s.step());
+        const start = performance.now();
+        try {
+          while (s.step());
+        } finally {
+          publishQuery(s, this, start, true);
+        }
       });
     } catch (e) {
       throw fromRaw(e, this);
@@ -582,10 +600,12 @@ export class StatementSync {
 
   #each<T>(args: unknown[], fn: (s: Stmt | null) => T): T {
     const s = this.#start(args);
+    const start = performance.now();
     try {
       return fn(s);
     } finally {
       s?.reset();
+      if (s) publishQuery(s, this.#db, start);
     }
   }
 
@@ -614,9 +634,11 @@ export class StatementSync {
   /** Rows one step at a time, as an iterator (`[object Iterator]`) with `next` and `return`. */
   iterate(...args: unknown[]): Iterator<unknown> {
     let s: Stmt | null | undefined = this.#start(args);
+    const start = performance.now();
     const done = () => Object.assign(Object.create(null), { done: true, value: null });
     const finish = () => {
       s?.reset();
+      if (s) publishQuery(s, this.#db, start);
       s = undefined;
     };
     const it = Object.create(ITERATOR);

@@ -125,6 +125,11 @@ export async function nodeClient(ws: string): Promise<string[]> {
   log("a:", await next(a), "b:", await next(b));
   a.send(new Uint8Array([1, 2, 3]));
   log("a:", await next(a));
+  // Sent once the server has paused: frames it had read already would still come (as from one TCP segment).
+  a.send("pause");
+  const paused = await next(a);
+  a.send("held");
+  log("a paused:", paused, "|", await next(a), "|", await next(a), "b:", await next(b));
   const bClosed = new Promise<string>((r) => b.addEventListener("close", (e) => r(`${e.code} ${JSON.stringify(e.reason)}`)));
   a.close(4001, "bye");
   log("b:", await next(b));

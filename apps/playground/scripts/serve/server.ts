@@ -179,6 +179,133 @@ for (const v of [undefined, () => 1, Symbol("x"), { a: 1 }]) {
   }
 }
 
+// Bun 1.5: one byte range of a Bun.file (a fetch handler's Response, a file route; not a static Response or a Blob),
+// a 501 for a method Bun doesn't know, server.fetch() of a missing file.
+await Bun.write("ranged.txt", "0123456789abcdefghij");
+const ranged = Bun.serve({
+  port: 0,
+  routes: { "/route": Bun.file("ranged.txt"), "/route-response": new Response(Bun.file("ranged.txt"), { headers: { "x-r": "1" } }), "/static": new Response("0123456789abcdefghij") },
+  fetch(req) {
+    const p = new URL(req.url).pathname;
+    if (p === "/etag") return new Response(Bun.file("ranged.txt"), { headers: { etag: '"a"', "x-y": "1", "last-modified": "Wed, 21 Oct 2015 07:28:00 GMT" } });
+    if (p === "/missing") return new Response(Bun.file("nope.txt"), { headers: { "x-m": "1" } });
+    if (p === "/201") return new Response(Bun.file("ranged.txt"), { status: 201 });
+    if (p === "/own-range") return new Response(Bun.file("ranged.txt"), { headers: { "content-range": "bytes 0-1/2" } });
+    if (p === "/m") return new Response(`fetch ${req.method}`);
+    return new Response(Bun.file("ranged.txt"));
+  },
+});
+{
+  const lastModified = (await fetch(ranged.url + "route")).headers.get("last-modified")!;
+  const show = async (method: string, p: string, headers: Record<string, string>) => {
+    const r = await fetch(ranged.url + p.slice(1), { method, headers });
+    console.log("range", method, p, JSON.stringify(headers).replace(lastModified, "<last-modified>"), r.status, heads(r), JSON.stringify(await r.text()));
+  };
+  for (const range of ["bytes=2-5", "bytes=-3", "bytes=15-", "bytes=0-0", "bytes=19-", "bytes=0-100", "bytes=-30", "bytes=20-", "bytes=30-40", "bytes=-0", "bytes=5-2", "bytes=0-1,4-5", "items=0-1", "bytes=a-b", "bytes=-", " Bytes = 2 - 5 "])
+    for (const p of ["/file", "/route"]) await show("GET", p, { range });
+  for (const p of ["/route-response", "/static", "/201", "/own-range"]) await show("GET", p, { range: "bytes=2-5" });
+  await show("HEAD", "/file", { range: "bytes=2-5" });
+  await show("HEAD", "/route", { range: "bytes=30-" });
+  await show("POST", "/file", { range: "bytes=2-5" });
+  await show("POST", "/route", { range: "bytes=2-5" });
+  for (const ifRange of ['"a"', 'W/"a"', '"b"', "Wed, 21 Oct 2015 07:28:00 GMT", "Wed, 21 Oct 2015 07:28:01 GMT", "garbage"]) await show("GET", "/etag", { range: "bytes=2-5", "if-range": ifRange });
+  await show("GET", "/etag", { range: "bytes=30-" });
+  for (const ifRange of [lastModified, `${lastModified} `, '"x"']) await show("GET", "/route", { range: "bytes=2-5", "if-range": ifRange });
+  await show("GET", "/route", { range: "bytes=2-5", "if-none-match": "*" });
+  await show("GET", "/route", { range: "bytes=2-5", "if-modified-since": lastModified });
+  for (const method of ["BREW", "foo", "PROPFIND", "MKADDRESSBOOK", "M-SEARCH", "QUERY"]) {
+    const r = await fetch(ranged.url + "m", { method });
+    console.log("method", method, r.status, heads(r), JSON.stringify(await r.text()));
+  }
+  const viaFetch = await ranged.fetch(new Request(ranged.url + "m", { method: "BREW" }));
+  console.log("server.fetch BREW", viaFetch.status, await viaFetch.text());
+  const missing = await ranged.fetch("/missing");
+  console.log("server.fetch a missing file", missing.status, heads(missing), missing.bodyUsed);
+  await missing.text().then(
+    (t) => console.log("server.fetch a missing file's body", JSON.stringify(t)),
+    (e: Error & { code?: string; syscall?: string }) => console.log("server.fetch a missing file's body rejects", e.name, e.code, e.syscall, e.message),
+  );
+  await show("GET", "/missing", { range: "bytes=2-5" });
+  ranged.stop(true);
+}
+
+// Bun 1.5: `this` in websocket handlers is undefined; `ws`'s handshake: its `headers` option, 'upgrade' with the 101's
+// headers, 'unexpected-response', terminate()'s 1006, and its `extension` and `subprotocol` parsers.
+{
+  const { default: WS } = await import("ws");
+  const http = await import("node:http");
+  console.log("ws exports", Object.keys(WS).sort().join());
+  console.log("ws extension.parse", JSON.stringify(WS.extension.parse('permessage-deflate; client_max_window_bits, foo; a=1; b="x"; a="2", foo')));
+  console.log("ws extension.format", WS.extension.format({ "permessage-deflate": [{ client_max_window_bits: true }, { a: [1, 2] }], foo: {} }));
+  console.log("ws subprotocol.parse", JSON.stringify([...WS.subprotocol.parse("a, b,c\t, d")]));
+  for (const [kind, text] of [["subprotocol", "a, a"], ["subprotocol", "a,"], ["subprotocol", ",a"], ["extension", "a;;"], ["extension", 'a; b="c'], ["extension", "a; b=c "]] as const) {
+    try {
+      console.log("ws", kind, JSON.stringify(text), JSON.stringify(kind === "subprotocol" ? [...WS.subprotocol.parse(text)] : WS.extension.parse(text)));
+    } catch (e) {
+      console.log("ws", kind, JSON.stringify(text), (e as Error).name, (e as Error).message);
+    }
+  }
+  const seen: string[] = [];
+  const hs = Bun.serve({
+    port: 0,
+    fetch(req, server) {
+      if (new URL(req.url).pathname === "/no") return new Response("nope", { status: 403, headers: { "x-r": "1" } });
+      seen.push(`handshake x-a=${req.headers.get("x-a")} protocol=${req.headers.get("sec-websocket-protocol")}`);
+      return server.upgrade(req, { headers: { "x-up": "2", "set-cookie": "a=1" } }) ? undefined : new Response("x");
+    },
+    websocket: {
+      open(this: unknown) {
+        seen.push(`open this=${this}`);
+      },
+      message(this: unknown, ws, m) {
+        seen.push(`message this=${this} ${m}`);
+        if (m === "close") ws.close();
+      },
+      close(this: unknown, _ws, code) {
+        seen.push(`close this=${this} ${code}`);
+      },
+    },
+  });
+  const url = `ws://localhost:${hs.port}/`;
+  const settle = () => Bun.sleep(50);
+  const a = new WS(url, ["p1"], { headers: { "x-a": "1" } });
+  a.on("upgrade", (res: InstanceType<typeof http.IncomingMessage>) =>
+    seen.push(`upgrade ${res.statusCode} ${res.statusMessage} ${Object.keys(res.headers).sort().join()} ${res.headers["x-up"]} ${JSON.stringify(res.headers["set-cookie"])} ${res.headers["sec-websocket-protocol"]} ${res.headers.upgrade} ${res.complete} ${res instanceof http.IncomingMessage}`),
+  );
+  await new Promise((r) => a.once("open", r));
+  a.send("close");
+  await new Promise((r) => a.once("close", r));
+  await settle();
+  console.log("ws handshake:", seen.splice(0).join(" | "));
+  const b = new WS(url, { headers: { "x-a": "2" } });
+  await new Promise((r) => b.once("open", r));
+  b.terminate();
+  const bClosed = await new Promise((r) => b.once("close", (code: number) => r(code)));
+  await settle();
+  console.log("ws terminate:", bClosed, b.readyState, seen.splice(0).join(" | "));
+  const c = new WS(url + "no");
+  c.on("unexpected-response", (req: { method: string; path: string; host: string; destroy: unknown }, res: InstanceType<typeof http.IncomingMessage>) => {
+    let body = "";
+    res.on("data", (d: Buffer) => (body += d));
+    res.on("end", () =>
+      seen.push(`unexpected-response ${res.statusCode} ${res.statusMessage} ${Object.keys(res.headers).sort().join()} ${res.headers["x-r"]} ${req.method} ${req.path} ${req.host} ${typeof req.destroy} ${res instanceof http.IncomingMessage} ${JSON.stringify(body)}`),
+    );
+  });
+  c.on("error", (e: Error) => seen.push(`error ${e.message}`));
+  c.on("close", (code: number) => seen.push(`close ${code}`));
+  await settle();
+  seen.push(`state ${c.readyState}`);
+  c.terminate();
+  await settle();
+  console.log("ws unexpected-response:", seen.splice(0).join(" | "), c.readyState);
+  const g = new WebSocket(url, { headers: { "x-a": "global" }, protocols: ["q"] } as never);
+  await new Promise((r) => (g.onopen = r));
+  g.close();
+  await settle();
+  console.log("WebSocket headers:", seen.splice(0).join(" | "));
+  hs.stop(true);
+}
+
 // `ws`'s client (Bun's own since 1.4.4): to a server of the program, then failures.
 {
   const { default: WS, createWebSocketStream } = await import("ws");
