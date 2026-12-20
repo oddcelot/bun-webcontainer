@@ -82,6 +82,7 @@ import { installBuiltins } from "./builtins";
 import { makeFetchSession } from "./fetchSession";
 import { diff as bunDiff } from "./diff";
 import { makeArchive } from "./archive";
+import { makeImage } from "./image";
 import { setClientWebSocket } from "./node/ws";
 
 type Handler = (req: Request, server: unknown) => Response | Promise<Response>;
@@ -2224,6 +2225,14 @@ const fetchSession = makeFetchSession(globalThis.fetch);
 // Bun.Archive over the project's files; Bun.write takes one too (writeFile).
 const archive = makeArchive({ fs: () => builtins.fs as never, isBunFile: (v): v is BunFile => v instanceof BunFile });
 
+// Bun.Image over the browser's codecs, and Blob#image() (Bun.file(…).image() too).
+const image = makeImage({
+  readPath: (path) => (builtins.fs as { readFileSync(p: string): Uint8Array }).readFileSync(path),
+  isLazyBlob: (v) => v instanceof BunFile || s3.isS3File(v),
+  write: (dest, data) => (globalThis as unknown as { Bun: { write(d: unknown, b: Uint8Array): Promise<number> } }).Bun.write(dest, data),
+});
+Object.defineProperty(Blob.prototype, "image", { value: image.image, writable: true, enumerable: true, configurable: true });
+
 /** The browser's WebSocket client, holding the program while it is connecting or open (loop.ts), as Bun's does. */
 if (typeof globalThis.WebSocket === "function") {
   const BrowserWebSocket = class WebSocket extends globalThis.WebSocket {
@@ -2433,6 +2442,7 @@ async function main() {
     plugin,
     diff: bunDiff,
     Archive: archive.Archive,
+    Image: image.Image,
     FetchSession: fetchSession.FetchSession,
     S3Client: s3.S3Client,
     s3: s3.s3,

@@ -61,7 +61,8 @@ Reported version: `Bun.version` is `1.5.0-browser`. Labels are explained on the 
 | `Bun.diff` | ✅ Works | A port of Bun's: `lines`, `words`, `chars`, `arrays`, `hunks`, `createPatch`, `parsePatch` and `applyPatch`, with Bun's options and errors. On inputs of about 70,000 tokens or more it always finds the shortest diff, where Bun can stop early. |
 | `Bun.Archive` | 🟡 Partial | Creates tar, tar.gz and zip (deflate, store, zstd) and reads them with `files()` and `extract()`. Tarballs are byte for byte Bun's; gzip and zip bytes differ but each side reads the other's. No encrypted zip entries or Deflate64; `extract()` skips symlinks and sets no permissions. |
 | `Bun.FetchSession` | 🟡 Partial | Checks its options as Bun does, and `session.fetch` and `fetch(url, { session })` work. The browser owns the connections, so `tls`, `proxy`, `keepAlive` and `unix` have no effect. |
-| `Bun.Image`, `Bun.ModuleGraph` | ❌ Missing | |
+| `Bun.Image` | 🟡 Partial | Resize (Bun's filters and `fit`), rotate, flip, modulate, EXIF auto-orient, `metadata()`, `placeholder()`, and PNG, JPEG and WebP output to `bytes()`, `blob()`, `dataurl()` and `write()`, with Bun's errors. PNG results have Bun's pixels; JPEG and WebP bytes are the browser's. HEIC, AVIF and TIFF reject as on Linux. [Details](#bunimage) |
+| `Bun.ModuleGraph` | ❌ Missing | |
 | `HTMLRewriter` | 🟡 Partial | Bun's own `lol-html` as wasm, loaded on first use. A string or buffer handler can't return a promise. [Details](#htmlrewriter) |
 
 Try a few of them:
@@ -189,6 +190,13 @@ Not supported: `ipc` and `resourceUsage`.
 - `hash` and `verify` run in a worker of their own, so the program keeps running while they work (about a quarter second for a hash with the defaults). The worker stops 10 seconds after its last job and frees argon2's memory.
 - `hashSync` and `verifySync` run on the program's thread, as in Bun, and block it.
 - A password or hash that isn't a string, ArrayBuffer or view throws `ERR_INVALID_ARG_TYPE`, as in Bun 1.5.
+
+### `Bun.Image`
+- Takes a path, a `data:` URL, bytes, a `Blob` or a `Bun.file`; `Blob#image()` and `Bun.file(…).image()` work too.
+- Resize, rotate, flip, flop, modulate and EXIF auto-orient are Bun's code, so on the same pixels they give Bun's pixels. PNG is read and written by the playground, as Bun's decoder reads it.
+- JPEG, WebP, GIF and BMP are decoded by the browser, and JPEG and WebP are encoded by it: the bytes differ from Bun's, and `quality` is the browser's scale. Bun's JPEG decode at 1/8 steps before a resize isn't done, so resized JPEG pixels differ slightly.
+- `Bun.Image.backend` is `"bun"`; HEIC, AVIF and TIFF reject with `ERR_IMAGE_FORMAT_UNSUPPORTED`, as on Linux. The clipboard methods return `null`, `false` and `-1`.
+- Not supported: PNG `palette`, `colors` and `dither`, JPEG `progressive`, colour profiles (not carried over), and an image as a `Response` body.
 
 ### `Bun.Glob`
 - Bun's own matcher and walker (`bun_glob`, as wasm) over the project's files.
