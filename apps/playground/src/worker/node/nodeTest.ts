@@ -538,7 +538,7 @@ class MockPropertyContext {
 /** `mock.timers`: bun:test's fake timers (Bun's `jest.useFakeTimers`) behind Node's API. */
 class MockTimers {
   enable(options: { apis?: string[]; now?: number | Date } = {}) {
-    fakeTimers.useFakeTimers({ now: options.now });
+    fakeTimers.useFakeTimers({ now: options.now, toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
   }
   tick(ms = 1) {
     fakeTimers.advanceTimersByTime(ms);

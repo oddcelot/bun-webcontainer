@@ -64,6 +64,57 @@ export function serialize(v: unknown, ind = "", seen: unknown[] = []): string {
   return list(`${prefix}{`, "}", items);
 }
 
+/**
+ * Jest's and Vitest's `pretty-format` (Bun 1.5 writes their snapshot files with it): as Bun's above but without its
+ * oddities, functions as `[Function]`, mocks as `[MockFunction]`, symbol keys bare, regular expressions escaped.
+ */
+export function prettyFormat(v: unknown, ind = "", seen: unknown[] = []): string {
+  switch (typeof v) {
+    case "string":
+      return `"${v}"`;
+    case "number":
+      return Object.is(v, -0) ? "-0" : String(v);
+    case "bigint":
+      return `${v}n`;
+    case "symbol":
+    case "boolean":
+    case "undefined":
+      return String(v);
+    case "function": {
+      const mock = (v as { mock?: unknown; mockClear?: unknown }).mock;
+      return typeof mock === "object" && mock !== null && typeof (v as { mockClear?: unknown }).mockClear === "function" ? "[MockFunction]" : "[Function]";
+    }
+  }
+  if (v === null) return "null";
+  if (isAsym(v)) return v.label;
+  if (seen.includes(v)) return "[Circular]";
+  if (v instanceof Date) return Number.isNaN(v.getTime()) ? "Invalid Date" : v.toISOString();
+  if (v instanceof RegExp) return `/${v.source.replace(/[\\^$*+?.()|[\]{}]/g, (c) => `\\${c}`)}/${v.flags}`;
+  if (v instanceof Error) return `[${v.name}: ${v.message}]`;
+  const inner = [...seen, v];
+  const next = ind + "  ";
+  const child = (x: unknown) => prettyFormat(x, next, inner);
+  const list = (open: string, close: string, items: string[]) => (items.length ? `${open}\n${items.map((i) => `${next}${i},\n`).join("")}${ind}${close}` : `${open}${close}`);
+  if (Array.isArray(v)) return list("[", "]", Array.from(v, child));
+  if (v instanceof Map) return list("Map {", "}", [...v].map(([k, x]) => `${child(k)} => ${child(x)}`));
+  if (v instanceof Set) return list("Set {", "}", [...v].map(child));
+  if (v instanceof ArrayBuffer) return list("ArrayBuffer [", "]", [...new Uint8Array(v)].map(String));
+  if (TYPED.some((t) => v instanceof t)) return list(`${(v as object).constructor.name} [`, "]", [...(v as unknown as Iterable<unknown>)].map(child));
+  const proto = Object.getPrototypeOf(v);
+  const name = proto === null ? "" : (proto.constructor?.name ?? "");
+  const prefix = name && name !== "Object" ? `${name} ` : "";
+  const obj = v as Record<string | symbol, unknown>;
+  const items = [
+    ...Object.keys(obj)
+      .sort()
+      .map((k) => `${JSON.stringify(k)}: ${child(obj[k])}`),
+    ...Object.getOwnPropertySymbols(obj)
+      .filter((k) => Object.prototype.propertyIsEnumerable.call(obj, k))
+      .map((k) => `${String(k)}: ${child(obj[k])}`),
+  ];
+  return list(`${prefix}{`, "}", items);
+}
+
 /** A value with the properties a matcher object names replaced by its matchers (`{ id: expect.any(Number) }`). */
 export function withMatchers(received: unknown, props: unknown): unknown {
   if (isAsym(props) || typeof props !== "object" || props === null || typeof received !== "object" || received === null) return isAsym(props) ? props : received;
@@ -80,6 +131,53 @@ const escapeText = (s: string) =>
     // eslint-disable-next-line no-control-regex
     .replace(/[\x00-\x08\x0b-\x1f\x7f]/g, (c) => `\\x${c.charCodeAt(0).toString(16).padStart(2, "0")}`);
 const unescapeText = (s: string) => s.replace(/\\(x[0-9a-fA-F]{2}|[\\`$])/g, (_, c: string) => (c.length === 3 ? String.fromCharCode(parseInt(c.slice(1), 16)) : c));
+
+/** Which tool wrote a snapshot file, by its first line: Bun 1.5 keeps writing it in that format. */
+export type SnapshotFormat = "bun" | "jest" | "vitest";
+const HEADERS: Record<SnapshotFormat, string> = {
+  bun: HEADER,
+  jest: "// Jest Snapshot v1, https://jestjs.io/docs/snapshot-testing\n",
+  vitest: "// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html\n",
+};
+function formatOfFile(text: string): SnapshotFormat {
+  const first = text.slice(0, text.indexOf("\n") >>> 0);
+  if (first.startsWith("// Vitest Snapshot v")) return "vitest";
+  if (first.startsWith("// Jest Snapshot v") && !first.includes("//bun.sh/")) return "jest";
+  return "bun";
+}
+/** jest-snapshot's `printBacktickString`. */
+const backtick = (s: string) => `\`${s.replace(/[\\`]|\$(?=\{)/g, (m) => `\\${m}`)}\``;
+
+/** The npm package `natural-compare`, which Jest and Vitest sort their snapshot files with. */
+export function naturalCompare(a: string, b: string): number {
+  let i = 0;
+  const code = (str: string, pos: number): number => {
+    const c = str.charCodeAt(pos) || 0;
+    return c < 45 || c > 127 ? c : c < 46 ? 65 : c < 48 ? c - 1 : c < 58 ? c + 18 : c < 65 ? c - 11 : c < 91 ? c + 11 : c < 97 ? c - 37 : c < 123 ? c + 5 : c - 63;
+  };
+  const number = (str: string, pos: number): number => {
+    for (i = pos; ; ++i) {
+      const c = code(str, i);
+      if (!(c < 76 && c > 65)) break;
+    }
+    return +str.slice(pos - 1, i);
+  };
+  if (a === b) return 0;
+  let posA = 0;
+  let posB = 0;
+  for (let codeB = 1; codeB; ) {
+    let codeA = code(a, posA++);
+    codeB = code(b, posB++);
+    if (codeA < 76 && codeB < 76 && codeA > 66 && codeB > 66) {
+      codeA = number(a, posA);
+      posA = i;
+      codeB = number(b, posB);
+      posB = i;
+    }
+    if (codeA !== codeB) return codeA < codeB ? -1 : 1;
+  }
+  return 0;
+}
 
 /** The text of an entry in the file: a value on several lines is set off by line breaks. */
 const entryText = (key: string, value: string) => `exports[\`${escapeText(key)}\`] = \`${value.includes("\n") ? `\n${escapeText(value)}\n` : escapeText(value)}\`;\n`;
@@ -108,6 +206,15 @@ export class SnapshotFile {
   private asked = false;
   private inline: { start: number; end: number; text: string }[] = [];
   private source: string | undefined;
+  /** The file's format, once a test asks for a snapshot (a new file's: Vitest's in a Vitest test, else Bun's). */
+  private fmt: SnapshotFormat | undefined;
+  /** Jest's and Vitest's: every entry, matched or written by this run (`checked`) or not. */
+  private entries = new Map<string, { value: string; checked: boolean }>();
+  private dirty = false;
+  /** The file's keys weren't in order: an older Bun may have appended its own entries to it (written back as they are). */
+  private unsorted = false;
+  /** The names of the file's tests that didn't pass: `--update-snapshots` keeps their entries. */
+  private kept: string[][] = [];
   constructor(
     private io: SnapshotIO,
     public file: string,
@@ -121,9 +228,31 @@ export class SnapshotFile {
     const i = this.file.lastIndexOf("/");
     return `${this.file.slice(0, i + 1)}__snapshots__/${this.file.slice(i + 1)}.snap`;
   }
-  /** The key of the test's next snapshot: `describe test name[: hint] N`. */
-  key(test: string, hint?: string) {
-    const base = hint ? `${test}: ${hint}` : test;
+  /** The file's format, fixed by the first test that asks for a snapshot (`vitest`: whether it is a Vitest test). */
+  format(vitest: boolean): SnapshotFormat {
+    if (this.fmt) return this.fmt;
+    this.fmt = this.raw ? formatOfFile(this.raw) : vitest ? "vitest" : "bun";
+    if (this.fmt !== "bun") {
+      for (const [k, v] of this.old) this.entries.set(k, { value: v, checked: false });
+      const keys = [...this.old.keys()];
+      this.unsorted = keys.some((k, i) => i > 0 && naturalCompare(keys[i - 1], k) > 0);
+    }
+    return this.fmt;
+  }
+  /** A test's name as the format has it in keys: its suites' names and its own, by spaces (Vitest's: " > "). */
+  private testName(parts: string[]) {
+    const name = parts.join(this.fmt === "vitest" ? " > " : " ");
+    return this.fmt === "jest" ? name.replace(/\r/g, "\\r").replace(/\n/g, "\\n") : name;
+  }
+  /** A test of the file that didn't pass (skipped, failed, left out): `--update-snapshots` keeps its entries. */
+  keep(parts: string[]) {
+    this.kept.push(parts);
+  }
+  /** The key of the test's next snapshot: `describe test name[: hint] N` (Vitest's: `describe > test > hint N`). */
+  key(parts: string[], hint?: string) {
+    const test = parts.join(this.fmt === "vitest" ? " > " : " ");
+    let base = hint && !(this.fmt === "jest" && !test) ? `${test}${this.fmt === "vitest" ? " > " : ": "}${hint}` : test;
+    if (this.fmt === "jest") base = base.replace(/\r/g, "\\r").replace(/\n/g, "\\n");
     const n = (this.counters.get(base) ?? 0) + 1;
     this.counters.set(base, n);
     return `${base} ${n}`;
@@ -133,6 +262,7 @@ export class SnapshotFile {
    * new entry isn't allowed.
    */
   check(key: string, value: string, ci: boolean): "ok" | "ci" | { expected: string } {
+    if (this.fmt === "jest" || this.fmt === "vitest") return this.checkEntry(key, value, ci);
     const had = this.old.get(key);
     this.asked = true;
     if (had === value && this.update) {
@@ -162,8 +292,67 @@ export class SnapshotFile {
     this.counts.failed++;
     return { expected: had };
   }
+  /** `check` in a Jest or Vitest file (Vitest's values match without the white space around them). */
+  private checkEntry(key: string, value: string, ci: boolean): "ok" | "ci" | { expected: string } {
+    this.asked = true;
+    const had = this.entries.get(key);
+    if (had) {
+      had.checked = true;
+      if (this.fmt === "vitest" ? had.value.trim() === value.trim() : had.value === value) return (this.counts.passed++, "ok");
+      if (!this.update) return (this.counts.failed++, { expected: had.value });
+      had.value = value;
+    } else {
+      if (ci && !this.update) return "ci";
+      this.entries.set(key, { value, checked: true });
+    }
+    this.counts.added++;
+    this.dirty = true;
+    return "ok";
+  }
+  /**
+   * Writes a Jest or Vitest file as jest-snapshot does: its header, then the entries sorted (an unsorted file with
+   * entries this run didn't check stays in its order). `--update-snapshots` drops the entries no test asked for,
+   * but those of tests that didn't pass.
+   */
+  private flushEntries() {
+    if (this.update && [...this.entries.values()].some((e) => !e.checked)) {
+      const kept = new Set(this.kept.map((p) => this.testName(p)));
+      const sep = this.fmt === "vitest" ? " > " : ": ";
+      const stays = (key: string) => {
+        const m = /^(.*) \d+$/s.exec(key);
+        if (!m) return false;
+        const name = m[1];
+        if (kept.has(name)) return true;
+        for (let at = name.indexOf(sep); at >= 0; at = name.indexOf(sep, at + 1)) if (kept.has(name.slice(0, at))) return true;
+        return false;
+      };
+      for (const [k, e] of this.entries) if (!e.checked && !stays(k)) this.entries.delete(k);
+      this.dirty = true;
+    }
+    if (!this.dirty) return;
+    const keys = [...this.entries.keys()];
+    const inOrder = this.unsorted && [...this.entries.values()].some((e) => !e.checked);
+    const order: string[] = [];
+    for (const k of keys) {
+      let at = order.length;
+      if (!inOrder) {
+        at = 0;
+        while (at < order.length && naturalCompare(order[at], k) <= 0) at++;
+      }
+      order.splice(at, 0, k);
+    }
+    const text = order.map((k) => {
+      const v = this.entries.get(k)!.value;
+      return `\nexports[${backtick(k)}] = ${backtick(v.includes("\n") ? `\n${v}\n` : v)};\n`;
+    });
+    this.io.write(this.snapPath(), HEADERS[this.fmt!] + text.join(""));
+  }
   /** Writes the file: new entries appended; with `--update-snapshots`, every entry of the run, in its order. */
   flush() {
+    if (this.fmt === "jest" || this.fmt === "vitest") {
+      this.flushEntries();
+      return this.writeInline();
+    }
     const path = this.snapPath();
     if (this.update) {
       if (!this.changed && [...this.old.keys()].every((k) => this.seen.has(k))) return;
@@ -200,7 +389,7 @@ export function dedent(s: string): string {
 }
 
 /** End of the string, template or comment starting at `i`, or `i` itself when none does. */
-function skipLiteral(src: string, i: number): number {
+export function skipLiteral(src: string, i: number): number {
   const c = src[i];
   if (c === '"' || c === "'") {
     for (let j = i + 1; j < src.length; j++) {
@@ -219,7 +408,7 @@ function skipLiteral(src: string, i: number): number {
 }
 
 /** The index after the bracket that closes the one at `i`. */
-function skipBalanced(src: string, i: number): number {
+export function skipBalanced(src: string, i: number): number {
   let depth = 0;
   for (let j = i; j < src.length; j++) {
     const skipped = skipLiteral(src, j);

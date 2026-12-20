@@ -1,6 +1,6 @@
 import { charDiff, isUtf8Cont } from "./charDiff";
-import { fakeTimers, real, resetFakeTimers } from "./fakeTimers";
-import { dedent, serialize, SnapshotFile, withMatchers, type SnapshotCounts, type SnapshotIO } from "./snapshot";
+import { fakeTimers, real, realNow, resetFakeTimers, useVitestFakeTimers } from "./fakeTimers";
+import { dedent, prettyFormat, serialize, skipBalanced, skipLiteral, SnapshotFile, withMatchers, type SnapshotCounts, type SnapshotIO } from "./snapshot";
 import { bunInspect, formatLog } from "../inspect";
 import { inspect, isDeepStrictEqual } from "./util";
 import type { TestOptions } from "../../testArgs";
@@ -11,9 +11,9 @@ import type { MockHost } from "./module";
 
 type Fn = (done?: (err?: unknown) => void) => unknown;
 /** `body`: whether it was given a function (a `test.todo` without one doesn't run with `--todo`). */
-type Case = { kind: "case"; name: string; fn: Fn; body: boolean; mode: Mode; timeout: number; failing: boolean; vitest: boolean };
+type Case = { kind: "case"; name: string; fn: Fn; body: boolean; mode: Mode; timeout: number; failing: boolean; vitest: boolean; fixtures?: Fixtures; param?: Param };
 /** What `test.skip.failing` and friends have said so far: the mode, and `.failing`; `vitest`: the function is `"vitest"`'s (test.ts vitestModule). `.concurrent` and `.serial` change nothing here (tests run in turn). */
-type Flags = { mode: Mode; failing: boolean; vitest: boolean };
+type Flags = { mode: Mode; failing: boolean; vitest: boolean; fixtures?: Fixtures; row?: { value: unknown } };
 type Suite = { kind: "suite"; name: string; parent?: Suite; items: (Suite | Case)[]; mode: Mode; hooks: Record<Hook, Fn[]> };
 type Mode = "run" | "skip" | "todo" | "only";
 type Hook = "beforeAll" | "beforeEach" | "afterEach" | "afterAll" | "aroundEach" | "aroundAll";
@@ -352,7 +352,8 @@ function subset(obj: unknown, sub: unknown): boolean {
  */
 type Result = { pass: boolean; expected?: unknown; received?: unknown; label?: string; rlabel?: string; diff?: boolean; noArg?: boolean; custom?: { args?: string; message: string }; args?: string; message?: string };
 /** `name`: the matcher's own name (`toThrow` for `toThrowError`), as its signature prints it. */
-type Ctx = { mode?: "resolves" | "rejects"; not?: boolean; name?: string };
+/** `label`: expect()'s message, which takes the signature's place; `polled`: an attempt of expect.poll (not counted). */
+type Ctx = { mode?: "resolves" | "rejects"; not?: boolean; name?: string; label?: string; polled?: boolean };
 const num = (v: unknown, name: string) => {
   if (typeof v !== "number" && typeof v !== "bigint") throw new TypeError(`expect(received).${name}(): received value must be a number or bigint`);
   return v;
@@ -640,6 +641,9 @@ Object.assign(matchers, {
 /** The test file being run, its snapshots, and the name of the test running (`describe` names and its own, by spaces). */
 let snapshots: SnapshotFile | undefined;
 let testName = "";
+/** The running test's suites' names and its own, and whether it is a Vitest test (whose new snapshot file is Vitest's). */
+let testParts: string[] = [];
+let testVitest = false;
 const snapCounts: SnapshotCounts = { passed: 0, added: 0, failed: 0 };
 const isCI = () => {
   const v = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env?.CI;
@@ -671,7 +675,9 @@ function snapshotMatcher(name: "toMatchSnapshot" | "toMatchInlineSnapshot") {
       const props = typeof a[0] === "object" && a[0] !== null ? a[0] : undefined;
       const text = props !== undefined ? a[1] : a[0];
       if (props !== undefined && !subset(r, props)) return { pass: false, custom: { args: "propertyMatchers", message: `Expected propertyMatchers to match properties from received object\n\nReceived: ${stringify(r)}` } };
-      const value = serialize(props !== undefined ? withMatchers(r, props) : r);
+      // A Jest or Vitest file holds values as their pretty-format prints them.
+      const pretty = !inline && snapshots.format(testVitest) !== "bun";
+      const value = (pretty ? prettyFormat : serialize)(props !== undefined ? withMatchers(r, props) : r);
       const show = (v: string) => (v.includes("\n") ? `\n${v}\n` : v);
       const mismatch = (expected: string) =>
         value.includes("\n") || expected.includes("\n") ? diffText(show(expected), show(value)) : `Expected: ${expected}\nReceived: ${value}\n`;
@@ -694,7 +700,7 @@ function snapshotMatcher(name: "toMatchSnapshot" | "toMatchInlineSnapshot") {
         snapCounts.failed++;
         return { pass: false, custom: { args: "expected", message: mismatch(expected) } };
       }
-      const key = snapshots.key(testName, typeof text === "string" ? text : undefined);
+      const key = snapshots.key(testParts, typeof text === "string" ? text : undefined);
       const res = snapshots.check(key, value, ci);
       if (res === "ok") return { pass: true };
       if (res === "ci") return refused("Snapshot", `Snapshot name: ${JSON.stringify(key)}\n${received(value)}`);
@@ -710,24 +716,24 @@ let update = false;
 let pendingChecks: Promise<unknown>[] = [];
 
 function check(name: string, recv: unknown, args: unknown[], not: boolean, ctx: Ctx): void | Promise<void> {
-  expectCalls++;
-  testAssertions++;
+  if (!ctx.polled) (expectCalls++, testAssertions++);
   name = ALIASES[name] ?? name;
   const res = matchers[name](recv, ...args);
   const out = typeof res === "function" ? res({ ...ctx, not, name }) : res;
   if (!(out instanceof Promise)) return verdict(name, args, not, ctx, out);
   const settled = out.then((r) => verdict(name, args, not, ctx, r));
   // Handled here, so one nobody awaits isn't an unhandled rejection: the test reports it.
-  if (!ctx.mode) pendingChecks.push(settled.then(() => undefined, (e: unknown) => ({ failed: e })));
+  if (!ctx.mode && !ctx.polled) pendingChecks.push(settled.then(() => undefined, (e: unknown) => ({ failed: e })));
   return settled;
 }
 
 function verdict(name: string, args: unknown[], not: boolean, ctx: Ctx, res: Result) {
   if (res.pass !== not) return;
-  if (res.message !== undefined) throw new ExpectError(`${sigOf({ not, name }, res.args ?? "")}\n\n${res.message}`);
+  if (res.message !== undefined) throw new ExpectError(`${ctx.label ?? sigOf({ not, name }, res.args ?? "")}\n\n${res.message}`);
   // A matcher of expect.extend fails with its message alone (Bun 1.5); the built-in ones with their signature first.
   if (res.custom) throw new ExpectError(res.custom.args === undefined ? res.custom.message : `expect(received).${name}(${res.custom.args})\n\n${res.custom.message}`);
-  const sig = `expect(${ctx.mode ? `received).${ctx.mode}` : "received)"}${not ? ".not" : ""}.${name}(${args.length ? "expected" : ""})`;
+  // (Bun 1.5 leaves `.resolves`/`.rejects` out of it.)
+  const sig = ctx.label ?? `expect(received)${not ? ".not" : ""}.${name}(${args.length ? "expected" : ""})`;
   let detail: string;
   const label = res.label ?? "Expected";
   const hasExpected = "expected" in res;
@@ -745,31 +751,107 @@ class AssertionError extends Error {
   name = "AssertionError";
 }
 
-function makeExpect(actual: unknown, not = false, mode?: Ctx["mode"]): object {
+/** `soft`: expect.soft's, whose failures fail the test running and let it go on. `label`: expect()'s message. */
+type ExpectOpts = { soft?: boolean; label?: string };
+
+function makeExpect(actual: unknown, not = false, mode?: Ctx["mode"], opts: ExpectOpts = {}): object {
+  const label = typeof opts.label === "string" ? opts.label : undefined;
   return new Proxy(
     {},
     {
       get(_, name: string) {
-        if (name === "not") return makeExpect(actual, !not, mode);
-        if (name === "resolves" || name === "rejects") return makeExpect(actual, not, name);
+        if (name === "not") return makeExpect(actual, !not, mode, opts);
+        if (name === "resolves" || name === "rejects") return makeExpect(actual, not, name, opts);
         if (name === "then") return undefined;
         if (!(name in matchers) && !(name in ALIASES)) throw new TypeError(`expect(...).${name} is not supported here`);
-        return (...args: unknown[]) => {
-          if (!mode) return check(name, actual, args, not, {});
+        const run = (args: unknown[]) => {
+          if (!mode) return check(name, actual, args, not, { label });
           return Promise.resolve(actual).then(
             (v) => {
               if (mode === "rejects") throw new ExpectError("Expected promise that rejects\nReceived promise that resolved");
-              return check(name, v, args, not, { mode });
+              return check(name, v, args, not, { mode, label });
             },
             (e) => {
               if (mode === "resolves") throw new ExpectError(`Expected promise that resolves\nReceived promise that rejected: ${pretty(e)}`);
-              return check(name, e, args, not, { mode });
+              return check(name, e, args, not, { mode, label });
             },
           );
+        };
+        if (!opts.soft) return (...args: unknown[]) => run(args);
+        return (...args: unknown[]) => {
+          try {
+            const r = run(args);
+            return r instanceof Promise ? r.catch(failSoftly) : r;
+          } catch (e) {
+            failSoftly(e);
+          }
         };
       },
     },
   );
+}
+
+/** The failures of the test running now that `expect.soft` let it go on after; outside a test, it throws. */
+let softErrors: unknown[] | undefined;
+function failSoftly(e: unknown) {
+  if (!softErrors) throw e;
+  softErrors.push(e);
+}
+
+/** Matchers expect.poll refuses (as Vitest does): a throw is retried, and a new snapshot would pass on the first try. */
+const NOT_POLLED = ["toThrow", "toThrowError", "toMatchSnapshot", "toMatchInlineSnapshot", "toThrowErrorMatchingSnapshot", "toThrowErrorMatchingInlineSnapshot"];
+
+/**
+ * `expect.poll(fn, { interval, timeout, message })`: each matcher calls `fn` (awaited) and checks what it returned
+ * until that passes; after `timeout` ms, the last failure, with "Matcher did not succeed in time." as its cause. One
+ * expect() call, however many attempts. With fake timers, each wait moves their clock by the interval.
+ */
+function pollExpect(fn: unknown, options?: unknown): object {
+  if (typeof fn !== "function") throw new TypeError(`The "fn" argument must be of type function. Received ${oneLine(fn)}`);
+  if (options !== undefined && !isObject(options)) throw new TypeError(`The "options" argument must be of type object. Received ${oneLine(options)}`);
+  const o = (options ?? {}) as { interval?: unknown; timeout?: unknown; message?: unknown };
+  const interval = o.interval === undefined ? 50 : Number(o.interval) === 0 ? 0 : Math.max(1, Math.trunc(Number(o.interval)) || 1);
+  const timeout = o.timeout === undefined ? 1000 : Math.max(0, Number(o.timeout) || 0);
+  const label = typeof o.message === "string" ? o.message : undefined;
+  const make = (not: boolean): object =>
+    new Proxy(
+      {},
+      {
+        get(_, name: string) {
+          if (name === "not") return make(!not);
+          if (name === "resolves" || name === "rejects") throw new Error(`expect.poll() does not support .${name}`);
+          if (name === "then") return undefined;
+          if (!(name in matchers) && !(name in ALIASES)) throw new TypeError(`expect(...).${name} is not supported here`);
+          return (...args: unknown[]) => {
+            expectCalls++;
+            testAssertions++;
+            if (NOT_POLLED.includes(name)) throw new Error(`expect.poll() does not support .${name}(). Use vi.waitFor() instead`);
+            const polled = (async () => {
+              const deadline = realNow() + timeout;
+              let last: unknown;
+              for (;;) {
+                try {
+                  await check(name, await (fn as () => unknown)(), args, not, { label, polled: true });
+                  return;
+                } catch (e) {
+                  last = e ?? new Error("thrown undefined");
+                }
+                if (realNow() >= deadline) break;
+                if (fakeTimers.isFakeTimers()) fakeTimers.advanceTimersByTime(interval);
+                await new Promise((r) => real.setTimeout(r, fakeTimers.isFakeTimers() ? 1 : Math.max(1, Math.min(interval, deadline - realNow()))));
+              }
+              const timedOut = new Error("Matcher did not succeed in time.");
+              if (!isObject(last)) throw timedOut;
+              if (!("cause" in (last as object))) Object.defineProperty(last, "cause", { value: timedOut, writable: true, configurable: true, enumerable: false });
+              throw last;
+            })();
+            pendingChecks.push(polled.then(() => undefined, (e: unknown) => ({ failed: e })));
+            return polled;
+          };
+        },
+      },
+    );
+  return make(false);
 }
 
 // ---- expect.extend, expect.assertions ----
@@ -821,7 +903,9 @@ let testAssertions = 0;
 let expectedAssertions: number | undefined;
 let needAssertions = false;
 
-const expect = Object.assign((actual: unknown) => makeExpect(actual) as Record<string, any>, {
+const expect = Object.assign((actual: unknown, message?: unknown) => makeExpect(actual, false, undefined, { label: message as string }) as Record<string, any>, {
+  soft: (actual: unknown, message?: unknown) => makeExpect(actual, false, undefined, { soft: true, label: message as string }) as Record<string, any>,
+  poll: (fn: unknown, options?: unknown) => pollExpect(fn, options) as Record<string, any>,
   anything: () => new Asym("Anything", (v) => v !== null && v !== undefined),
   any: (c: Function) =>
     new Asym(`Any<${c.name}>`, (v) => (c === String ? typeof v === "string" : c === Number ? typeof v === "number" : c === Boolean ? typeof v === "boolean" : c === Function ? typeof v === "function" : v instanceof c)),
@@ -1052,12 +1136,12 @@ function unstubAllGlobals() {
 /** `vi.waitFor`: calls `cb` until it doesn't throw (or reject), every `interval` ms, for up to `timeout` ms. */
 async function waitFor<T>(cb: () => T | Promise<T>, opts: number | { timeout?: number; interval?: number } = {}): Promise<T> {
   const { timeout = 1000, interval = 50 } = typeof opts === "number" ? { timeout: opts } : opts;
-  const end = performance.now() + timeout;
+  const end = real.now() + timeout;
   for (;;) {
     try {
       return await cb();
     } catch (e) {
-      if (performance.now() + interval > end) throw e;
+      if (real.now() + interval > end) throw e;
     }
     await new Promise((r) => real.setTimeout(r, interval));
   }
@@ -1065,11 +1149,11 @@ async function waitFor<T>(cb: () => T | Promise<T>, opts: number | { timeout?: n
 /** `vi.waitUntil`: calls `cb` until it returns something truthy, which it returns; Vitest's error after `timeout` ms. */
 async function waitUntil<T>(cb: () => T | Promise<T>, opts: number | { timeout?: number; interval?: number } = {}): Promise<T> {
   const { timeout = 1000, interval = 50 } = typeof opts === "number" ? { timeout: opts } : opts;
-  const end = performance.now() + timeout;
+  const end = real.now() + timeout;
   for (;;) {
     const v = await cb();
     if (v) return v;
-    if (performance.now() + interval > end) throw new Error("Timed out in waitUntil!");
+    if (real.now() + interval > end) throw new Error("Timed out in waitUntil!");
     await new Promise((r) => real.setTimeout(r, interval));
   }
 }
@@ -1142,6 +1226,255 @@ const vi = {
   resetConfig() {},
 };
 
+// ---- fixtures (Vitest's test.extend, as Bun 1.5 has them) ----
+
+/**
+ * What a callback's parameter at `index` is, read from its source as Bun does (test_context_parameter.rs): absent, an
+ * object pattern (the names it destructures), one with a rest property, or something else (its name, if an identifier).
+ */
+type Param = { kind: "absent" } | { kind: "props"; names: string[] } | { kind: "rest" } | { kind: "other"; name?: string };
+
+/** The top-level pieces of `src` between `from` and `to`, split at commas. */
+function splitTop(src: string, from: number, to: number): string[] {
+  const out: string[] = [];
+  let start = from;
+  for (let j = from; j < to; j++) {
+    const skipped = skipLiteral(src, j);
+    if (skipped !== j) j = skipped - 1;
+    else if ("([{".includes(src[j])) j = skipBalanced(src, j) - 1;
+    else if (src[j] === ",") (out.push(src.slice(start, j).trim()), (start = j + 1));
+  }
+  const last = src.slice(start, to).trim();
+  if (last) out.push(last);
+  return out;
+}
+
+function paramOf(fn: unknown, index: number): Param {
+  if (typeof fn !== "function") return { kind: "absent" };
+  const src = Function.prototype.toString.call(fn);
+  if (/\{\s*\[native code\]\s*\}$/.test(src) || /^class\b/.test(src)) return { kind: "absent" };
+  let params: string[];
+  const single = /^(?:async\s+)?([\w$]+)\s*=>/.exec(src);
+  if (single && single[1] !== "async") params = [single[1]];
+  else {
+    const open = src.indexOf("(");
+    if (open < 0) return { kind: "absent" };
+    params = splitTop(src, open + 1, skipBalanced(src, open) - 1);
+  }
+  const p = params[index];
+  if (p === undefined) return { kind: "absent" };
+  if (p.startsWith("...")) return { kind: "other" };
+  if (p.startsWith("{")) {
+    const names: string[] = [];
+    for (const prop of splitTop(p, 1, skipBalanced(p, 0) - 1)) {
+      if (prop.startsWith("...")) return { kind: "rest" };
+      if (prop.startsWith("[")) continue;
+      const key = /^(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|([\w$]+))/.exec(prop);
+      if (!key) continue;
+      const name = key[1] ?? key[2] ?? key[3];
+      names.push(key[3] !== undefined && /^\d/.test(name) ? String(Number(name)) : name);
+    }
+    return { kind: "props", names };
+  }
+  const id = /^([\w$]+)\s*(?:=|$)/.exec(p);
+  return { kind: "other", name: id?.[1] };
+}
+
+type Scope = "test" | "file" | "worker";
+const SCOPES: Scope[] = ["test", "file", "worker"];
+type FixtureDef = { name: string; kind: "value" | "use" | "builder"; value: unknown; auto: boolean; scope: Scope; deps: string[]; parent?: FixtureDef };
+/** What `test.extend()` returned a test for: its fixtures (the latest of each name), and those of file scope set up so far. */
+type Fixtures = { defs: FixtureDef[]; started: Map<FixtureDef, Promise<unknown>>; values: Map<string, unknown> };
+/** The context names a fixture can depend on without being one (Bun's BUILTIN). */
+const BUILTIN = new Set(["task", "expect", "signal", "skip", "annotate", "onTestFinished", "onTestFailed", "bench"]);
+/** File- and worker-scoped fixtures' teardowns, run when the file's tests are done (last set up first). */
+let fileTeardowns: (() => Promise<unknown>)[] = [];
+
+const isFixtureOptions = (v: unknown) => isObject(v) && !Array.isArray(v) && typeof v !== "function" && ["auto", "scope", "injected"].some((k) => (v as Record<string, unknown>)[k] !== undefined);
+
+/** `test.extend(fixtures)` or `test.extend(name, [options,] builder)`: the parent's fixtures with these on top. */
+function defineFixtures(parent: Fixtures | undefined, first: unknown, second: unknown, third: unknown): Fixtures {
+  const sig = "test.extend()";
+  const defs = [...(parent?.defs ?? [])];
+  const errors: string[] = [];
+  const add = (name: string, value: unknown, options: unknown, kind: FixtureDef["kind"]) => {
+    const replaced = defs.find((d) => d.name === name);
+    let auto = replaced?.auto ?? false;
+    let scope: Scope = replaced?.scope ?? "test";
+    if (isObject(options)) {
+      const o = options as { auto?: unknown; scope?: unknown };
+      const givenAuto = !!o.auto;
+      let givenScope: Scope = "test";
+      if (o.scope !== undefined) {
+        if (SCOPES.includes(String(o.scope) as Scope)) givenScope = String(o.scope) as Scope;
+        else errors.push(`${sig}: fixture ${JSON.stringify(name)} has the unknown scope ${JSON.stringify(String(o.scope))}. Expected "test", "file" or "worker"`);
+      }
+      if (replaced && givenScope !== scope) errors.push(`${sig}: fixture ${JSON.stringify(name)} is already defined with the scope "${scope}"`);
+      if (replaced && givenAuto !== auto) errors.push(`${sig}: fixture ${JSON.stringify(name)} is already defined with { auto: ${auto} }`);
+      auto = givenAuto;
+      scope = givenScope;
+    }
+    if (current !== root && scope !== "test") errors.push(`${sig}: the ${scope}-scoped fixture ${JSON.stringify(name)} cannot be defined inside describe(). Define it at the top level of the file`);
+    let deps: string[] = [];
+    if (typeof value === "function") {
+      const p = paramOf(value, 0);
+      if (p.kind === "props") deps = p.names;
+      else if (p.kind === "rest") errors.push(`${sig}: the first parameter of fixture ${JSON.stringify(name)} cannot have a rest property`);
+      else if (p.kind === "other") errors.push(`${sig}: the first parameter of fixture ${JSON.stringify(name)} must be an object destructuring pattern${p.name ? `, received ${JSON.stringify(p.name)}` : ""}`);
+    }
+    const def: FixtureDef = { name, kind: typeof value === "function" ? kind : "value", value, auto, scope, deps, parent: replaced };
+    const at = replaced ? defs.indexOf(replaced) : -1;
+    if (at >= 0) defs[at] = def;
+    else defs.push(def);
+  };
+  if (typeof first === "string") {
+    if (third !== undefined) add(first, third, second, "builder");
+    else if (isFixtureOptions(second)) add(first, {}, second, "builder");
+    else add(first, second, undefined, "builder");
+  } else if (isObject(first) && typeof first !== "function") {
+    for (const [name, raw] of Object.entries(first as object)) {
+      let value: unknown = raw;
+      let options: unknown;
+      if (Array.isArray(raw) && raw.length >= 2 && isFixtureOptions(raw[1])) [value, options] = raw;
+      add(name, value, options, "use");
+    }
+  } else throw new TypeError(`The "fixtures" argument must be of type object or string. Received ${oneLine(first)}`);
+  for (const def of defs)
+    for (const dep of def.deps) {
+      if (BUILTIN.has(dep)) continue;
+      const found = defs.find((d) => d.name === dep);
+      if (!found) errors.push(`${sig}: fixture ${JSON.stringify(def.name)} depends on ${JSON.stringify(dep)}, which is not a fixture`);
+      else if (found === def && !def.parent) errors.push(`${sig}: fixture ${JSON.stringify(def.name)} depends on itself, and there is no earlier ${JSON.stringify(def.name)} for it to extend`);
+      else if (found !== def && SCOPES.indexOf(def.scope) > SCOPES.indexOf(found.scope))
+        errors.push(`${sig}: the ${def.scope}-scoped fixture ${JSON.stringify(def.name)} cannot depend on the ${found.scope}-scoped fixture ${JSON.stringify(dep)}`);
+    }
+  if (errors.length === 1) throw new Error(errors[0]);
+  if (errors.length) throw new AggregateError(errors.map((e) => new Error(e)), `${sig}: ${errors.length} of the fixtures cannot be used`);
+  return { defs, started: new Map(), values: new Map() };
+}
+
+/** The fixtures a callback destructuring `names` needs, dependencies first (and the automatic ones). */
+function fixtureOrder(f: Fixtures, names: string[], inSuiteHook = false): FixtureDef[] {
+  const order: FixtureDef[] = [];
+  const visit = (def: FixtureDef, stack: FixtureDef[]) => {
+    if (order.includes(def)) return;
+    if (stack.includes(def)) throw new Error(`Fixtures depend on each other: ${[...stack.slice(stack.indexOf(def)), def].map((d) => d.name).join(" <- ")}`);
+    for (const dep of def.deps) {
+      const next = dep === def.name ? def.parent : f.defs.find((d) => d.name === dep);
+      if (next) visit(next, [...stack, def]);
+    }
+    order.push(def);
+  };
+  for (const def of f.defs) if ((def.auto && !(inSuiteHook && def.scope === "test")) || names.includes(def.name)) visit(def, []);
+  return order;
+}
+
+/** A test's fixtures set up so far, and how to tear them down (last first). */
+type FixtureRun = { ready: Set<FixtureDef>; teardowns: (() => Promise<unknown>)[] };
+
+/**
+ * Starts one fixture with `ctx` (the values it depends on): resolves once it has a value (`use(value)`, or what a
+ * builder returns); `onReady` gets the value and the teardown, which lets `use()` return and awaits the rest of it.
+ */
+function startFixture(def: FixtureDef, ctx: object, onReady: (value: unknown, teardown: () => Promise<unknown>) => void): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    let used = false;
+    let release!: () => void;
+    const released = new Promise<void>((r) => (release = r));
+    let cleanup: (() => unknown) | undefined;
+    let returned: unknown;
+    const ready = (value: unknown, teardown: () => Promise<unknown>) => {
+      used = true;
+      onReady(value, teardown);
+      resolve(value);
+    };
+    const use = (value: unknown) => {
+      if (used) throw new Error(`use() of fixture ${JSON.stringify(def.name)} was called more than once`);
+      ready(value, async () => (release(), await returned));
+      return released;
+    };
+    const onCleanup = (fn: unknown) => {
+      if (typeof fn !== "function") throw new TypeError(`The "cleanup" argument must be of type function. Received ${oneLine(fn)}`);
+      if (cleanup) throw new Error(`onCleanup() of fixture ${JSON.stringify(def.name)} was called more than once`);
+      cleanup = fn as () => unknown;
+    };
+    try {
+      returned = (def.value as (ctx: object, second: unknown) => unknown)(ctx, def.kind === "builder" ? { onCleanup } : use);
+    } catch (e) {
+      return reject(e);
+    }
+    Promise.resolve(returned).then(
+      (v) => {
+        if (used) return;
+        if (def.kind === "builder") ready(v, async () => cleanup?.());
+        else reject(new Error(`Fixture ${JSON.stringify(def.name)} returned without calling use()`));
+      },
+      (e) => void (used || reject(e)),
+    );
+    // A rejection after use() is the teardown's to report.
+    if (isThenable(returned)) (returned as Promise<unknown>).catch(() => {});
+  });
+}
+
+/** Sets up what a callback destructuring `param` needs in `ctx` (a test's context), in order. */
+async function setUpFixtures(f: Fixtures, param: Param, ctx: Record<string, unknown>, run: FixtureRun) {
+  if (param.kind === "rest") throw new Error("The parameter that fixtures are destructured from cannot have a rest property");
+  if (param.kind === "other")
+    throw new Error(`The parameter that fixtures are destructured from must be an object destructuring pattern${param.name ? `, received ${JSON.stringify(param.name)}` : ""}`);
+  for (const def of fixtureOrder(f, param.kind === "props" ? param.names : [])) {
+    if (def.scope !== "test") {
+      ctx[def.name] = await fileFixture(f, def);
+      continue;
+    }
+    if (run.ready.has(def)) continue;
+    if (def.kind === "value") {
+      run.ready.add(def);
+      ctx[def.name] = def.value;
+      continue;
+    }
+    await startFixture(def, ctx, (value, teardown) => {
+      run.ready.add(def);
+      ctx[def.name] = value;
+      run.teardowns.unshift(teardown);
+    });
+  }
+}
+
+/** A file- or worker-scoped fixture's value, set up the first time a test of the file asks for it. */
+function fileFixture(f: Fixtures, def: FixtureDef): Promise<unknown> {
+  let started = f.started.get(def);
+  if (!started) {
+    if (def.kind === "value") started = Promise.resolve(def.value);
+    else {
+      const ctx: Record<string, unknown> = {};
+      for (const d of f.defs) if (d.scope !== "test" && SCOPES.indexOf(d.scope) >= SCOPES.indexOf(def.scope) && f.values.has(d.name)) ctx[d.name] = f.values.get(d.name);
+      started = startFixture(def, ctx, (value, teardown) => {
+        f.values.set(def.name, value);
+        fileTeardowns.unshift(teardown);
+      });
+    }
+    f.started.set(def, started);
+    started.catch(() => {});
+  }
+  return started;
+}
+
+/** The end of a file: its file-scoped fixtures torn down, and forgotten (the next file sets them up again). */
+async function tearDownFileFixtures(touched: Set<Fixtures>) {
+  for (const t of fileTeardowns.splice(0)) {
+    try {
+      await t();
+    } catch (e) {
+      unhandledErrors++;
+      report.error(`\n# Unhandled error between tests\n-------------------------------\n${failure(e)}\n-------------------------------\n`);
+    }
+  }
+  for (const f of touched) (f.started.clear(), f.values.clear());
+  touched.clear();
+}
+/** The fixture sets the file's tests used. */
+const usedFixtures = new Set<Fixtures>();
+
 // ---- registration ----
 
 /** A value in a title (`%o`, `%p`, `%s` of what isn't a string): Bun's console format on one line, an error as `[Error: message]`. */
@@ -1159,7 +1492,31 @@ function title(t: string, row: unknown, idx: number): string {
 
 function defineTest(name: string, fn: Fn | undefined, flags: Flags, opts?: number | { timeout?: number }) {
   const timeout = typeof opts === "number" ? opts : (opts?.timeout ?? defaultTimeout);
-  current.items.push({ kind: "case", name, fn: fn ?? (() => {}), body: !!fn, mode: fn || flags.mode === "todo" ? flags.mode : "todo", timeout, failing: flags.failing, vitest: flags.vitest });
+  let body = fn;
+  let param: Param | undefined;
+  // An extended test's fixtures are the properties its callback destructures (the second parameter of `.for`'s).
+  if (fn && flags.fixtures) {
+    param = paramOf(fn, flags.row ? 1 : 0);
+    const [call, ordinal] = flags.row ? ["test.for()", "second"] : ["test()", "first"];
+    const why = "fixtures are chosen by the properties it destructures";
+    const wrong =
+      param.kind === "rest"
+        ? `${call} expects the ${ordinal} parameter of its callback not to have a rest property: ${why}`
+        : param.kind === "other"
+          ? `${call} expects the ${ordinal} parameter of its callback to be an object destructuring pattern${param.name ? `, received ${JSON.stringify(param.name)}` : ""}: ${why}`
+          : undefined;
+    if (wrong) {
+      const err = new Error(wrong);
+      body = () => Promise.reject(err);
+      param = undefined;
+    }
+  }
+  if (body && flags.row) {
+    const inner = body as (row: unknown, ctx: unknown) => unknown;
+    const row = flags.row.value;
+    body = ((ctx: unknown) => inner(row, ctx)) as Fn;
+  }
+  current.items.push({ kind: "case", name, fn: body ?? (() => {}), body: !!fn, mode: fn || flags.mode === "todo" ? flags.mode : "todo", timeout, failing: flags.failing, vitest: flags.vitest, fixtures: flags.fixtures, param });
 }
 
 function defineSuite(name: string, fn: () => void, flags: Flags) {
@@ -1178,12 +1535,22 @@ function defineSuite(name: string, fn: () => void, flags: Flags) {
  * `test`/`describe` with `.skip`, `.only`, `.todo`, `.failing`, `.concurrent`, `.serial` (each chaining into the others),
  * `.each`, `.if`, `.skipIf`, `.todoIf`.
  */
-function api<A extends unknown[]>(define: (name: string, fn: any, flags: Flags, ...rest: A) => void, vitest = false) {
+function api<A extends unknown[]>(define: (name: string, fn: any, flags: Flags, ...rest: A) => void, vitest = false, isTest = false) {
   const make = (flags: Flags): any => {
     const mode = (m: Mode) => make({ ...flags, mode: m });
     const call = (name: string, fn: any, ...rest: A) => define(name, fn, flags, ...rest);
-    const each = (rows: unknown[]) => (name: string, fn: (...a: any[]) => unknown, ...rest: A) =>
-      rows.forEach((row, i) => define(title(name, row, i), Array.isArray(row) ? () => fn(...row) : () => fn(row), flags, ...rest));
+    // Vitest spreads the rows only when every one is an array.
+    const each = (rows: unknown[]) => (name: string, fn: (...a: any[]) => unknown, ...rest: A) => {
+      const spread = !flags.vitest || rows.every((row) => Array.isArray(row));
+      rows.forEach((row, i) => define(title(name, row, i), spread && Array.isArray(row) ? () => fn(...row) : () => fn(row), flags, ...rest));
+    };
+    // `.for` (Vitest's, from "bun:test" too): the row as it is, then (a test's) the context.
+    const forRows = (rows: unknown[]) => (name: string, fn: (...a: any[]) => unknown, ...rest: A) => {
+      if (!Array.isArray(rows)) throw new Error(`Expected array, got ${oneLine(rows)}`);
+      rows.forEach((row, i) =>
+        define(title(name, row ?? [], i), isTest || !fn ? fn : () => fn(row), { ...flags, vitest: true, ...(isTest && { row: { value: row } }) }, ...rest),
+      );
+    };
     const lazy = (get: () => unknown) => ({ get, enumerable: true });
     return Object.defineProperties(call, {
       skip: lazy(() => mode("skip")),
@@ -1195,6 +1562,9 @@ function api<A extends unknown[]>(define: (name: string, fn: any, flags: Flags, 
       concurrent: lazy(() => make(flags)),
       serial: lazy(() => make(flags)),
       each: { value: each },
+      for: { value: forRows },
+      // `test.extend()`: a Vitest test with these fixtures (and the ones it had).
+      ...(isTest && { extend: { value: (a: unknown, b?: unknown, c?: unknown) => make({ mode: "run", failing: false, vitest: true, fixtures: defineFixtures(flags.fixtures, a, b, c) }) } }),
       if: { value: (c: boolean) => (c ? make(flags) : mode("skip")) },
       skipIf: { value: (c: boolean) => (c ? mode("skip") : make(flags)) },
       todoIf: { value: (c: boolean) => (c ? mode("todo") : make(flags)) },
@@ -1207,9 +1577,11 @@ type Api = {
   (name: string, fn?: any, ...rest: any[]): void;
   skip: Api; only: Api; todo: Api; failing: Api; concurrent: Api; serial: Api;
   each: (rows: unknown[]) => (name: string, fn: (...a: any[]) => unknown, ...rest: any[]) => void;
+  for: (rows: unknown[]) => (name: string, fn: (...a: any[]) => unknown, ...rest: any[]) => void;
+  extend: (fixtures: unknown, options?: unknown, value?: unknown) => Api;
   if: (c: boolean) => Api; skipIf: (c: boolean) => Api; todoIf: (c: boolean) => Api;
 };
-const test: Api = api(defineTest);
+const test: Api = api(defineTest, false, true);
 const describe: Api = api(defineSuite);
 /** The hooks `"vitest"` registered: called with the test's context (not `done`), and a function one returns tears down. */
 const vitestHooks = new WeakSet<Fn>();
@@ -1353,7 +1725,7 @@ function countFailure() {
 
 /** How Bun reports what failed a test: an error as its printer has it (source, own properties, frames, cause). */
 function failure(e: unknown): string {
-  if (e instanceof ExpectError) return `error: ${e.message}`;
+  if (e instanceof ExpectError) return `error: ${e.message}${e.cause instanceof Error ? `\n${failure(e.cause)}` : ""}`;
   if (e instanceof Error) return formatLog([e], "error").replace(/\n+$/, "");
   return `error: ${pretty(e)}`;
 }
@@ -1402,7 +1774,7 @@ async function runSuite(s: Suite, only: boolean, skipAll: boolean, allHooks: boo
   const hooks = async (fns: Fn[]) => {
     if (!useHooks || inactive) return true;
     for (const fn of fns) {
-      const t0 = performance.now();
+      const t0 = real.now();
       try {
         if (!vitestHooks.has(fn)) await call(fn, defaultTimeout);
         else {
@@ -1410,7 +1782,7 @@ async function runSuite(s: Suite, only: boolean, skipAll: boolean, allHooks: boo
           if (typeof v === "function") teardowns.unshift(v as Fn);
         }
       } catch (e) {
-        report.error(`${failure(e)}\n${listed("fail", `\x1b[31m✗\x1b[0m\x1b[31m ${hookLabel}\x1b[0m ${dim(`[${ms(performance.now() - t0)}]`)}`)}`);
+        report.error(`${failure(e)}\n${listed("fail", `\x1b[31m✗\x1b[0m\x1b[31m ${hookLabel}\x1b[0m ${dim(`[${ms(real.now() - t0)}]`)}`)}`);
         countFailure();
         return false;
       }
@@ -1469,6 +1841,8 @@ async function around(hooks: Fn[], inner: () => Promise<void>, fail: (e: unknown
 
 /** One test of `s` (`ancestors`: the suites it is in, outermost first), with its `beforeEach`/`afterEach` hooks. */
 async function runCase(s: Suite, item: Case, ancestors: Suite[], what: ReturnType<typeof fate>, label: string) {
+  // A test that doesn't pass (or end as todo) keeps its snapshots through `--update-snapshots`.
+  if (what !== "run" && what !== "todo") snapshots?.keep([...names(s), item.name]);
   if (what === "hidden") return;
   if (what === "filtered") return void totals.filtered++;
   if (what === "skip") {
@@ -1483,7 +1857,9 @@ async function runCase(s: Suite, item: Case, ancestors: Suite[], what: ReturnTyp
   }
 const todoRun = item.mode === "todo" || s.mode === "todo";
   testName = [...names(s), item.name].join(" ");
-  const t0 = performance.now();
+  testParts = [...names(s), item.name];
+  testVitest = item.vitest;
+  const t0 = real.now();
   let err: unknown;
   let failed = false;
   testAssertions = 0;
@@ -1496,8 +1872,20 @@ const todoRun = item.mode === "todo" || s.mode === "todo";
   // and what its `beforeEach` hooks return runs after the `afterEach` hooks, last first.
   const context = new TestContext(item.name, [...names(s), item.name].join(" "));
   const teardowns: Fn[] = [];
+  // An extended test's fixtures: set up before the first callback that destructures them (the automatic ones before
+  // the first callback with the context), torn down after what `beforeEach` returned.
+  const fixtureRun: FixtureRun = { ready: new Set(), teardowns: [] };
+  const fixturesFor = async (param: Param | undefined) => {
+    if (!item.fixtures || !param) return;
+    usedFixtures.add(item.fixtures);
+    await setUpFixtures(item.fixtures, param, context as unknown as Record<string, unknown>, fixtureRun);
+  };
   const runHook = async (h: Fn) => {
     if (!vitestHooks.has(h)) return void (await call(h, defaultTimeout));
+    if (item.fixtures) {
+      const p = paramOf(h, 0);
+      await fixturesFor(p.kind === "props" ? p : { kind: "absent" });
+    }
     const v = await call(h, defaultTimeout, { context });
     if (typeof v === "function") teardowns.unshift(v as Fn);
   };
@@ -1505,6 +1893,7 @@ const todoRun = item.mode === "todo" || s.mode === "todo";
   const inner = async () => {
     finishing = [];
     pendingChecks = [];
+    softErrors = [];
     if (item.vitest) clearAllMocks();
     // As in Bun: a `beforeEach` that throws skips the rest of them and the test, not the `afterEach` hooks; an
     // `afterEach` that throws skips the ones after it.
@@ -1515,6 +1904,7 @@ const todoRun = item.mode === "todo" || s.mode === "todo";
     }
     if (!failed) {
       try {
+        await fixturesFor(item.param);
         await call(item.fn, item.timeout, item.vitest ? { context, failing: item.failing } : { failing: item.failing });
         // The matchers' promises it didn't await (an async function's `toThrow`).
         for (const p of pendingChecks.splice(0)) {
@@ -1539,7 +1929,7 @@ const todoRun = item.mode === "todo" || s.mode === "todo";
       fail(e);
     }
     // Then the teardowns, then `onTestFinished` (and, if it failed, `onTestFailed`) callbacks, last first.
-    const after = [...teardowns, ...(finishing ?? []).reverse().filter((f) => !f.failedOnly || failed).map((f) => f.fn)];
+    const after = [...teardowns, ...fixtureRun.teardowns, ...(finishing ?? []).reverse().filter((f) => !f.failedOnly || failed).map((f) => f.fn)];
     finishing = undefined;
     for (const fn of after) {
       try {
@@ -1550,9 +1940,16 @@ const todoRun = item.mode === "todo" || s.mode === "todo";
     }
   };
   await around(ancestors.flatMap((a) => a.hooks.aroundEach), inner, fail, "aroundEach", context);
-  const time = dim(`[${ms(performance.now() - t0)}]`);
+  // expect.soft's failures come first, then what ended the test.
+  const soft = softErrors ?? [];
+  softErrors = undefined;
+  const errors = [...soft, ...(failed ? [err] : [])];
+  if (soft.length && !failed) (failed = true), (err = soft[0]);
+  const time = dim(`[${ms(real.now() - t0)}]`);
   const mark = runningMark;
   runningMark = undefined;
+  // (Only a pass or a todo lets `--update-snapshots` drop the test's snapshots nothing asked for.)
+  if (mark === "skip" || (failed && !todoRun) || (todoRun && !failed) || (item.failing && !threw && !failed)) snapshots?.keep(testParts);
   if (mark === "skip") {
     totals.skip++;
     report.log(listed("skip", dim(`» ${label}`)));
@@ -1572,7 +1969,7 @@ const todoRun = item.mode === "todo" || s.mode === "todo";
     report.error(listed("fail", `\x1b[31m✗\x1b[0m\x1b[31m ${label}\x1b[0m ${time}\n  ^ this test timed out after ${err.ms}ms.`));
     countFailure();
   } else if (failed) {
-    report.error(`${failure(err)}\n${listed("fail", `\x1b[31m✗\x1b[0m\x1b[31m ${label}\x1b[0m ${time}`)}`);
+    report.error(`${errors.map(failure).join("\n")}\n${listed("fail", `\x1b[31m✗\x1b[0m\x1b[31m ${label}\x1b[0m ${time}`)}`);
     countFailure();
   } else {
     totals.pass++;
@@ -1610,7 +2007,7 @@ export async function runTestFiles(
   if (opts.timeout !== undefined) defaultTimeout = opts.timeout;
   snapCounts.passed = snapCounts.added = snapCounts.failed = 0;
   const io = opts.io ?? (await fsIO());
-  const t0 = performance.now();
+  const t0 = real.now();
   resetFakeTimers();
   totals.pass = totals.fail = totals.skip = totals.todo = totals.filtered = 0;
   expectCalls = 0;
@@ -1679,6 +2076,7 @@ export async function runTestFiles(
         }
         await runSuite(root, runOpts.only || hasOnly(root), false, !hasOnly(root) && !runOpts.namePattern);
       }
+      await tearDownFileFixtures(usedFixtures);
       await endOfFile();
       // (A file that didn't load leaves its snapshot file as it is.)
       if (results.at(-1)?.file === file) continue;
@@ -1689,7 +2087,7 @@ export async function runTestFiles(
     globals.remove();
     if (e !== BAIL) throw e;
     // `--bail`: no summary, as in Bun, but how far it got.
-    report.log(`Ran ${plural(ran(), "test")} across ${plural(started, "file")}. ${dim(`[${ms(performance.now() - t0)}]`)}`);
+    report.log(`Ran ${plural(ran(), "test")} across ${plural(started, "file")}. ${dim(`[${ms(real.now() - t0)}]`)}`);
     report.error(`Bailed out after ${plural(totals.fail, "failure")}`);
     resetFakeTimers();
     return { failed: totals.fail, results };
@@ -1699,7 +2097,7 @@ export async function runTestFiles(
   const n = ran();
   if (runOpts.namePattern && !n) {
     report.log("");
-    report.error(`error: regex ${JSON.stringify(runOpts.namePattern.source)} matched 0 tests. Searched ${plural(files.length, "file")} (skipping ${plural(totals.filtered, "test")}) ${dim(`[${ms(performance.now() - t0)}]`)}`);
+    report.error(`error: regex ${JSON.stringify(runOpts.namePattern.source)} matched 0 tests. Searched ${plural(files.length, "file")} (skipping ${plural(totals.filtered, "test")}) ${dim(`[${ms(real.now() - t0)}]`)}`);
     resetFakeTimers();
     return { failed: 1, results };
   }
@@ -1728,7 +2126,7 @@ export async function runTestFiles(
     report.log(`snapshots: ${parts.join(", ")}`);
   }
   if (expectCalls) report.log(` ${expectCalls} expect() calls`);
-  report.log(`Ran ${plural(n, "test")} across ${plural(files.length, "file")}. ${dim(`[${ms(performance.now() - t0)}]`)}`);
+  report.log(`Ran ${plural(n, "test")} across ${plural(files.length, "file")}. ${dim(`[${ms(real.now() - t0)}]`)}`);
   resetFakeTimers();
   return { failed: totals.fail + unhandledErrors, results, ...(coverageFailed && { coverageFailed }) };
 }
@@ -1777,9 +2175,10 @@ export default bunTest;
  * The `"vitest"` module (Bun 1.5): `bun:test`'s, with a test, describe and hooks of its own that behave as Vitest's
  * where Vitest and Jest differ (see runCase), and `vi` with Vitest's extras. `"@jest/globals"` is `bun:test` itself.
  */
-const vtest: Api = api(defineTest, true);
+const vtest: Api = api(defineTest, true, true);
 const vdescribe: Api = api(defineSuite, true);
-const vitestVi = { ...vi };
+// (Its fake timers fake `setImmediate` too.)
+const vitestVi = { ...vi, useFakeTimers: useVitestFakeTimers };
 export const vitestModule = {
   ...bunTest,
   test: vtest,

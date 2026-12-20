@@ -1,11 +1,14 @@
 // `jest.useFakeTimers()` and `setSystemTime` of `bun:test` (test.ts), as Bun does them: `setTimeout`, `setInterval`,
-// their clears, `Date` and `Bun.sleep` run on a clock that only `advanceTimersByTime` and friends move. It starts at
-// the real time (or `{ now }`); `setImmediate`, `process.nextTick`, microtasks and `performance.now` stay real.
-// `setSystemTime` alone freezes `Date` at that time without faking any timer.
+// their clears, `Date`, `performance.now`, `requestAnimationFrame` (where a DOM library defined it) and `Bun.sleep` run
+// on a clock that only `advanceTimersByTime` and friends move (or, with `shouldAdvanceTime`, the real time). `Date`
+// starts at the real time (or `{ now }`), `performance.now()` at 0. `toFake`/`doNotFake` pick among them; Vitest's
+// `vi` fakes `setImmediate` too. `process.nextTick` and microtasks stay real. `setSystemTime` alone freezes `Date`.
 
 const RealDate = Date;
 /** What the test runner itself must keep using while a test fakes the timers (its own timeout). */
-export const real = { setTimeout: globalThis.setTimeout.bind(globalThis), clearTimeout: globalThis.clearTimeout.bind(globalThis) };
+export const real = { setTimeout: globalThis.setTimeout.bind(globalThis), clearTimeout: globalThis.clearTimeout.bind(globalThis), now: performance.now.bind(performance) };
+/** The real time, in milliseconds, whatever is faked. */
+export const realNow = () => RealDate.now();
 
 type Timer = { id: number; ms: number; time: number; seq: number; fn: (...a: unknown[]) => void; args: unknown[]; every?: number };
 
@@ -15,11 +18,18 @@ const MAX_RUN = 100_000;
 
 let active = false;
 let clock = 0;
+/** Where `performance.now()` is 0 on the fake clock: where it started (setSystemTime moves both). */
+let perfBase = 0;
+/** What the fake timers replace (the names of `toFake`). */
+let faked = new Set<string>();
+/** `shouldAdvanceTime`: the real timer that moves the clock along. */
+let ticking: ReturnType<typeof setTimeout> | undefined;
+/** `requestAnimationFrame`'s frame length, as @sinonjs/fake-timers has it. */
+const FRAME_MS = 16;
 let frozen: number | undefined;
 let seq = 0;
 let nextId = 1;
 const timers = new Map<number, Timer>();
-let saved: Record<string, unknown> | undefined;
 
 const nowMs = () => (active ? clock : (frozen ?? RealDate.now()));
 const stamp = (t: number | Date) => (t instanceof RealDate ? t.getTime() : Number(t));
@@ -82,28 +92,112 @@ function sleep(ms: number | Date) {
   return new Promise<void>((resolve) => void schedule(resolve, wait, [], false));
 }
 
-/** Date and, while the timers are faked, the timer functions and `Bun.sleep`, swapped in or back. */
+/** What install() replaced: the owner, the property and what it was. */
+let swapped: [owner: Record<string, unknown>, key: string, was: PropertyDescriptor | undefined][] = [];
+
+function swap(owner: Record<string, unknown> | undefined, key: string, value: unknown) {
+  if (!owner) return;
+  swapped.push([owner, key, Object.getOwnPropertyDescriptor(owner, key)]);
+  Object.defineProperty(owner, key, { value, writable: true, configurable: true, enumerable: Object.getOwnPropertyDescriptor(owner, key)?.enumerable ?? true });
+}
+
+/** Puts back what was faked, then fakes what is faked now: the timer functions while faked, `Date` (also when frozen). */
 function install() {
+  for (const [owner, key, was] of swapped.reverse()) {
+    if (was) Object.defineProperty(owner, key, was);
+    else delete owner[key];
+  }
+  swapped = [];
   const g = globalThis as unknown as Record<string, unknown>;
   const bun = g.Bun as Record<string, unknown> | undefined;
-  if (!saved && (active || frozen !== undefined)) saved = { Date: g.Date, setTimeout: g.setTimeout, setInterval: g.setInterval, clearTimeout: g.clearTimeout, clearInterval: g.clearInterval, sleep: bun?.sleep };
-  else if (saved && !active && frozen === undefined) {
-    Object.assign(g, { Date: saved.Date, setTimeout: saved.setTimeout, setInterval: saved.setInterval, clearTimeout: saved.clearTimeout, clearInterval: saved.clearInterval });
-    if (bun) bun.sleep = saved.sleep;
-    saved = undefined;
-    return;
+  if (frozen !== undefined && !active) return swap(g, "Date", FakeDate);
+  if (!active) return;
+  const timer = (fn: unknown, d: unknown, a: unknown[], repeat: boolean) => schedule(fn, d, a, repeat);
+  const fakes: Record<string, () => void> = {
+    Date: () => swap(g, "Date", FakeDate),
+    setTimeout: () => (swap(g, "setTimeout", (fn: unknown, d?: unknown, ...a: unknown[]) => timer(fn, d, a, false)), swap(bun, "sleep", sleep)),
+    setInterval: () => swap(g, "setInterval", (fn: unknown, d?: unknown, ...a: unknown[]) => timer(fn, d, a, true)),
+    clearTimeout: () => swap(g, "clearTimeout", clear),
+    clearInterval: () => swap(g, "clearInterval", clear),
+    setImmediate: () => swap(g, "setImmediate", (fn: unknown, ...a: unknown[]) => timer(fn, 0, a, false)),
+    clearImmediate: () => swap(g, "clearImmediate", clear),
+    performance: () => swap(performance as unknown as Record<string, unknown>, "now", () => clock - perfBase),
+    // Only a DOM library defines these two.
+    requestAnimationFrame: () => typeof g.requestAnimationFrame === "function" && swap(g, "requestAnimationFrame", requestFrame),
+    cancelAnimationFrame: () => typeof g.cancelAnimationFrame === "function" && swap(g, "cancelAnimationFrame", clear),
+  };
+  for (const api of faked) fakes[api]?.();
+}
+
+/** A fake `requestAnimationFrame`: its callback runs at the next frame (every 16 ms of `performance.now()`), given that time. */
+function requestFrame(fn: unknown) {
+  if (typeof fn !== "function") throw new TypeError('The "callback" argument must be of type function.');
+  const ms = FRAME_MS - ((clock - perfBase) % FRAME_MS);
+  const id = nextId++;
+  timers.set(id, { id, ms, time: clock + ms, seq: seq++, fn: () => (fn as (t: number) => void)(clock - perfBase), args: [] });
+  return id;
+}
+
+/** The functions `toFake` can name (Bun 1.5's list); the last four are accepted, with nothing to fake. */
+const APIS = ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "setImmediate", "clearImmediate", "nextTick", "queueMicrotask", "requestAnimationFrame", "cancelAnimationFrame", "Date", "performance", "hrtime", "requestIdleCallback", "cancelIdleCallback", "Intl", "Temporal"];
+const DEFAULT_FAKED = ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "requestAnimationFrame", "cancelAnimationFrame", "Date", "performance", "hrtime"];
+
+function apiList(option: string, value: unknown): string[] {
+  if (!Array.isArray(value) || value.some((v) => typeof v !== "string")) throw new TypeError(`'${option}' must be an array of strings`);
+  for (const name of value) if (!APIS.includes(name)) throw new TypeError(`'${option}' contains "${name}", which can't be faked`);
+  return value;
+}
+function intervalOf(what: string, value: unknown): number {
+  if (typeof value !== "number") throw new TypeError(`${what} must be a number of milliseconds`);
+  return value === 0 ? 20 : value;
+}
+
+export type FakeTimerOptions = { now?: number | Date; toFake?: string[]; doNotFake?: string[]; toNotFake?: string[]; shouldAdvanceTime?: boolean; advanceTimeDelta?: number; advanceTimers?: boolean | number };
+
+/** The options of `useFakeTimers`, checked as Bun 1.5 checks them: what to fake, the start, how the clock moves by itself. */
+function parseOptions(opts: unknown, vitest: boolean) {
+  const out = { now: undefined as number | undefined, faked: new Set([...DEFAULT_FAKED, ...(vitest ? ["setImmediate", "clearImmediate"] : [])]), tick: 0 };
+  if (opts === undefined || typeof opts === "string") return out;
+  if (typeof opts !== "object" || opts === null) throw new TypeError("useFakeTimers() expects an options object");
+  const o = opts as Record<string, unknown>;
+  if (o.now !== undefined) {
+    const now = typeof o.now === "number" ? o.now : o.now instanceof RealDate ? o.now.getTime() : undefined;
+    if (now === undefined) throw new TypeError("'now' must be a number or Date");
+    if (!Number.isFinite(now)) throw new TypeError("'now' must be a finite number or a valid Date");
+    out.now = now;
   }
-  if (!saved) return;
-  g.Date = FakeDate;
-  if (active) {
-    g.setTimeout = (fn: unknown, d?: unknown, ...a: unknown[]) => schedule(fn, d, a, false);
-    g.setInterval = (fn: unknown, d?: unknown, ...a: unknown[]) => schedule(fn, d, a, true);
-    g.clearTimeout = g.clearInterval = clear;
-    if (bun) bun.sleep = sleep;
-  } else {
-    Object.assign(g, { setTimeout: saved.setTimeout, setInterval: saved.setInterval, clearTimeout: saved.clearTimeout, clearInterval: saved.clearInterval });
-    if (bun) bun.sleep = saved.sleep;
+  if (o.toFake !== undefined && o.toFake !== null) {
+    const list = apiList("toFake", o.toFake);
+    if (list.length) out.faked = new Set(list);
   }
+  for (const option of ["toNotFake", "doNotFake"]) if (o[option] !== undefined && o[option] !== null) for (const name of apiList(option, o[option])) out.faked.delete(name);
+  if (o.shouldAdvanceTime !== undefined && typeof o.shouldAdvanceTime !== "boolean") throw new TypeError("'shouldAdvanceTime' must be a boolean");
+  const delta = o.advanceTimeDelta !== undefined ? intervalOf("'advanceTimeDelta'", o.advanceTimeDelta) : 20;
+  if (o.shouldAdvanceTime) out.tick = delta;
+  if (o.advanceTimers !== undefined) {
+    if (typeof o.advanceTimers === "boolean") {
+      if (o.advanceTimers) out.tick = 20;
+    } else if (typeof o.advanceTimers === "number") {
+      if (o.advanceTimers !== 0) out.tick = intervalOf("'advanceTimers'", o.advanceTimers);
+    } else throw new TypeError("'advanceTimers' must be a boolean or a number of milliseconds");
+  }
+  return out;
+}
+
+/** `shouldAdvanceTime`: every `ms` real milliseconds, the clock moves by as much, running the timers due. */
+function startTicking(ms: number) {
+  const tick = () => {
+    ticking = real.setTimeout(() => {
+      if (!active) return;
+      tick();
+      runUntil(clock + ms);
+    }, ms);
+  };
+  tick();
+}
+function stopTicking() {
+  if (ticking !== undefined) real.clearTimeout(ticking);
+  ticking = undefined;
 }
 
 const need = () => {
@@ -125,22 +219,21 @@ function runUntil(limit: number, only?: Set<number>) {
     clock = Math.max(clock, next.time);
     fire(next);
   }
+  clock = Math.max(clock, limit === Infinity ? clock : limit);
 }
 
 export const fakeTimers = {
   /** Again while faked: a fresh start (Bun 1.5), the pending timers dropped and the clock at the real time (or `now`). */
-  useFakeTimers(opts?: { now?: number | Date }) {
-    if (active) timers.clear();
-    clock = opts?.now !== undefined ? stamp(opts.now) : active ? RealDate.now() : (frozen ?? RealDate.now());
-    active = true;
-    frozen = undefined;
-    install();
+  useFakeTimers(opts?: FakeTimerOptions) {
+    return useFakeTimers.call(this, opts, false);
   },
   useRealTimers() {
     active = false;
     frozen = undefined;
     timers.clear();
+    stopTicking();
     install();
+    return this;
   },
   isFakeTimers: () => active,
   advanceTimersByTime(ms: number) {
@@ -148,6 +241,12 @@ export const fakeTimers = {
     const limit = clock + Math.max(0, Number(ms) || 0);
     runUntil(limit);
     clock = limit;
+  },
+  /** To the next frame of `requestAnimationFrame`: the next multiple of 16 ms of `performance.now()`. */
+  advanceTimersToNextFrame() {
+    need();
+    fakeTimers.advanceTimersByTime(FRAME_MS - ((clock - perfBase) % FRAME_MS));
+    return this;
   },
   advanceTimersToNextTimer(steps = 1) {
     need();
@@ -182,10 +281,12 @@ export const fakeTimers = {
   now: () => nowMs(),
   /** A `Date` or milliseconds; none goes back to the real time. */
   setSystemTime(t?: number | Date) {
+    // (`performance.now()` doesn't move with it.)
+    const move = (to: number) => ((perfBase += to - clock), (clock = to));
     if (t === undefined) {
       frozen = undefined;
-      if (active) clock = RealDate.now();
-    } else if (active) clock = stamp(t);
+      if (active) move(RealDate.now());
+    } else if (active) move(stamp(t));
     else frozen = stamp(t);
     install();
   },
@@ -246,6 +347,24 @@ Object.assign(fakeTimers, {
   getMockedSystemTime: () => (active ? new RealDate(clock) : null),
   getRealSystemTime: () => RealDate.now(),
 });
+
+function useFakeTimers(this: unknown, opts: unknown, vitest: boolean) {
+  const o = parseOptions(opts, vitest);
+  if (active) timers.clear();
+  stopTicking();
+  clock = o.now ?? (active ? RealDate.now() : (frozen ?? RealDate.now()));
+  perfBase = clock;
+  faked = o.faked;
+  active = true;
+  frozen = undefined;
+  install();
+  if (o.tick) startTicking(o.tick);
+  return this;
+}
+/** Vitest's `vi.useFakeTimers`: `setImmediate` faked as well, unless `toFake` says otherwise. */
+export function useVitestFakeTimers(this: unknown, opts?: FakeTimerOptions) {
+  return useFakeTimers.call(this, opts, true);
+}
 
 /** Ends faking, as when a test run starts or ends. */
 export const resetFakeTimers = fakeTimers.useRealTimers;
