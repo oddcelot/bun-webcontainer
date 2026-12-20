@@ -81,7 +81,10 @@ function bindable(v: unknown, safe = false): Value {
   throw new TypeError("Binding expected string, TypedArray, boolean, number, bigint or null");
 }
 
-const isNamed = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !ArrayBuffer.isView(v) && !(v instanceof ArrayBuffer) && !Array.isArray(v) && !(v instanceof Date);
+/** `holdsNamedParameters`: a plain object (a class's instance too) or `arguments`; a Date, Map, Promise, Set, RegExp or
+ *  Error is a value that can't be bound (Bun 1.4.5), not an object of named parameters. */
+const isNamed = (v: unknown): v is Record<string, unknown> =>
+  !!v && typeof v === "object" && !Array.isArray(v) && ["[object Object]", "[object Arguments]"].includes(Object.prototype.toString.call(v));
 
 /**
  * Binds the arguments of `all(...)`, `run(...)` and friends to `s`: an array or several values bind to `?` in order,

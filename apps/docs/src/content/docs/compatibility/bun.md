@@ -47,7 +47,7 @@ Reported version: `Bun.version` is `1.5.0-browser`. Labels are explained on the 
 | `Bun.sql`, `SQL` | 🟡 Partial | Postgres runs in the tab on PGlite, kept in the project's browser storage. One connection; no network databases. [Details](#bunsql-sql) |
 | `Bun.redis` | ❌ Missing | It speaks Redis's TCP protocol, which a browser can't open. |
 | `Bun.connect`, `Bun.listen`, `Bun.udpSocket`, `Bun.dns` | ❌ Missing | No raw sockets in the browser. |
-| `Bun.gzipSync`, `Bun.gunzipSync`, `Bun.deflateSync`, `Bun.inflateSync` | 🟡 Partial | `level` is the only option read. Deflate is raw, as in Bun. Compressed bytes can differ from Bun's but decompress anywhere. |
+| `Bun.gzipSync`, `Bun.gunzipSync`, `Bun.deflateSync`, `Bun.inflateSync` | 🟡 Partial | `level` is the only option read. `gunzipSync` decodes every member of a concatenated gzip file, as in Bun 1.5. Deflate is raw, as in Bun. Compressed bytes can differ from Bun's but decompress anywhere. |
 | `Bun.zstdCompress`, `Bun.zstdCompressSync`, `Bun.zstdDecompress`, `Bun.zstdDecompressSync` | ✅ Works | A pure-Rust zstd as wasm. Output bytes can differ from Bun's, but each side decompresses the other's. [Details](#bunzstdcompress-bunzstdcompresssync-bunzstddecompress-bunzstddecompresssync) |
 | `Bun.YAML`, `Bun.TOML` | ✅ Works | `parse` is Bun's own parser as wasm, with Bun's values and errors. `stringify` gives Bun's output. [Details](#bunyaml-buntoml) |
 | `Bun.JSONC`, `Bun.JSON5` | ✅ Works | Bun's own parsers as wasm, with Bun's errors. No `JSONC.stringify`, as in Bun. [Details](#bunjsonc-bunjson5) |
@@ -124,7 +124,7 @@ Differs from Bun: a promise shows its state if one of the playground's APIs retu
 ### `Bun.$`
 Bun's shell: its own parser (as wasm), then an interpreter with Bun's builtins over the project's files.
 
-Builtins: `echo`, `cd`, `pwd`, `ls`, `cat`, `touch`, `mkdir`, `rm`, `mv`, `cp`, `which`, `export`, `exit`, `true`, `false`, `yes`, `seq`, `dirname`, `basename`.
+Builtins: `echo`, `cd`, `pwd`, `ls`, `cat`, `touch`, `mkdir`, `rm`, `mv`, `cp`, `which`, `export`, `exit`, `true`, `false`, `yes`, `seq`, `dirname`, `basename`. As in Bun 1.5, `export NAME` without a value exports the variable's current value (or its command's own `NAME=x`), and a later assignment to an exported variable is exported.
 
 Work as in Bun:
 
@@ -187,6 +187,7 @@ Not supported: `ipc` and `resourceUsage`.
 - Hashes made here verify in Bun and the other way round.
 - `hash` and `verify` run in a worker of their own, so the program keeps running while they work (about a quarter second for a hash with the defaults). The worker stops 10 seconds after its last job and frees argon2's memory.
 - `hashSync` and `verifySync` run on the program's thread, as in Bun, and block it.
+- A password or hash that isn't a string, ArrayBuffer or view throws `ERR_INVALID_ARG_TYPE`, as in Bun 1.5.
 
 ### `Bun.Glob`
 - Bun's own matcher and walker (`bun_glob`, as wasm) over the project's files.
@@ -222,6 +223,7 @@ Supported:
 
 - `file(key)` (an `S3File`: `text`, `json`, `bytes`, `arrayBuffer`, `stream`, `formData`, `slice`, `exists`, `stat`, `delete`, `write`, `writer`, `presign`, `bucket`)
 - `write`, `exists`, `size`, `stat`, `list`, `delete`/`unlink`
+- An `S3_ENDPOINT` or `AWS_ENDPOINT` without a host (`http://`) makes signing fail with `ERR_S3_INVALID_ENDPOINT` unless an `endpoint` option replaces it, as in Bun 1.5
 - `presign` (synchronous, `expiresIn`, `method`, `acl`, `storageClass`, `contentDisposition`, `type`) and the static versions on the environment's credentials
 - Options as Bun reads them: `accessKeyId`, `secretAccessKey`, `sessionToken`, `region`, `endpoint`, `bucket`, `virtualHostedStyle`, `acl`, `storageClass`, `requestPayer`, `partSize`, `queueSize`, `retry`
 - `Bun.s3`, `s3://` URLs in `Bun.file`, `Bun.write` and `fetch(…, { s3 })` read `S3_*` and `AWS_*` variables (set them in `runbun.json`'s `env`)
@@ -269,7 +271,7 @@ Differences:
 ### `Bun.zstdCompress`, `Bun.zstdCompressSync`, `Bun.zstdDecompress`, `Bun.zstdDecompressSync`
 - A pure-Rust zstd (WebAssembly, loaded on the first call): `level` 1 to 22, several frames and skippable frames, Bun's `ERR_ZSTD` errors for bad input.
 - The compressed bytes can differ from Bun's (another encoder), but each side decompresses the other's.
-- `CompressionStream` and `DecompressionStream` take `"zstd"` and `"brotli"` too. `CompressionStream`'s `level` option (Bun 1.5) is ignored.
+- `CompressionStream` and `DecompressionStream` take `"zstd"` and `"brotli"` too. `CompressionStream`'s `level` option is checked as in Bun 1.5 (a `RangeError` outside the format's range) and applied by the playground's own encoders; for zstd, the encoder has fewer levels than libzstd.
 
 ### `Bun.YAML`, `Bun.TOML`
 - `parse` is Bun's own YAML and TOML parser (`bun_parsers`, as wasm), with Bun's values and errors.
@@ -500,6 +502,7 @@ Supported:
 
 - `Database`: `query` with Bun's cache of the 20 last used statements, `prepare` with parameters and prepare flags, `run`, `transaction` with `.immediate` and nested savepoints, `serialize`, `Database.deserialize`, `Database.open`, `inTransaction`, `handle`, `close` and `close(true)`, `Symbol.dispose`
 - Its options `strict`, `readonly`, `create` and `safeIntegers`
+- A single `Date`, `Map`, `Promise`, `Set` or `RegExp` argument can't be bound and throws, as in Bun; only a plain object binds by name
 - Statements with `all`, `get`, `values`, `raw`, `run`, a lazy `iterate` (it steps as the loop asks for rows), `as(Class)`, `safeIntegers()`, `columnNames`, `columnTypes`, `declaredTypes`, `paramsCount`, `reader`, `readonly`, `native`, `finalize`, `toString()` and `toJSON()`
 - User-defined functions: `db.function` and `db.aggregate` (window functions with `inverse` too)
 - Update hooks: `onInsert`, `onUpdate` and `onDelete`
@@ -608,6 +611,8 @@ describe("add", () => {
 ### `fetch("file:///…")`
 - Reads project files. Relative URLs throw.
 - `http://localhost:<port>` (and `127.0.0.1` and, as in Bun 1.5, any `*.localhost` name) reaches a server this program started, `Bun.serve` or `http.createServer`, or one a child process or `worker_threads` thread of it started, and follows its redirects as Bun does (`redirect: "manual"` and `"error"` too; `response.url` and `redirected` are set).
+- Reads project files. Relative URLs throw. A missing file rejects with Bun's `ENOENT` error (`code`, `path`, `syscall`, `errno`); a directory with `EISDIR`.
+- `http://localhost:<port>` (and `127.0.0.1`) reaches a server this program started, `Bun.serve` or `http.createServer`, or one a child process or `worker_threads` thread of it started, and follows its redirects as Bun does (`redirect: "manual"` and `"error"` too; `response.url` and `redirected` are set).
 - A child process's server isn't reachable.
 - Other URLs go to the network, subject to CORS.
 

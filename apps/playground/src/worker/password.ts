@@ -22,12 +22,12 @@ const Worker = globalThis.Worker;
 const invalid = (message: string) => codeError(TypeError, "ERR_INVALID_ARG_TYPE", message);
 const argumentType = (fn: string, field: string, type: string) => invalid(`Expected ${field} to be a ${type} for '${fn}'.`);
 
-/** The bytes of a password or hash: a string's UTF-8, a buffer's bytes, a Blob's contents, anything else's `String()`. */
-function bytes(v: unknown): Uint8Array {
+/** The bytes of a password or hash: a string's UTF-8 or a buffer's bytes. Anything else throws, as in Bun 1.5. */
+function bytes(v: unknown, name = "password"): Uint8Array {
+  if (typeof v === "string") return new TextEncoder().encode(v);
   if (v instanceof ArrayBuffer) return new Uint8Array(v);
   if (ArrayBuffer.isView(v)) return new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
-  if (v instanceof Blob) return new Uint8Array(new (globalThis as unknown as { FileReaderSync: new () => { readAsArrayBuffer(b: Blob): ArrayBuffer } }).FileReaderSync().readAsArrayBuffer(v));
-  return new TextEncoder().encode(typeof v === "string" ? v : String(v));
+  throw invalid(`${name} must be a string, ArrayBuffer or ArrayBufferView`);
 }
 
 function label(fn: string, v: string): PasswordAlgorithm {
@@ -204,7 +204,7 @@ export const password = {
     return runNow(hashJob(...prepareHash(password, algorithm))) as string;
   },
   verify(password: unknown, hash: unknown, algorithm?: unknown): Promise<boolean> {
-    const [pw, h, a] = [bytes(password), bytes(hash), verifyLabel(algorithm)];
+    const [pw, h, a] = [bytes(password), bytes(hash, "hash"), verifyLabel(algorithm)];
     try {
       const job = verifyJob(pw, h, a);
       return job ? (holdUntil(runAsync(job)) as Promise<boolean>) : Promise.resolve(false);
@@ -214,7 +214,7 @@ export const password = {
     }
   },
   verifySync(password: unknown, hash: unknown, algorithm?: unknown): boolean {
-    const job = verifyJob(bytes(password), bytes(hash), verifyLabel(algorithm));
+    const job = verifyJob(bytes(password), bytes(hash, "hash"), verifyLabel(algorithm));
     return job ? (runNow(job) as boolean) : false;
   },
 };

@@ -45,7 +45,8 @@ export class Socket extends (Duplex as any) {
   remotePort = 0;
   localAddress = "127.0.0.1";
   localPort = 0;
-  encrypted = false;
+  /** Only a TLS socket has it (true); a plain one's is undefined, as in Bun 1.5. */
+  declare encrypted?: boolean;
   connecting = false;
   #peer?: MessagePort;
   #refed = true;
@@ -147,6 +148,10 @@ export class Server extends EventEmitter {
   listen(...args: any[]): this {
     const cb = typeof args[args.length - 1] === "function" ? args.pop() : undefined;
     const o = typeof args[0] === "object" && args[0] !== null ? args[0] : { port: args[0], host: typeof args[1] === "string" ? args[1] : undefined };
+    // A blank port string, or a number that isn't a port, is an error (Bun 1.5); another string is a path.
+    const p = o.path === undefined ? o.port : undefined;
+    if ((typeof p === "string" && !p.trim()) || (typeof p === "number" && !(Number.isInteger(p) && p >= 0 && p < 65536)))
+      throw Object.assign(new RangeError(`options.port should be >= 0 and < 65536. Received ${p}`), { code: "ERR_SOCKET_BAD_PORT" });
     if (this.listening) throw Object.assign(new Error("Listen method has been called more than once without closing."), { code: "ERR_SERVER_ALREADY_LISTEN" });
     const host = o.host ?? "::";
     const path = pathOf(o.path ?? o.port);
@@ -227,6 +232,117 @@ export class Server extends EventEmitter {
   }
 }
 
+/** Node's "Received …"/"Got …" wording for a value (`determineSpecificType`). */
+const specificType = (v: unknown) =>
+  v === null
+    ? "null"
+    : v === undefined
+      ? "undefined"
+      : typeof v === "function"
+        ? `function ${v.name}`
+        : typeof v === "object"
+          ? `an instance of ${(v as object).constructor?.name ?? "Object"}`
+          : `type ${typeof v} (${typeof v === "string" ? `'${v}'` : String(v)})`;
+const typeError = (name: string, type: string, v: unknown) => Object.assign(new TypeError(`The "${name}" argument must be of type ${type}. Received ${specificType(v)}`), { code: "ERR_INVALID_ARG_TYPE" });
+const familyError = (expected: string, v: unknown) =>
+  Object.assign(new TypeError(`The property "options.family" is invalid. Expected ${expected}, received ${specificType(v)}`), { code: "ERR_INVALID_ARG_VALUE" });
+/** AF_INET6 as Bun reports it: the host's value (10 on Linux, 30 on macOS). */
+const AF_INET6 = 10;
+
+/** `net.SocketAddress` (Bun 1.5's validation, runtime/socket/SocketAddress.rs): an IPv4 or IPv6 address and port. */
+class SocketAddress {
+  #address: string;
+  #family: "ipv4" | "ipv6";
+  #port: number;
+  #flowlabel: number;
+  constructor(options?: unknown) {
+    this.#address = "127.0.0.1";
+    this.#family = "ipv4";
+    this.#port = 0;
+    this.#flowlabel = 0;
+    if (options === undefined) return;
+    if (options === null || typeof options !== "object") throw typeError("options", "object", options);
+    const o = options as Record<string, unknown>;
+    if (o.address !== undefined && typeof o.address !== "string") throw typeError("options.address", "string", o.address);
+    let family: "ipv4" | "ipv6" = "ipv4";
+    const f = o.family;
+    if (typeof f === "string") {
+      if (f.length !== 4 || !/^ipv[46]$/i.test(f)) throw familyError("'ipv4' or 'ipv6'", f);
+      family = f.toLowerCase() as "ipv4" | "ipv6";
+    } else if (typeof f === "number" && Number.isInteger(f) && f >= 0 && f <= 0xffffffff) {
+      if (f !== 2 && f !== AF_INET6) throw familyError("AF_INET or AF_INET6", f);
+      family = f === 2 ? "ipv4" : "ipv6";
+    } else if (f !== undefined) throw familyError("a string or number", f);
+    let port = 0;
+    if (o.port !== undefined) {
+      const n = typeof o.port === "number" && Number.isFinite(o.port) ? o.port | 0 : -1;
+      if (n < 0 || n > 0xffff) throw Object.assign(new RangeError(`The "options.port" argument must be a valid IP port number. Got ${specificType(o.port)}.`), { code: "ERR_SOCKET_BAD_PORT" });
+      port = n;
+    }
+    let flowlabel: number | undefined;
+    if (o.flowlabel !== undefined) {
+      if (typeof o.flowlabel !== "number") throw typeError("options.flowlabel", "number", o.flowlabel);
+      if (!Number.isInteger(o.flowlabel) || o.flowlabel < 0 || o.flowlabel > 0xffffffff)
+        throw Object.assign(new RangeError(`The value of "options.flowlabel" is out of range. It must be >= 0 and <= 4294967295. Received ${o.flowlabel}`), { code: "ERR_OUT_OF_RANGE" });
+      flowlabel = o.flowlabel;
+    }
+    let address = family === "ipv4" ? "127.0.0.1" : "::";
+    if (typeof o.address === "string") {
+      const ok = family === "ipv4" ? isIPv4(o.address) : isIPv6(o.address) || /^[0-9a-f:]*:(\d+\.){3}\d+$/i.test(o.address);
+      if (!ok) throw Object.assign(new Error("Invalid socket address"), { code: "ERR_INVALID_ADDRESS" });
+      // As written, but a zone (`%lo0`) isn't shown.
+      address = o.address.replace(/%.*$/, "");
+    }
+    this.#address = address;
+    this.#family = family;
+    this.#port = port;
+    this.#flowlabel = family === "ipv6" ? (flowlabel ?? 0) : 0;
+  }
+  get address() {
+    return this.#address;
+  }
+  get addrfamily() {
+    return this.#family === "ipv4" ? 2 : AF_INET6;
+  }
+  get family() {
+    return this.#family;
+  }
+  get flowlabel() {
+    return this.#flowlabel;
+  }
+  get port() {
+    return this.#port;
+  }
+  toJSON() {
+    return { address: this.#address, family: this.#family, port: this.#port, flowlabel: this.#flowlabel };
+  }
+  get [Symbol.toStringTag]() {
+    return "SocketAddress";
+  }
+  /** `host[:port]` (an IPv6 host in brackets), or undefined when it isn't an IP address. */
+  static parse(input: string): SocketAddress | undefined {
+    const url = URL.parse(`http://${input}`);
+    if (!url || url.username || url.password || url.pathname !== "/" || url.search || url.hash) return undefined;
+    const raw = url.hostname.replace(/^\[|\]$/g, "");
+    const family = isIPv4(raw) ? "ipv4" : isIPv6(raw) ? "ipv6" : undefined;
+    // An IPv4-mapped address shows its IPv4 part dotted, as inet_ntop does (the URL parser gives hex).
+    const host = raw.replace(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/, (_, a: string, b: string) => {
+      const [x, y] = [parseInt(a, 16), parseInt(b, 16)];
+      return `::ffff:${x >> 8}.${x & 255}.${y >> 8}.${y & 255}`;
+    });
+    return family && new SocketAddress({ address: host, family, port: Number(url.port) || 0 });
+  }
+  static isSocketAddress(v: unknown): v is SocketAddress {
+    return v instanceof SocketAddress && Object.getPrototypeOf(v) === SocketAddress.prototype;
+  }
+}
+
+/** `tls.Server`: a `net.Server` (Bun 1.5's `https.Server` extends it, not `http.Server`); TLS itself is the page's. */
+export const TlsServer = (() => {
+  const Base = Server;
+  return class Server extends Base {};
+})();
+
 const net = {
   isIP: (s: string) => (isIPv4(s) ? 4 : isIPv6(s) ? 6 : 0),
   isIPv4,
@@ -242,6 +358,6 @@ const net = {
   setDefaultAutoSelectFamilyAttemptTimeout() {},
   getDefaultAutoSelectFamilyAttemptTimeout: () => 250,
   BlockList: class BlockList {},
-  SocketAddress: class SocketAddress {},
+  SocketAddress,
 };
 export default net;

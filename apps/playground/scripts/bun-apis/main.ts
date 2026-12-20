@@ -9,6 +9,7 @@ import { plugins } from "./plugins.ts";
 import { router } from "./router.ts";
 import { stdout } from "./stdout.ts";
 import { using } from "./using.ts";
+import { small15 } from "./small15.ts";
 
 const log = (line: string) => console.log(line);
 console.log("__start__");
@@ -21,4 +22,5 @@ await using(log);
 await bun15(log);
 await glob(log);
 await imports(log);
+await small15(log);
 console.log("__end__");

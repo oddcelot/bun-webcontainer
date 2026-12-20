@@ -152,6 +152,7 @@ Bun's own resolver, compiled to WebAssembly (~900 KB, loaded with the first modu
 - 🟡 `import.meta.glob` (Bun 1.5), expanded with Bun's own code over the project's files: lazy and `eager` imports, `import`, `query`/`as`, `base`, `exhaustive` and `!` patterns, with Bun's errors. Not yet: path aliases from `tsconfig.json` `paths`, and calls in CommonJS files or in an ES module that is `require`d before it's imported
 - ✅ Vite's import suffixes (Bun 1.5): `?raw`, `?url`, `?inline`, `?init` (WebAssembly), `?worker`/`?sharedworker` and `?worker&url`, as Bun has them at run time (server code)
 - ✅ `import source` for WebAssembly (Bun 1.5): `import source m from "./a.wasm"` and `import.source()` give the file's compiled `WebAssembly.Module`, the same one each time (server code)
+- ✅ `import("./m.ts?t=1")` and `?t=2` load two instances of the module, as in Bun 1.5. The module's own `import.meta.url` doesn't show the query
 - ✅ CSS imported from code that goes through an HTML import (bundled), or through Vite
 - <details>
   <summary>🟡 <strong>CSS from server code</strong>: <code>import "./x.css"</code> is <code>{}</code>, as in Bun's runtime; a <code>.module.css</code> is <code>{}</code> too, where Bun 1.5 gives its class names.</summary>
@@ -167,6 +168,8 @@ Bun's own resolver, compiled to WebAssembly (~900 KB, loaded with the first modu
   - Like Bun's, `undici` has `request` (its body a stream with `json()`/`text()`) and `fetch`; its `Agent`, `Pool` and `MockAgent` are empty stand-ins.
   - `node-fetch` responses have node stream bodies and `buffer()`, `headers.raw()`.
   - As in Bun, `ws` has a client: `new WebSocket(url)` reaches the program's own servers in-process and other hosts through the browser, with ws's events, `binaryType`, `pause()`/`resume()`, close codes (1005 for `close()` without one) and errors (an `'error'` without a listener is an uncaught exception), and `createWebSocketStream`. Unlike Bun's: no handshake `headers`, no pings sent, no `'upgrade'` or `'unexpected-response'` events, no `ws+unix:`.
+  - Like Bun's, `undici` has `request` (its body a stream with `json()`, `text()`, `bytes()` and `dump()`) and `fetch`; its `Agent`, `Pool` and `MockAgent` are empty stand-ins.
+  - `node-fetch` responses have node stream bodies and `buffer()`, `headers.raw()`. A failed request rejects with `FetchError`, as in Bun; a network error the browser reports has no `code`.
   - Unlike Bun's, a request with a string body gets `content-type: text/plain;charset=UTF-8`, as `fetch` in a browser does.
 
   </details>
