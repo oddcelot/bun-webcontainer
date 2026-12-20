@@ -49,14 +49,15 @@ class FakeTimeout {
   }
 }
 
-const delayOf = (d: unknown) => {
+/** A delay under 1 ms (or none) is 0 for a timeout, which `advanceTimersByTime(0)` runs (Bun 1.5), and 1 for an interval. */
+const delayOf = (d: unknown, repeat: boolean) => {
   const n = Number(d);
-  return n >= 1 && n <= 2 ** 31 - 1 ? Math.trunc(n) : 1;
+  return n >= 1 && n <= 2 ** 31 - 1 ? Math.trunc(n) : n > 2 ** 31 - 1 || repeat ? 1 : 0;
 };
 
 function schedule(fn: unknown, delay: unknown, args: unknown[], repeat: boolean) {
   if (typeof fn !== "function") throw new TypeError('The "callback" argument must be of type function.');
-  const ms = delayOf(delay);
+  const ms = delayOf(delay, repeat);
   const id = nextId++;
   timers.set(id, { id, ms, time: clock + ms, seq: seq++, fn: fn as Timer["fn"], args, every: repeat ? ms : undefined });
   return new FakeTimeout(id);
@@ -127,12 +128,12 @@ function runUntil(limit: number, only?: Set<number>) {
 }
 
 export const fakeTimers = {
+  /** Again while faked: a fresh start (Bun 1.5), the pending timers dropped and the clock at the real time (or `now`). */
   useFakeTimers(opts?: { now?: number | Date }) {
-    if (!active) {
-      active = true;
-      clock = opts?.now !== undefined ? stamp(opts.now) : (frozen ?? RealDate.now());
-      frozen = undefined;
-    } else if (opts?.now !== undefined) clock = stamp(opts.now);
+    if (active) timers.clear();
+    clock = opts?.now !== undefined ? stamp(opts.now) : active ? RealDate.now() : (frozen ?? RealDate.now());
+    active = true;
+    frozen = undefined;
     install();
   },
   useRealTimers() {
@@ -170,8 +171,8 @@ export const fakeTimers = {
       fire(next);
     }
   },
+  /** With real timers, nothing to do (Bun 1.5: no error). */
   clearAllTimers() {
-    need();
     timers.clear();
   },
   getTimerCount() {
