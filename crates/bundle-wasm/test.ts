@@ -265,15 +265,18 @@ compareOptions("root: project root", ["src/a/x.ts", "src/b/y.ts"], { rootDir: "/
 // Options the CLI has no flag for (or spells differently): against native `Bun.build` with the same options, both in
 // memory (no outdir), as the playground builds. `config` is what the playground's runtime.ts sends the wasm; `native`
 // what a program passes to `Bun.build`.
-function nativeBuild(entries: string[], options: Record<string, unknown>): { path: string; text: string }[] {
+function nativeBuild(entries: string[], options: Record<string, unknown>): { path: string; hash: string | null; text: string }[] {
   const script = `const r = await Bun.build({ entrypoints: ${JSON.stringify(entries.map((e) => "./" + e))}, target: "browser", ...${JSON.stringify(options)}, throw: false });
 if (!r.success) { console.error(r.logs.map(String).join("\\n")); process.exit(1); }
-console.log(JSON.stringify(await Promise.all(r.outputs.map(async (o) => ({ path: o.path, text: await o.text() })))));`;
+const dir = ${JSON.stringify(options.outdir ?? "")} && require("path").resolve(${JSON.stringify(options.outdir ?? "")});
+// With outdir the paths are absolute: as the playground reports them, relative to it.
+const rel = (p) => (dir ? "./" + require("path").relative(dir, p) : p);
+console.log(JSON.stringify(await Promise.all(r.outputs.map(async (o) => ({ path: rel(o.path), hash: o.hash, text: await o.text() })))));`;
   const n = spawnSync("bun", ["-e", script], { cwd: disk, encoding: "utf8" });
   assert.equal(n.status, 0, n.stderr);
   return JSON.parse(n.stdout);
 }
-function compareBuild(name: string, entries: string[], config: Record<string, unknown>, native: Record<string, unknown> = config, expect: RegExp[] = []) {
+function compareBuild(name: string, entries: string[], config: Record<string, unknown>, native: Record<string, unknown> = config, expect: RegExp[] = [], hashes = false) {
   test(`${name}: wasm == native Bun.build`, () => {
     const r = wasmBundle({ entryPoints: entries, target: "browser", ...config });
     assert.ok(r.success, JSON.stringify(r.logs));
@@ -315,6 +318,14 @@ compareBuild("modulePreload (default)", ["src/split/main.ts"], { splitting: true
 compareBuild("modulePreload: false", ["src/split/main.ts"], { modulePreload: false, splitting: true, naming: CHUNKS }, { modulePreload: false, splitting: true });
 compareBuild("splitRequire (default)", ["src/split/req.ts"], { splitting: true, target: "bun", naming: CHUNKS }, { splitting: true, target: "bun" });
 compareBuild("splitRequire: false", ["src/split/req.ts"], { splitRequire: false, splitting: true, target: "bun", naming: CHUNKS }, { splitRequire: false, splitting: true, target: "bun" });
+// With `outdir` a map's `sources` are relative to it (`../src/greet.ts`), in memory as when written (bwc-43az).
+for (const sourcemap of ["external", "linked", "inline"]) {
+  for (const outdir of ["out", "dist/assets"]) {
+    compareBuild(`sourcemap ${sourcemap}, outdir ${outdir}`, ["src/split/main.ts"], { sourcemap, outdir, splitting: true, naming: CHUNKS }, { sourcemap, outdir, splitting: true }, sourcemap === "inline" ? [] : [/"\.\.\/(\.\.\/)*src\/split\/shared\.ts"/], true);
+    // A stylesheet's hash covers its map (`generate_isolated_hash`): as native's, which writes the map without its contents.
+    compareBuild(`sourcemap ${sourcemap}, outdir ${outdir}, css`, ["src/assets.ts"], { sourcemap, outdir }, { sourcemap, outdir }, [], true);
+  }
+}
 test("modulePreload: false and splitRequire: false change the output", () => {
   const preload = (c: object) => wasmBundle({ entryPoints: ["src/split/main.ts"], splitting: true, naming: CHUNKS, ...c }).outputs.map((o: { contents: string }) => o.contents).join("");
   assert.match(preload({}), /__preload/);

@@ -262,8 +262,11 @@ fn run(
     // outputs come back without contents; otherwise (the default) everything is returned in memory.
     // As `Bun.build` (native leaves `from_api`'s `true`): an in-memory build returns every output, CSS and assets too.
     t.options.supports_multiple_outputs = true;
-    // (`from_api` defaults `output_dir` to "out", which would make the bundler write.)
-    t.options.output_dir = if flag(cfg, "write") { outdir } else { Box::default() };
+    // As `Bun.build`, the outputs are relative to `outdir`, and so are the `sources` of their source maps
+    // (`destination_dir`). `from_api` defaults it to "out"; without one they are relative to the working directory.
+    // The resolver's copy is what makes the bundler write: it is cleared below unless `write: true`.
+    let write = flag(cfg, "write");
+    t.options.output_dir = outdir;
     if let Some(p) = string(cfg, "publicPath") {
         t.options.public_path = p;
     }
@@ -344,6 +347,10 @@ fn run(
     // As `Bun.build` (js_bundle_completion_task.rs): the resolver reads the transpiler's environment.
     t.resolver.env_loader = core::ptr::NonNull::new(t.env);
     t.sync_resolver_opts();
+    // In memory: no files are written, opened or checked for length (`writes_to_disk`, `opens_output_paths`).
+    if !write {
+        t.resolver.opts.output_dir = Box::default();
+    }
 
     let (mut reachable, mut dur, mut size) = (0usize, 0u64, 0u64);
     let event_loop: &'static bun_event_loop::AnyEventLoop = Box::leak(Box::new(bun_event_loop::AnyEventLoop::init()));

@@ -318,6 +318,8 @@ async function artifacts(label: string, entry: string, extra: Partial<Bun.BuildC
       if (!/\.(js|map)$/.test(o.path)) for (const line of (await o.text()).split("\n")) if (line.trim()) console.log(`${label}.text: ${line}`);
     }
     if (extra.outdir) for (const o of r.outputs) log(`${label}.written`, rel(o.path), (await Bun.file(o.path).text()) === (await o.text()));
+    // With outdir a map's sources are relative to it (`../src/css/styled.ts`).
+    if (extra.outdir) for (const o of r.outputs) if (o.path.endsWith(".map")) log(`${label}.sources`, JSON.parse(await o.text()).sources);
   } catch (e) {
     log(`${label}.threw`, errorInfo(e));
   }
@@ -328,6 +330,7 @@ await artifacts("css-outdir", "styled.ts", { outdir: `${root === "/" ? "" : root
 await artifacts("css-split", "styled.ts", { splitting: true }, true);
 await artifacts("css-sourcemap", "styled.ts", { sourcemap: "linked" });
 await artifacts("css-sourcemap-external", "styled.ts", { sourcemap: "external" });
+await artifacts("css-sourcemap-outdir", "styled.ts", { sourcemap: "linked", outdir: `${root === "/" ? "" : root}/out/maps` });
 await artifacts("css-js-entry", "plain.js");
 await artifacts("css-entry", "styled.css");
 // (Not `[hash]` in an entry's name: native's then depends on the folder the project is in.)
