@@ -177,9 +177,9 @@ Bun's own resolver, compiled to WebAssembly (~900 KB, loaded with the first modu
 - ✅ `import("./m.ts?t=1")` and `?t=2` load two instances of the module, as in Bun 1.5. The module's own `import.meta.url` doesn't show the query
 - ✅ CSS imported from code that goes through an HTML import (bundled), or through Vite
 - <details>
-  <summary>🟡 <strong>CSS from server code</strong>: <code>import "./x.css"</code> is <code>{}</code>, as in Bun's runtime; a <code>.module.css</code> is <code>{}</code> too, where Bun 1.5 gives its class names.</summary>
+  <summary>✅ <strong>CSS from server code</strong>: <code>import "./x.css"</code> is <code>{}</code>, as in Bun's runtime; a <code>.module.css</code> gives its class names as Bun 1.5 does (<code>{ button: "button_6E65eQ" }</code>, <code>composes</code> included), by <code>import</code> and by <code>require</code>.</summary>
 
-  In a page served without bundling, it is linked as a stylesheet and CSS module class names map to themselves.
+  The names are the ones `Bun.build` makes, worked out by Bun's bundler and hashed from the file's path in the project. Unlike Bun, a `require` of a CSS module that was imported first returns its class names, not the module's namespace. In a page served without bundling, a stylesheet is linked and CSS module class names map to themselves.
 
   </details>
 - <details>

@@ -396,6 +396,56 @@ test("binary assets come back as base64 bytes", () => {
   assert.equal(r.outputs.find((o: { path: string }) => o.path.endsWith(".js")).encoding, undefined);
 });
 
+// A CSS module imported at run time (target bun): Bun 1.5's class-name map, hashed from the path relative to the
+// working directory, `composes` from another file, from `global`, and from the same file included.
+function wasmCssModule(path: string) {
+  fresh();
+  const b = enc.encode(JSON.stringify({ cwd: "/", path }));
+  const p = w.alloc(BigInt(b.length));
+  new Uint8Array(w.memory.buffer, Number(p), b.length).set(b);
+  const out = w.css_module_c(p, BigInt(b.length));
+  w.dealloc(p, BigInt(b.length));
+  const [status, ptr, len] = new BigUint64Array(w.memory.buffer, Number(out), 3);
+  const text = dec.decode(new Uint8Array(w.memory.buffer, Number(ptr), Number(len)));
+  w.output_free(out);
+  assert.equal(status, 0n, text);
+  return JSON.parse(text);
+}
+const CSS_MODULES = {
+  "src/ui/button.module.css": `.button { color: red; composes: base from "./base.module.css"; }
+.primary { composes: button; composes: global-x from global; background: blue; }
+.my-dash { x: 1 }
+#ident { y: 2 }
+@keyframes spin { from { opacity: 0 } }
+:global(.g) { z: 3 }
+`,
+  "src/ui/base.module.css": ".base { margin: 0 }\n",
+  "src/ui/empty.module.css": "",
+  "src/ui/broken.module.css": ".a { color: red",
+  "src/ui/missing.module.css": '.a { composes: nope from "./nope.module.css"; }\n',
+};
+for (const [p, c] of Object.entries(CSS_MODULES)) {
+  vfs.write(p, c);
+  if (!disk) continue;
+  mkdirSync(dirname(join(disk, p)), { recursive: true });
+  writeFileSync(join(disk, p), c);
+}
+for (const path of Object.keys(CSS_MODULES).filter((p) => p !== "src/ui/base.module.css")) {
+  test(`runtime CSS module ${path}: wasm == native import`, () => {
+    const r = wasmCssModule("/" + path);
+    assert.ok(r.exports, JSON.stringify(r));
+    const map = Object.fromEntries(r.exports);
+    if (path.endsWith("button.module.css")) assert.match(map.button, /^base_\S+ button_\S+$/);
+    if (!hasBun) return;
+    const n = spawnSync("bun", ["-e", `console.log(JSON.stringify((await import(${JSON.stringify("./" + path)})).default))`], { cwd: disk, encoding: "utf8" });
+    assert.equal(n.status, 0, n.stderr);
+    assert.equal(JSON.stringify(map), n.stdout.trim());
+  });
+}
+test("runtime CSS module: a missing file is an error", () => {
+  assert.match(wasmCssModule("/src/ui/none.module.css").error, /Could not read/);
+});
+
 if (disk) rmSync(disk, { recursive: true, force: true });
 if (failed) { console.log(`${failed} failed`); process.exit(1); }
 console.log("all passed");

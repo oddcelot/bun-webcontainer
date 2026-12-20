@@ -1,0 +1,5 @@
+.button { color: red; composes: base from "./base.module.css"; }
+.primary { composes: button; composes: global-x from global; background: blue; }
+.my-dash { x: 1 }
+#ident { y: 2 }
+@keyframes spin { from { opacity: 0 } }

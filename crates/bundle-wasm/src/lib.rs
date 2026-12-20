@@ -2,7 +2,7 @@
 //! through `bun_sys` (host imports `bun_sys.*`, served by packages/vfs/sysHost.ts).
 //!
 //! Host flow: `alloc` the config JSON, call `bundle_c`, read the `Output` (JSON), then
-//! `output_free` it and `dealloc` the input. The bundle runs single-threaded: the worker pool is
+//! `output_free` it and `dealloc` the input. `css_module_c` works the same way (css_modules.rs). The bundle runs single-threaded: the worker pool is
 //! replaced by an inline queue (bun `threading: run scheduled tasks inline on wasm`).
 //!
 //! Config JSON (all optional except `entryPoints`):
@@ -30,6 +30,7 @@
 use bun_wasm_stubs as _;
 // The bun_sys_host_* symbols bun_sys declares, as `bun_sys.*` wasm imports served by the VFS.
 use bun_sys_host as _;
+mod css_modules;
 mod plugins;
 mod stand_ins;
 mod stubs;
@@ -456,8 +457,22 @@ pub unsafe extern "C" fn bundle_c(config: *const u8, len: usize) -> *mut Output 
     }
 }
 
+/// The class names of a CSS module imported at run time (see css_modules.rs); like `bundle_c`.
+///
 /// # Safety
-/// `out` must come from `bundle_c`, freed once.
+/// `config` must be readable for `len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn css_module_c(config: *const u8, len: usize) -> *mut Output {
+    install_panic_hook();
+    let slice = if len == 0 { &[][..] } else { unsafe { core::slice::from_raw_parts(config, len) } };
+    match core::str::from_utf8(slice) {
+        Ok(s) => into_output(0, css_modules::css_module(s).into_bytes()),
+        Err(_) => into_output(1, b"config is not UTF-8".to_vec()),
+    }
+}
+
+/// # Safety
+/// `out` must come from `bundle_c` or `css_module_c`, freed once.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn output_free(out: *mut Output) {
     let out = unsafe { Box::from_raw(out) };

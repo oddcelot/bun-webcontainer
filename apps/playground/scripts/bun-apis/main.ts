@@ -3,6 +3,7 @@
 // bunfig.toml's preload (preload.ts registers the plugin that serves this import).
 import greeting from "preloaded:greeting";
 import { bun15 } from "./bun15.ts";
+import { cssModules } from "./cssmodules.ts";
 import { glob } from "./glob.ts";
 import { imports } from "./imports.ts";
 import { plugins } from "./plugins.ts";
@@ -23,4 +24,5 @@ await bun15(log);
 await glob(log);
 await imports(log);
 await small15(log);
+await cssModules(log);
 console.log("__end__");

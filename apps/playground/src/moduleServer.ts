@@ -491,9 +491,9 @@ function rewriteMeta(code: string, path: string, bun: boolean): string {
 }
 
 /**
- * A stylesheet imported from code. On the server it is `{}`, as in Bun's runtime. In a page (bundled HTML imports
- * handle their CSS themselves; this is the unbundled fallback) it links the stylesheet, and a CSS module's class
- * names map to themselves.
+ * A stylesheet imported from code. On the server it is `{}`, as in Bun's runtime (a CSS module: runtimeCssModule). In a
+ * page (bundled HTML imports handle their CSS themselves; this is the unbundled fallback) it links the stylesheet, and
+ * a CSS module's class names map to themselves.
  */
 function cssModule(path: string, target: ModuleTarget): string {
   if (target === "bun") return "const m = {};\nexport default m;\nexport const __esModule = true;\nexport const __cjs = m;";
@@ -503,6 +503,32 @@ function cssModule(path: string, target: ModuleTarget): string {
 const m = ${names};
 export default m;
 export const __cjs = m;`;
+}
+
+/**
+ * A CSS module imported by server code, as Bun 1.5's runtime has it: the class names `Bun.build` gives it (Bun's
+ * bundler works them out, worker/bundler.ts cssModuleClasses) as the default export, and each by name.
+ */
+async function runtimeCssModule(vfs: VFS, path: string, onError: (msg: string) => void): Promise<ModuleResponse> {
+  const { cssModuleClasses } = await import("./worker/bundler");
+  let classes: [string, string][];
+  try {
+    classes = await cssModuleClasses(vfs, "/" + path);
+  } catch (e) {
+    const msg = `${path}: ${(e as Error).message}`;
+    onError(msg);
+    return { status: 500, body: msg };
+  }
+  const q = JSON.stringify;
+  return {
+    status: 200,
+    // The map as JSON on the first line: a require() in the worker reads it there (worker/node/module.ts loadFile).
+    body: `const m = ${q(Object.fromEntries(classes))};
+export default m;
+${classes.map(([k], i) => `const __c${i} = m[${q(k)}];`).join("\n")}
+${classes.length ? `export { ${classes.map(([k], i) => `__c${i} as ${q(k)}`).join(", ")} };` : ""}
+export const __cjs = m;`,
+  };
 }
 
 /**
@@ -915,6 +941,7 @@ async function serveModuleOnce(vfs: VFS, rawPath: string, onError: (msg: string)
       onError(`module not found: ${path.slice(6)}`);
       return { status: 404, body: `Not found: ${path.slice(6)}` };
     }
+    if (target === "bun" && /\.module\.css$/.test(path)) return runtimeCssModule(vfs, path.slice(6), onError);
     return { status: 200, body: cssModule(path.slice(6), target) };
   }
   const host = hostEntry(vfs, path);

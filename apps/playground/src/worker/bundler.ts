@@ -115,6 +115,32 @@ const noPlugins = { any_matches: () => 0, resolve: () => 0n, load: () => 0n, tak
 const failure = (message: string): BundleResult => ({ success: false, outputs: [], logs: [{ level: "error", message }] });
 
 /**
+ * The class names of the CSS module at `path` (absolute), in its order, as Bun 1.5's runtime gives them to code that
+ * imports it: `Bun.build`'s, hashed from the path relative to the root, `composes` included (crates/bundle-wasm
+ * css_modules.rs). Throws what the bundler reports (a file it can't read).
+ */
+export async function cssModuleClasses(vfs: VFS, path: string): Promise<[string, string][]> {
+  const mod = await loadModule();
+  let memory!: WebAssembly.Memory;
+  // Asynchronously: the service worker that serves modules may not instantiate a module over 8 MB synchronously.
+  const instance = await WebAssembly.instantiate(mod, { ...createSysImports(vfs, () => memory), bun_plugin: noPlugins } as WebAssembly.Imports);
+  const w = instance.exports as unknown as Exports & { css_module_c(ptr: bigint, len: bigint): bigint };
+  memory = w.memory;
+  const input = enc.encode(JSON.stringify({ cwd: "/", path }));
+  const len = BigInt(input.length);
+  const p = w.alloc(len);
+  new Uint8Array(memory.buffer, Number(p), input.length).set(input);
+  const out = w.css_module_c(p, len);
+  w.dealloc(p, len);
+  const [, ptr, n] = new BigUint64Array(memory.buffer, Number(out), 3);
+  const text = dec.decode(new Uint8Array(memory.buffer, Number(ptr), Number(n)));
+  w.output_free(out);
+  const res = JSON.parse(text) as { exports?: [string, string][]; error?: string };
+  if (!res.exports) throw new Error(res.error ?? text);
+  return res.exports;
+}
+
+/**
  * Bundles `config.entryPoints` from `vfs` with Bun's bundler. A panic aborts the wasm instance, so every call gets
  * a fresh one; a trap comes back as a failed result carrying the panic message. With `plugins`, the bundler calls
  * their hooks (buildPlugins.ts); with JSPI `bundle_c` runs through `WebAssembly.promising` so async hooks can suspend it.

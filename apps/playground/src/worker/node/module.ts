@@ -103,6 +103,17 @@ function tellPage(what: "claim" | "done" | "fail" | "mock" | "mockwait" | "mockf
   return xhr.status === 200;
 }
 
+/** The class names of the CSS module at VFS `path`, from the module the page serves for it. */
+function cssModuleClasses(path: string): Record<string, string> {
+  if (!vfsRoot) return {};
+  const xhr = new XHR();
+  xhr.open("GET", `${vfsRoot()}__css/${encodeURI(path)}`, false);
+  xhr.send();
+  const text: string = xhr.responseText;
+  if (xhr.status !== 200) throw new Error(text);
+  return JSON.parse(text.slice(text.indexOf("=") + 1, text.indexOf(";\n")));
+}
+
 const requireEsmError = (file: string, why: string) =>
   Object.assign(new Error(`require() of ES module ${file} ${why}. Use import() instead.`), { code: "ERR_REQUIRE_ESM" });
 
@@ -435,6 +446,9 @@ export function createModule(
     if (src === undefined) throw notFound(path, file);
     const format = dataFormat(path);
     if (format) return load(file, (m) => void (m.exports = parseDataFile(src, format)), req).exports;
+    // A stylesheet as Bun's runtime requires it: an ES module with `{}` as its default; a CSS module is its class names,
+    // as the page serves it (moduleServer.ts runtimeCssModule, the map on its first line).
+    if (path.endsWith(".css")) return load(file, (m) => void (m.exports = /\.module\.css$/.test(path) ? cssModuleClasses(path) : { __esModule: true, default: {} }), req).exports;
     if (path.endsWith(".node")) throw Object.assign(new Error(`Cannot load native addon ${file}: .node files are not supported in the playground`), { code: "ERR_DLOPEN_FAILED" });
     // With the nearest tsconfig's JSX and decorator options, as served modules have them; its JSX runtime and
     // `bun:wrap` imports become requires (see requireRuntimeImports).
