@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { constants, gzipSync } from "node:zlib";
 
 const files = [
   ["../../../target/wasm64-unknown-unknown/release/bun_semver_wasm.wasm", "bun_semver_wasm.wasm"],
@@ -8,7 +9,8 @@ const files = [
   ["../../../target/wasm64-unknown-unknown/release/bun_resolve_wasm.wasm", "bun_resolve_wasm.wasm"],
   ["../../../target/wasm64-unknown-unknown/release/bun_fmt_wasm.wasm", "bun_fmt_wasm.wasm"],
   ["../../../target/wasm64-unknown-unknown/release/bun_check_wasm.wasm", "bun_check_wasm.wasm"],
-  ["../../../target/wasm64-unknown-unknown/release/bun_lint_wasm.wasm", "bun_lint_wasm.wasm"],
+  // Gzipped: about 30 MB, over the 25 MiB a static asset can be on Cloudflare Workers. src/lint.ts decompresses it.
+  ["../../../target/wasm64-unknown-unknown/release/bun_lint_wasm.wasm", "bun_lint_wasm.wasm.gz"],
   ["../../../crates/tsrs-ls-wasm/target/wasm32-wasip1/release/tsrs_ls_wasm.wasm", "tsrs_ls_wasm.wasm"],
   ["../../../crates/git-wasm/target/wasm32-wasip1/release/git.wasm", "git.wasm"],
   ["../../../target/wasm64-unknown-unknown/release/bun_shell_wasm.wasm", "bun_shell_wasm.wasm"],
@@ -69,8 +71,13 @@ const copied: string[] = [];
 for (const [from, to] of files) {
   const dest = new URL(`../public/${to}`, import.meta.url);
   try {
-    const bytes = readFileSync(new URL(from, import.meta.url));
-    if (writeIfChanged(dest, strip ? stripCustomSections(bytes) : bytes)) copied.push(to);
+    const read = readFileSync(new URL(from, import.meta.url));
+    const bytes = strip ? stripCustomSections(read) : read;
+    // gzipSync writes no timestamp, so the same module gives the same bytes and writeIfChanged still skips it.
+    const out = to.endsWith(".gz") ? gzipSync(bytes, { level: constants.Z_BEST_COMPRESSION }) : bytes;
+    if (writeIfChanged(dest, out)) copied.push(to);
+    // The uncompressed copy an older run left would go into dist/ too.
+    if (to.endsWith(".gz")) rmSync(new URL(`../public/${to.slice(0, -3)}`, import.meta.url), { force: true });
   } catch (e) {
     console.warn(`copy-wasm: using existing public/${to}:`, (e as Error).message);
   }
