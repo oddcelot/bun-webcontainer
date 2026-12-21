@@ -173,7 +173,7 @@ function lower(s: string): string {
   return out;
 }
 
-const trimJs = (s: string) => s.replace(/^\s+|\s+$/g, "");
+const trimJs = (s: string) => s.trim();
 
 type Ignore = { case?: boolean; whitespace?: boolean };
 
@@ -494,7 +494,7 @@ function unquote(text: string): [string, string] | undefined {
   for (;;) {
     const esc = /^\\([0-3][0-7][0-7])/.exec(rest);
     if (esc) {
-      bytes.push(parseInt(esc[1], 8));
+      bytes.push(Number.parseInt(esc[1], 8));
       rest = rest.slice(4);
       continue;
     }

@@ -273,7 +273,7 @@ function parseNumber(b: Uint8Array): number {
     return Number(v);
   }
   const s = latin1(cString(b)).trim();
-  return s ? parseInt(s, 8) || 0 : 0;
+  return s ? Number.parseInt(s, 8) || 0 : 0;
 }
 
 function tarChecksumOk(h: Uint8Array): boolean {
@@ -345,7 +345,7 @@ function parsePax(body: Uint8Array): Record<string, string> {
   while (at < body.length) {
     const sp = body.indexOf(0x20, at);
     if (sp < 0) break;
-    const length = parseInt(latin1(body.subarray(at, sp)), 10);
+    const length = Number.parseInt(latin1(body.subarray(at, sp)), 10);
     if (!(length > 0)) break;
     const record = body.subarray(sp + 1, at + length - 1);
     const eq = record.indexOf(0x3d);

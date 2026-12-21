@@ -83,7 +83,7 @@ export function extensionsOf(root: { packageExtensions?: unknown }): Extensions 
 function matches(rule: Rule, version: string, semver: Semver): boolean {
   if (!rule.range) return true;
   try {
-    return semver.satisfies(version, rule.range) || (version.includes("-") && semver.satisfies(version.replace(/[-+].*$/, ""), rule.range));
+    return semver.satisfies(version, rule.range) || (version.includes("-") && semver.satisfies(version.split(/[-+]/)[0], rule.range));
   } catch {
     return false;
   }

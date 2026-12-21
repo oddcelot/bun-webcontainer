@@ -55,7 +55,7 @@ if (typeof atomics.waitAsync === "function") {
     value: function waitAsync_(...args: unknown[]) {
       const r = waitAsync.apply(Atomics, args);
       const timeout = args[3] === undefined ? Infinity : Number(args[3]);
-      if (r.async && Number.isFinite(timeout)) holdUntil(r.value as Promise<unknown>);
+      if (r.async && Number.isFinite(timeout)) void holdUntil(r.value as Promise<unknown>);
       return r;
     },
     writable: true,

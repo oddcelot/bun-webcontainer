@@ -69,7 +69,7 @@ export function releaseAgeOf(install: Record<string, unknown> | undefined, now: 
       warnings.push(`ignoring minimumReleaseAgeExcludes entry ${JSON.stringify(entry)}: expected a package name or exact versions, e.g. "${name}@1.2.3" or "${name}@1.2.3 || 1.2.4"`);
       continue;
     }
-    for (const s of versions) excludes.push([name, s.replace(/^v/, "").replace(/\+.*$/, "")]);
+    for (const s of versions) excludes.push([name, s.replace(/^v/, "").split("+")[0]]);
   }
   if (errors.length || !seconds) return { errors, warnings };
   return { age: { ms: seconds * 1000, excludes, now }, errors, warnings };

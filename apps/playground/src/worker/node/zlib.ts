@@ -313,7 +313,8 @@ export function gunzipAll(data: Uint8Array): Uint8Array {
   }
   if (parts.length === 1) return parts[0];
   const all = new Uint8Array(parts.reduce((n, c) => n + c.length, 0));
-  parts.reduce((at, c) => (all.set(c, at), at + c.length), 0);
+  let at = 0;
+  for (const c of parts) (all.set(c, at), (at += c.length));
   return all;
 }
 

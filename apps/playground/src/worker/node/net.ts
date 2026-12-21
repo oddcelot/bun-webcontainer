@@ -315,7 +315,7 @@ class SocketAddress {
       const ok = family === "ipv4" ? isIPv4(o.address) : isIPv6(o.address) || /^[0-9a-f:]*:(\d+\.){3}\d+$/i.test(o.address);
       if (!ok) throw Object.assign(new Error("Invalid socket address"), { code: "ERR_INVALID_ADDRESS" });
       // As written, but a zone (`%lo0`) isn't shown.
-      address = o.address.replace(/%.*$/, "");
+      address = o.address.split("%")[0];
     }
     this.#address = address;
     this.#family = family;
@@ -351,7 +351,7 @@ class SocketAddress {
     const family = isIPv4(raw) ? "ipv4" : isIPv6(raw) ? "ipv6" : undefined;
     // An IPv4-mapped address shows its IPv4 part dotted, as inet_ntop does (the URL parser gives hex).
     const host = raw.replace(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/, (_, a: string, b: string) => {
-      const [x, y] = [parseInt(a, 16), parseInt(b, 16)];
+      const [x, y] = [Number.parseInt(a, 16), Number.parseInt(b, 16)];
       return `::ffff:${x >> 8}.${x & 255}.${y >> 8}.${y & 255}`;
     });
     return family && new SocketAddress({ address: host, family, port: Number(url.port) || 0 });

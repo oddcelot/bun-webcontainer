@@ -370,7 +370,7 @@ export default {
     // The checks throw here, as Bun's; the derivation reports to the callback, later.
     const derive = argon2Check(algorithm, parameters);
     if (typeof callback !== "function") throw invalidArgType("callback", "of type function", callback);
-    settle(derive.async(), callback);
+    void settle(derive.async(), callback);
   },
   pbkdf2Sync: (password: Data, salt: Data, iterations: number, keylen: number, digest: string) => Buffer.from(nobleP(algo(digest), bytes(password), bytes(salt), { c: iterations, dkLen: keylen })),
   pbkdf2(password: Data, salt: Data, iterations: number, keylen: number, digest: string, cb: Callback) {

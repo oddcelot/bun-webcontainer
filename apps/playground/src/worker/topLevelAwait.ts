@@ -54,7 +54,7 @@ export function whileLoading<T>(p: Promise<T>): Promise<T> {
   };
   hold(h);
   loading.add(done);
-  Promise.prototype.then.call(p, done, done);
+  void Promise.prototype.then.call(p, done, done);
   return p;
 }
 
@@ -92,7 +92,7 @@ const MAX_LINE_LENGTH = 1024;
 /** One waiting module's warning, as Bun's `Suspended::write`; with its line and caret where the file has them. */
 function warning(root: string, url: string, n: number, read: (path: string) => string | undefined): string {
   const href = new URL(url, WORKER_HREF).href;
-  const path = "/" + decodeURIComponent(href.slice(root.length).replace(/[?#].*$/, "").replace(/^__entry\//, ""));
+  const path = "/" + decodeURIComponent(href.slice(root.length).split(/[?#]/)[0].replace(/^__entry\//, ""));
   const head = `Warning: Detected unsettled top-level await at ${fileUrl(path)}`;
   const text = served(href);
   const mark = text?.indexOf(`__tlaMark(${JSON.stringify(url)},${n},`) ?? -1;

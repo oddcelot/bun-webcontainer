@@ -776,7 +776,7 @@ class ZipEntry {
   }
 
   #toBeWritten() {
-    if (this.#modified !== this.#modified) throw invalidArgValue("modified", new Date(NaN), "must be a valid Date");
+    if (Number.isNaN(this.#modified)) throw invalidArgValue("modified", new Date(Number.NaN), "must be a valid Date");
     return this.#member;
   }
 

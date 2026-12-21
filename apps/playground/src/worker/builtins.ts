@@ -81,7 +81,7 @@ export function sumPrecise(items: unknown): number {
       if (x !== 0) partials.push(x);
     }
   }
-  if (state === "nan") return NaN;
+  if (state === "nan") return Number.NaN;
   if (state === "plus-infinity") return Infinity;
   if (state === "minus-infinity") return -Infinity;
   if (state === "minus-zero") return -0;

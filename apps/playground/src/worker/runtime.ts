@@ -610,7 +610,7 @@ function createInstance(opts: ServeOptions): Instance {
           if (!text) return Promise.reject(new Error("fetch() URL must not be a blank string."));
           const own = `http://${opts.hostname ?? "0.0.0.0"}:${port}`;
           const url = URL.canParse(text) ? text : own + text;
-          req = new Request(URL.canParse(url) ? new URL(url).href.replace(/#.*$/, "") : url, { method: init?.method, headers: init?.headers, body: init?.body });
+          req = new Request(URL.canParse(url) ? new URL(url).href.split("#")[0] : url, { method: init?.method, headers: init?.headers, body: init?.body });
         } else {
           const kind = input === undefined ? "Undefined" : input === null ? "Null" : typeof input === "number" ? "Number" : typeof input === "boolean" ? "Boolean" : typeof input === "symbol" ? "Symbol" : typeof input === "bigint" ? "BigInt" : "Object";
           return Promise.reject(codeError(TypeError, "ERR_INVALID_ARG_TYPE", `fetch() expects a string, but received ${kind}`));
