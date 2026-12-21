@@ -5,6 +5,15 @@ browser, its editor, and the docs at docs.runbun.dev. They release together at o
 `package.json`, tagged `v<version>`), organised by part. `@runbun/astro` keeps its own changelog in
 [packages/astro/CHANGELOG.md](./packages/astro/CHANGELOG.md).
 
+## 0.11.1 — 2026-12-21
+
+A fix for self-hosting: 0.11.0's archive couldn't be deployed to Cloudflare. Nothing needs action.
+
+### Playground
+
+- **Fixed** — **The self-hosting archive deploys to Cloudflare again.** 0.11.0's held `bun lint`'s 29 MiB module, over
+  the 25 MiB a file can be on Cloudflare Workers, so `wrangler deploy` refused it; the module now ships gzipped.
+
 ## 0.11.0 — 2026-12-21
 
 The playground runs Bun 1.5.0: its transpiler, bundler, resolver, `bun fmt` and `bun check` are Bun 1.5's, and
