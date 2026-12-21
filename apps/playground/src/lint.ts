@@ -23,11 +23,24 @@ const enc = new TextEncoder();
 const dec = new TextDecoder();
 
 /**
+ * The module, shipped gzipped (scripts/copy-wasm.ts): at about 30 MB it is over the 25 MiB Cloudflare Workers serve as
+ * one static asset. Decompressed as it streams in, and still compiled as it arrives.
+ */
+async function fetchGunzipped(url: URL): Promise<Response> {
+  const res = await fetch(url);
+  if (!res.ok || !res.body) throw new Error(`bun lint: ${url.pathname} answered ${res.status}`);
+  // A server that sends .gz files with Content-Encoding: gzip has had the browser decompress it already.
+  const gzipped = !/\bgzip\b/i.test(res.headers.get("Content-Encoding") ?? "");
+  const body = gzipped ? res.body.pipeThrough(new DecompressionStream("gzip")) : res.body;
+  return new Response(body, { headers: { "Content-Type": "application/wasm" } });
+}
+
+/**
  * `bun lint [args]` over the project in `vfs`, in `cwd` (absolute in the VFS: `/`, `/src`). A fresh instance per run:
  * nothing it caches outlives it. `stdin`: what `--stdin` reads. `colors`: ANSI colors, as in a terminal.
  */
 export async function lint(vfs: VFS, args: string[], cwd = "/", colors = true, stdin = ""): Promise<LintResult> {
-  compiled ??= WebAssembly.compileStreaming(fetch(new URL(`${BASE}bun_lint_wasm.wasm`, location.href))).catch((e) => {
+  compiled ??= WebAssembly.compileStreaming(fetchGunzipped(new URL(`${BASE}bun_lint_wasm.wasm.gz`, location.href))).catch((e) => {
     compiled = undefined;
     throw e;
   });
