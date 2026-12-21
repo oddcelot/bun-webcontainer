@@ -282,6 +282,18 @@ export class Script {
 }
 
 export function createContext(contextObject: object = {}, _options?: unknown) {
+  // A context whose global is the object returned, with the standard globals as its own properties (jsdom's window).
+  // The worker can't make a realm: they are its own.
+  if ((contextObject as unknown) === constants.DONT_CONTEXTIFY) {
+    const global: Record<string, unknown> = {};
+    const own: Record<string, unknown> = { __proto__: null as never };
+    for (const k of STANDARD) if (k in globalThis) own[k] = (globalThis as Record<string, unknown>)[k];
+    own.console = silentConsole();
+    own.globalThis = global;
+    for (const [k, value] of Object.entries(own)) Object.defineProperty(global, k, { value, writable: true, configurable: true, enumerable: false });
+    contexts.set(global, { globals: { __proto__: null as never }, self: global });
+    return global;
+  }
   if (contextObject === null || (typeof contextObject !== "object" && typeof contextObject !== "function")) {
     throw invalidArg(`The "contextObject" argument must be of type object. Received ${contextObject === null ? "null" : `type ${typeof contextObject} (${describe(contextObject)})`}`);
   }

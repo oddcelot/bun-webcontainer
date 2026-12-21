@@ -30,6 +30,9 @@ export function previewDevtools() {
     // Its close button, the one icon button without a name: the dock hides the pane.
     "[data-solid-dev-toolbar-dock] [data-solid-icon-button]:not([title]):not([aria-label]) { display: none !important; }";
   type Tagged = Element & { __runbunDocument?: Document };
+  // The page's own panels of the devtools the dock shows instead: Vue's, Nuxt DevTools 3's, and Vite DevTools' dock that
+  // holds Nuxt DevTools 4 (on a Nuxt page only).
+  const DOCKED_PANELS = "#__vue-devtools-container__, #nuxt-devtools-container, body:has(> #__nuxt) > devframes-dock-embedded";
   // The events @solidjs/web delegates (its DelegatedEvents).
   const DELEGATED = ["beforeinput", "click", "dblclick", "contextmenu", "focusin", "focusout", "input", "keydown", "keyup", "mousedown", "mousemove", "mouseout", "mouseover", "mouseup", "pointerdown", "pointermove", "pointerout", "pointerover", "pointerup", "touchend", "touchmove", "touchstart"];
   /** The dock's frame (ui/Devtools.tsx), a sibling of this one; undefined without it or on another origin. */
@@ -51,7 +54,7 @@ export function previewDevtools() {
   })();
   if (docked) {
     const hide = document.createElement("style");
-    hide.textContent = "#__vue-devtools-container__, #nuxt-devtools-container { display: none !important; }";
+    hide.textContent = `${DOCKED_PANELS} { display: none !important; }`;
     document.documentElement.append(hide);
   }
   let host: DevtoolsHost | undefined;
@@ -86,7 +89,7 @@ export function previewDevtools() {
   addEventListener(
     "keydown",
     (e) => {
-      if (!(host || (docked && document.querySelector("#__vue-devtools-container__, #nuxt-devtools-container"))) || !e.altKey || !e.shiftKey || e.code !== "KeyD") return;
+      if (!(host || (docked && document.querySelector(DOCKED_PANELS))) || !e.altKey || !e.shiftKey || e.code !== "KeyD") return;
       e.stopImmediatePropagation();
       e.preventDefault();
       const up = window.parent as typeof window;

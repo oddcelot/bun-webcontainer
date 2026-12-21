@@ -12,6 +12,7 @@ type Exports = {
   dealloc(ptr: bigint, len: bigint): void;
   run_c(argsPtr: bigint, argsLen: bigint, colors: number): bigint;
   check_entry_c(pathPtr: bigint, pathLen: bigint, colors: number): bigint;
+  check_build_c(inputPtr: bigint, inputLen: bigint): bigint;
   run_output_free(out: bigint): void;
 };
 
@@ -37,14 +38,14 @@ async function instantiate(vfs: VFS): Promise<Exports> {
   return w;
 }
 
-/** Calls `run_c` or `check_entry_c` on a fresh instance with `input`, and reads the output it returns. */
-async function call(vfs: VFS, fn: "run_c" | "check_entry_c", input: string, colors: boolean): Promise<CheckResult> {
+/** Calls `run_c`, `check_entry_c` or `check_build_c` on a fresh instance with `input`, and reads the output it returns. */
+async function call(vfs: VFS, fn: "run_c" | "check_entry_c" | "check_build_c", input: string, colors: boolean): Promise<CheckResult> {
   const w = await instantiate(vfs);
   const bytes = enc.encode(input);
   const len = BigInt(bytes.length);
   const ptr = w.alloc(len);
   new Uint8Array(w.memory.buffer, Number(ptr), bytes.length).set(bytes);
-  const out = w[fn](ptr, len, colors ? 1 : 0);
+  const out = fn === "check_build_c" ? w.check_build_c(ptr, len) : w[fn](ptr, len, colors ? 1 : 0);
   w.dealloc(ptr, len);
   const view = new DataView(w.memory.buffer);
   const at = (i: number) => view.getBigUint64(Number(out) + 8 * i, true);
@@ -62,3 +63,16 @@ export const check = (vfs: VFS, args: string[], colors = true) => call(vfs, "run
  * the summary (empty when there are none); a nonzero `exitCode` means the program must not start.
  */
 export const checkEntry = (vfs: VFS, path: string, colors = true) => call(vfs, "check_entry_c", path, colors);
+
+/** One message of `checkBuild`, as check_command.rs `log_data_of` puts it in the bundler's log. */
+export type CheckData = { text: string; file?: string; line?: number; column?: number; length?: number; offset?: number; lineText?: string };
+export type CheckLog = { level: "error" | "warning"; data: CheckData; notes: CheckData[] };
+
+/**
+ * `Bun.build({ check: true })`: type-checks the entry points that have types (and what they import) with the build's
+ * `tsconfig` and conditions. `ok` false fails the build with `logs` (check_command.rs `check_for_bun_build`).
+ */
+export async function checkBuild(vfs: VFS, entryPoints: string[], tsconfig?: string, conditions: string[] = []): Promise<{ ok: boolean; logs: CheckLog[] }> {
+  const r = await call(vfs, "check_build_c", [tsconfig ?? "", conditions.join(","), ...entryPoints].join("\0"), false);
+  return JSON.parse(r.stdout);
+}

@@ -182,6 +182,18 @@ async function finish(): Promise<number> {
   await edit(join(root, ".prototools"), /^bun = ".*"/m, `bun = "${ver}"`);
   await edit(join(root, "apps/playground/src/worker/bunVersion.ts"), /BUN_VERSION = ".*"/, `BUN_VERSION = "${ver}"`);
   await edit(join(root, "apps/playground/src/worker/bunVersion.ts"), /BUN_REVISION = ".*"/, `BUN_REVISION = "${next}"`);
+  // The Node.js release Bun reports (process.version, versions.modules and .v8).
+  const spec = await readFile(join(bun, "scripts/build/ci-images/spec.ts"), "utf8");
+  const headers = await readFile(join(bun, "scripts/build/deps/nodejs-headers.ts"), "utf8");
+  const node = {
+    NODE_VERSION: spec.match(/nodejs: \{\s*version: "([^"]+)"/)?.[1],
+    NODE_ABI_VERSION: headers.match(/NODEJS_ABI_VERSION = "([^"]+)"/)?.[1],
+    NODE_V8_VERSION: headers.match(/NODEJS_V8_VERSION = "([^"]+)"/)?.[1],
+  };
+  for (const [name, value] of Object.entries(node)) {
+    if (value) await edit(join(root, "apps/playground/src/worker/bunVersion.ts"), new RegExp(`${name} = ".*"`), `${name} = "${value}"`);
+    else say(`bun-upgrade: ${name} not found in bun/scripts/build; set it in apps/playground/src/worker/bunVersion.ts`);
+  }
   // The editor's type checker bundles Bun's type definitions (apps/playground/src/typecheck/bunTypes.ts).
   // It globs them from apps/playground/node_modules, so bun-types (and @types/node, undici-types) are declared there too.
   const added = await $`bun add -d --exact ${`@types/bun@${ver}`} ${`bun-types@${ver}`}`.cwd(join(root, "apps/playground")).quiet().nothrow();

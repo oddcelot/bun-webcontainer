@@ -6,6 +6,12 @@ import { v8Cases } from "./v8.ts";
 import { misc } from "./misc.ts";
 import { wasiCases } from "./wasi.ts";
 import { fsPathCases } from "./fsPath.ts";
+import { streamConsumersCases } from "./streamConsumers.ts";
+import { namespacesCases } from "./namespaces.ts";
+import { bun15Cases } from "./bun15.ts";
+import { utilDiffCases } from "./utilDiff.ts";
+import { small15Cases } from "./small15.ts";
+import { zipCases } from "./zip.ts";
 import module, { createRequire } from "node:module";
 
 export type Case = (label: string, f: () => unknown) => void;
@@ -35,4 +41,11 @@ export async function run(log: (line: string) => void) {
   v8Cases(t);
   await misc(t, log);
   await wasiCases(t, log);
-  await fsPathCases(t);}
+  await fsPathCases(t);
+  await streamConsumersCases(t, log);
+  await namespacesCases(t);
+  await bun15Cases(t, log);
+  utilDiffCases(t);
+  await small15Cases(t);
+  await zipCases(t, log);
+}

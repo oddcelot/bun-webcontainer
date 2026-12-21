@@ -61,6 +61,41 @@ console.log("other", greet("o"));
   "node_modules/mathlib/esm.js": `export function sum() { return "wrong: esm"; }\n`,
   "node_modules/mathlib/cjs.js": `exports.sum = () => "wrong: cjs";\n`,
   "node_modules/mathlib/extra.js": `export default function twice(x) { return x * 2; }\nexport const named = "n";\n`,
+  // A build's mode (Bun 1.5: production unless `development: true`): NODE_ENV, the JSX runtime, the condition.
+  "src/mode.tsx": `import mode from "modepkg";\nexport const env = process.env.NODE_ENV;\nexport const el = <div id="x" />;\nexport { mode };\n`,
+  "node_modules/modepkg/package.json": JSON.stringify({ name: "modepkg", exports: { ".": { development: "./dev.js", default: "./prod.js" } } }),
+  "node_modules/modepkg/dev.js": `export default "dev condition";\n`,
+  "node_modules/modepkg/prod.js": `export default "default condition";\n`,
+  "node_modules/react/package.json": JSON.stringify({ name: "react", exports: { "./jsx-runtime": "./jsx-runtime.js", "./jsx-dev-runtime": "./jsx-dev-runtime.js" } }),
+  "node_modules/react/jsx-runtime.js": `export function jsx() { return "jsx-runtime"; }\nexport function jsxs() {}\nexport const Fragment = "F";\n`,
+  "node_modules/react/jsx-dev-runtime.js": `export function jsxDEV() { return "jsx-dev-runtime"; }\nexport const Fragment = "F";\n`,
+  // Bun 1.5's `Bun.build` options (each compared with native `Bun.build` below).
+  "src/opts.tsx": `/*! @license MIT keep me */
+import "./opts.css";
+import { feature } from "bun:bundle";
+DEV: console.log("dev only");
+if (feature("PREMIUM")) console.log("premium");
+function namedFn() { return 1; }
+class Kls {}
+export const el = <div id="x">hi</div>;
+export const frag = <><b /></>;
+export const r = [namedFn, Kls, /* @__PURE__ */ Math.max(1, 2)];
+export const long = "aaaaaaaaaa" + "bbbbbbbbbbbbbb" + "ccccccccccccccc" + "dddddddddddddd" + "eeeeeeeeeeeeeeeeeeee";
+`,
+  "src/opts.css": ".a { color: oklch(70% 0.1 200); inset: 0; }\n",
+  "node_modules/preact/package.json": JSON.stringify({ name: "preact", exports: { "./jsx-runtime": "./jsx-runtime.js", "./jsx-dev-runtime": "./jsx-runtime.js" } }),
+  "node_modules/preact/jsx-runtime.js": `export function jsx() { return "preact"; }\nexport function jsxs() {}\nexport function jsxDEV() {}\nexport const Fragment = "F";\n`,
+  "src/glob/one.ts": "console.log('one');\n",
+  "src/glob/two.ts": "console.log('two');\n",
+  "src/glob/skip.js": "console.log('skip');\n",
+  // Code splitting: `main` loads `lazy` with import(), which imports `shared` (`modulePreload`); `req` require()s an ESM file (`splitRequire`).
+  "src/split/main.ts": "import { s } from './shared'; console.log(s); export const lazy = () => import('./lazy');\n",
+  "src/split/lazy.ts": "import { s } from './shared'; export default s;\n",
+  "src/split/shared.ts": "export const s = 'shared';\n",
+  "src/split/req.ts": "const g = require('./shared'); console.log(g.s);\n",
+  // A file with its own source map (`inputSourcemaps` follows it back to orig.ts).
+  "src/mapped.js": "console.log('m');\n//# sourceMappingURL=data:application/json;base64," +
+    Buffer.from(JSON.stringify({ version: 3, sources: ["orig.ts"], sourcesContent: ["console.log('m' as string);\n"], mappings: "AAAA,QAAQ,IAAI", names: [] })).toString("base64") + "\n",
 };
 const vfs = new VFS();
 for (const [p, c] of Object.entries(files)) vfs.write(p, c);
@@ -147,6 +182,20 @@ if (hasBun) {
       assert.equal(norm(r.outputs[0].contents), norm(n));
     });
   }
+  // The mode: production by default since Bun 1.5, development with `development: true` / `--development`.
+  for (const [name, config, flags, expect] of [
+    ["mode: production by default", {}, [], ["production", "jsx-runtime", "default condition"]],
+    ["mode: development", { development: true }, ["--development"], ["development", "jsx-dev-runtime", "dev condition"]],
+    ["mode: a define of NODE_ENV", { define: { "process.env.NODE_ENV": '"development"' } }, ['--define=process.env.NODE_ENV="development"'], ["development", "jsx-dev-runtime", "dev condition"]],
+  ] as [string, Record<string, unknown>, string[], string[]][]) {
+    test(`vs native bun build: ${name}`, () => {
+      const r = wasmBundle({ entryPoints: ["src/mode.tsx"], target: "browser", format: "esm", ...config });
+      assert.ok(r.success, JSON.stringify(r.logs));
+      const out = norm(r.outputs[0].contents);
+      for (const e of expect) assert.ok(out.includes(e), `${name}: no "${e}" in\n${out}`);
+      assert.equal(out, norm(native(["src/mode.tsx", "--target=browser", "--format=esm", ...flags])));
+    });
+  }
 }
 
 test("multiple entry points + code splitting", () => {
@@ -213,6 +262,85 @@ compareOptions("root: default (common dir)", ["src/a/x.ts", "src/b/y.ts"], {}, [
 compareOptions("root: src", ["src/a/x.ts", "src/b/y.ts"], { rootDir: "/src" }, ["--root=src"]);
 compareOptions("root: project root", ["src/a/x.ts", "src/b/y.ts"], { rootDir: "/" }, ["--root=."]);
 
+// Options the CLI has no flag for (or spells differently): against native `Bun.build` with the same options, both in
+// memory (no outdir), as the playground builds. `config` is what the playground's runtime.ts sends the wasm; `native`
+// what a program passes to `Bun.build`.
+function nativeBuild(entries: string[], options: Record<string, unknown>): { path: string; hash: string | null; text: string }[] {
+  const script = `const r = await Bun.build({ entrypoints: ${JSON.stringify(entries.map((e) => "./" + e))}, target: "browser", ...${JSON.stringify(options)}, throw: false });
+if (!r.success) { console.error(r.logs.map(String).join("\\n")); process.exit(1); }
+const dir = ${JSON.stringify(options.outdir ?? "")} && require("path").resolve(${JSON.stringify(options.outdir ?? "")});
+// With outdir the paths are absolute: as the playground reports them, relative to it.
+const rel = (p) => (dir ? "./" + require("path").relative(dir, p) : p);
+console.log(JSON.stringify(await Promise.all(r.outputs.map(async (o) => ({ path: rel(o.path), hash: o.hash, text: await o.text() })))));`;
+  const n = spawnSync("bun", ["-e", script], { cwd: disk, encoding: "utf8" });
+  assert.equal(n.status, 0, n.stderr);
+  return JSON.parse(n.stdout);
+}
+function compareBuild(name: string, entries: string[], config: Record<string, unknown>, native: Record<string, unknown> = config, expect: RegExp[] = [], hashes = false) {
+  test(`${name}: wasm == native Bun.build`, () => {
+    const r = wasmBundle({ entryPoints: entries, target: "browser", ...config });
+    assert.ok(r.success, JSON.stringify(r.logs));
+    const all = r.outputs.map((o: { contents: string }) => o.contents).join("\n");
+    for (const e of expect) assert.match(all, e);
+    if (!hasBun) return;
+    const n = nativeBuild(entries, native);
+    assert.deepEqual(r.outputs.map((o: { path: string }) => o.path), n.map((o) => o.path), "outputs");
+    for (const [i, o] of r.outputs.entries()) assert.equal(norm(o.contents), norm(n[i].text), o.path);
+  });
+}
+const opts = ["src/opts.tsx"];
+// `Bun.build`'s chunk names (runtime.ts `buildNaming`).
+const CHUNKS = { chunk: "./chunk-[hash].[ext]" };
+compareBuild("defaults (jsx, legal comments, DCE annotations)", opts, {}, {}, [/jsx-runtime/, /@license MIT keep me/, /\/\* @__PURE__ \*\/ Math\.max/, /DEV:/, /oklch/]);
+compareBuild("cssTarget", opts, { cssTarget: ["chrome80"] }, { cssTarget: "chrome80" }, [/lab\(/]);
+compareBuild("cssTarget, several", opts, { cssTarget: ["safari12", "firefox60"] }, { cssTarget: ["safari12", "firefox60"] });
+compareBuild("minify.keepNames", opts, { minify: { identifiers: true, keepNames: true } }, undefined, [/"namedFn"/, /"Kls"/]);
+compareBuild("minify.restructure", opts, { minify: { restructure: true } });
+compareBuild("dropLabels", opts, { dropLabels: ["DEV"] }, undefined, []);
+compareBuild("features", opts, { features: ["PREMIUM"] }, undefined, [/premium/]);
+compareBuild("jsx classic", opts, { jsx: { runtime: "classic", factory: "h", fragment: "Frag" } }, { jsx: { runtime: "classic", factory: "h", fragment: "Frag" } }, [/h\("div"/, /Frag/]);
+compareBuild("jsx preserve", opts, { jsx: { runtime: "preserve" } }, { jsx: { runtime: "preserve" } }, [/<div id="x">/]);
+compareBuild("jsx importSource", opts, { jsx: { importSource: "preact" } }, undefined, [/"preact"/]);
+compareBuild("jsx development in a production build", opts, { jsx: { development: true } }, undefined);
+compareBuild("jsx development: false in a development build", opts, { development: true, jsx: { development: false } }, undefined, [/jsx-runtime/]);
+compareBuild("tsconfigRaw", opts, { tsconfigRaw: JSON.stringify({ compilerOptions: { jsx: "react", jsxFactory: "hh" } }) }, { tsconfigRaw: { compilerOptions: { jsx: "react", jsxFactory: "hh" } } }, [/hh\("div"/]);
+compareBuild("legalComments: none", opts, { legalComments: "none" });
+compareBuild("legalComments: eof", opts, { legalComments: "eof" });
+compareBuild("legalComments: external", opts, { legalComments: "external" });
+compareBuild("lineLimit", opts, { lineLimit: 40 });
+compareBuild("ignoreDCEAnnotations", opts, { ignoreDCEAnnotations: true, minify: { syntax: true } }, undefined, []);
+compareBuild("emitDCEAnnotations: false", opts, { emitDCEAnnotations: false });
+compareBuild("glob entry points", ["src/glob/*.ts"], {}, undefined, [/'one'|"one"/, /'two'|"two"/]);
+compareBuild("glob entry points, globstar", ["src/glob/**"], {});
+compareBuild("inputSourcemaps", ["src/mapped.js"], { inputSourcemaps: true, sourcemap: "external" }, undefined, [/orig\.ts/]);
+compareBuild("no inputSourcemaps", ["src/mapped.js"], { sourcemap: "external" });
+compareBuild("modulePreload (default)", ["src/split/main.ts"], { splitting: true, naming: CHUNKS }, { splitting: true }, [/__preload/]);
+compareBuild("modulePreload: false", ["src/split/main.ts"], { modulePreload: false, splitting: true, naming: CHUNKS }, { modulePreload: false, splitting: true });
+compareBuild("splitRequire (default)", ["src/split/req.ts"], { splitting: true, target: "bun", naming: CHUNKS }, { splitting: true, target: "bun" });
+compareBuild("splitRequire: false", ["src/split/req.ts"], { splitRequire: false, splitting: true, target: "bun", naming: CHUNKS }, { splitRequire: false, splitting: true, target: "bun" });
+// With `outdir` a map's `sources` are relative to it (`../src/greet.ts`), in memory as when written (bwc-43az).
+for (const sourcemap of ["external", "linked", "inline"]) {
+  for (const outdir of ["out", "dist/assets"]) {
+    compareBuild(`sourcemap ${sourcemap}, outdir ${outdir}`, ["src/split/main.ts"], { sourcemap, outdir, splitting: true, naming: CHUNKS }, { sourcemap, outdir, splitting: true }, sourcemap === "inline" ? [] : [/"\.\.\/(\.\.\/)*src\/split\/shared\.ts"/], true);
+    // A stylesheet's hash covers its map (`generate_isolated_hash`): as native's, which writes the map without its contents.
+    compareBuild(`sourcemap ${sourcemap}, outdir ${outdir}, css`, ["src/assets.ts"], { sourcemap, outdir }, { sourcemap, outdir }, [], true);
+  }
+}
+test("modulePreload: false and splitRequire: false change the output", () => {
+  const preload = (c: object) => wasmBundle({ entryPoints: ["src/split/main.ts"], splitting: true, naming: CHUNKS, ...c }).outputs.map((o: { contents: string }) => o.contents).join("");
+  assert.match(preload({}), /__preload/);
+  assert.doesNotMatch(preload({ modulePreload: false }), /__preload/);
+  const outputs = (c: object) => wasmBundle({ entryPoints: ["src/split/req.ts"], splitting: true, target: "bun", naming: CHUNKS, ...c }).outputs.length;
+  assert.ok(outputs({}) > 1);
+  assert.equal(outputs({ splitRequire: false }), 1);
+});
+
+test("cssTarget: a bad target is Bun.build's TypeError message", () => {
+  const r = wasmBundle({ entryPoints: opts, cssTarget: ["chrome80", "netscape4"] });
+  assert.equal(r.success, false);
+  assert.equal(r.invalid, 'Invalid cssTarget "netscape4". Expected a browser and version like "chrome120" or "safari16.4", "es2015" to "es2023", or "esnext"');
+});
+
 // The playground's entry points are absolute; their common folder is the root, as native's (`bun build src/a src/b`).
 test("root: default for absolute entries in one folder", () => {
   const r = wasmBundle({ entryPoints: ["/src/greet.ts", "/src/other.ts"], outdir: "out" });
@@ -266,6 +394,56 @@ test("binary assets come back as base64 bytes", () => {
   assert.equal(asset.encoding, "base64");
   assert.deepEqual(new Uint8Array(Buffer.from(asset.contents, "base64")), png);
   assert.equal(r.outputs.find((o: { path: string }) => o.path.endsWith(".js")).encoding, undefined);
+});
+
+// A CSS module imported at run time (target bun): Bun 1.5's class-name map, hashed from the path relative to the
+// working directory, `composes` from another file, from `global`, and from the same file included.
+function wasmCssModule(path: string) {
+  fresh();
+  const b = enc.encode(JSON.stringify({ cwd: "/", path }));
+  const p = w.alloc(BigInt(b.length));
+  new Uint8Array(w.memory.buffer, Number(p), b.length).set(b);
+  const out = w.css_module_c(p, BigInt(b.length));
+  w.dealloc(p, BigInt(b.length));
+  const [status, ptr, len] = new BigUint64Array(w.memory.buffer, Number(out), 3);
+  const text = dec.decode(new Uint8Array(w.memory.buffer, Number(ptr), Number(len)));
+  w.output_free(out);
+  assert.equal(status, 0n, text);
+  return JSON.parse(text);
+}
+const CSS_MODULES = {
+  "src/ui/button.module.css": `.button { color: red; composes: base from "./base.module.css"; }
+.primary { composes: button; composes: global-x from global; background: blue; }
+.my-dash { x: 1 }
+#ident { y: 2 }
+@keyframes spin { from { opacity: 0 } }
+:global(.g) { z: 3 }
+`,
+  "src/ui/base.module.css": ".base { margin: 0 }\n",
+  "src/ui/empty.module.css": "",
+  "src/ui/broken.module.css": ".a { color: red",
+  "src/ui/missing.module.css": '.a { composes: nope from "./nope.module.css"; }\n',
+};
+for (const [p, c] of Object.entries(CSS_MODULES)) {
+  vfs.write(p, c);
+  if (!disk) continue;
+  mkdirSync(dirname(join(disk, p)), { recursive: true });
+  writeFileSync(join(disk, p), c);
+}
+for (const path of Object.keys(CSS_MODULES).filter((p) => p !== "src/ui/base.module.css")) {
+  test(`runtime CSS module ${path}: wasm == native import`, () => {
+    const r = wasmCssModule("/" + path);
+    assert.ok(r.exports, JSON.stringify(r));
+    const map = Object.fromEntries(r.exports);
+    if (path.endsWith("button.module.css")) assert.match(map.button, /^base_\S+ button_\S+$/);
+    if (!hasBun) return;
+    const n = spawnSync("bun", ["-e", `console.log(JSON.stringify((await import(${JSON.stringify("./" + path)})).default))`], { cwd: disk, encoding: "utf8" });
+    assert.equal(n.status, 0, n.stderr);
+    assert.equal(JSON.stringify(map), n.stdout.trim());
+  });
+}
+test("runtime CSS module: a missing file is an error", () => {
+  assert.match(wasmCssModule("/src/ui/none.module.css").error, /Could not read/);
 });
 
 if (disk) rmSync(disk, { recursive: true, force: true });

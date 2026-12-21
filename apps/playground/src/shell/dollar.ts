@@ -66,8 +66,9 @@ export function createDollar(host: DollarHost) {
     return {
       run() {
         const { source, cwd, env, quiet } = args.parsed;
-        const out = new Collect();
-        const err = new Collect();
+        // Quiet output is all in memory; otherwise it also goes to the program's stdout and stderr.
+        const out = new Collect(quiet);
+        const err = new Collect(quiet);
         const vars = new Map<string, string>();
         for (const [k, v] of Object.entries(env ?? host.env())) if (v !== undefined) vars.set(k, String(v));
         const dir = normalize(cwd ?? host.cwd());

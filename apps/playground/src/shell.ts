@@ -1,5 +1,6 @@
 import type { Cookie } from "./cookieJar";
 import { check as typeCheck, checkEntry } from "./check";
+import { lint as runLint } from "./lint";
 import { asConsoleEntry, fmt as formatFile, walks } from "./fmt";
 import { clearPkgCache, fetchPackument, pkgCacheInfo } from "./pkgCache";
 import { clearStore, storeInfo } from "./pkgStore";
@@ -13,7 +14,7 @@ import { untrustedNames, untrustedReport } from "./lifecycle";
 import { links, setLink } from "./links";
 import { makePatch, patchPath } from "./patches";
 import { pristineFiles } from "./lockfile";
-import { binCommand, cliPreloads, isTestFile, parseBunArgs, scriptChecks, scriptEntry, scriptPreloads, shellCommand, type Pkg } from "./scripts";
+import { asksTheCommand, binCommand, cliPreloads, FORMER_SCRIPTS, isTestFile, ownCommandArgs, parseBunArgs, scriptChecks, scriptEntry, scriptPreloads, shellCommand, type Pkg } from "./scripts";
 import { escape } from "./shell/dollar";
 import { splitTestArgs, testOptions } from "./testArgs";
 
@@ -131,12 +132,14 @@ export function createShell(host: ShellHost) {
   }
 
   /** `bun [run] [--check] <file or script>`. */
-  async function runTarget(target: string | undefined, check = false) {
+  /** `extra`: arguments after the script's own (`bun lint src` with a "lint" script). */
+  async function runTarget(target: string | undefined, check = false, extra: string[] = []) {
     if (!target) return host.run();
     const file = target.replace(/^\.\//, "");
     if (vfs.files.has(file)) return (!check || (await checkFirst(file))) && host.run(file);
-    const script = readPkg()?.scripts?.[target];
-    if (script === undefined) return fail(`error: Script not found "${target}"`);
+    const own = readPkg()?.scripts?.[target];
+    if (own === undefined) return fail(`error: Script not found "${target}"`);
+    const script = [own, ...extra.map(escape)].join(" ");
     const entry = scriptEntry(script);
     const has = (path: string) => vfs.files.has(path);
     const bin = entry && has(entry) ? undefined : binCommand(script, has, (path) => vfs.readText(path));
@@ -369,6 +372,20 @@ export function createShell(host: ShellHost) {
     if (r.stderr.trim()) log(r.exitCode ? "error" : "log", asConsoleEntry(r.stderr));
   }
 
+  /** `bun lint [flags] [path...]`: Bun's linter over the project (crates/lint-wasm), in the shell's folder. */
+  async function lintCommand(args: string[], ctx: CommandCtx) {
+    let r;
+    try {
+      r = await runLint(vfs, args, ctx.path("."));
+    } catch (e) {
+      return fail(`bun lint: couldn't load (${e})`);
+    }
+    if (r.stdout) log(r.exitCode ? "error" : "log", asConsoleEntry(r.stdout));
+    // The summary ("Linted 2 files [3.1ms]"), warnings about the config, a usage error.
+    if (r.stderr.trim()) log(r.exitCode ? "error" : "log", asConsoleEntry(r.stderr));
+    if (r.exitCode) failed = true;
+  }
+
   /** `git …`: gitoxide over the project's files; see git/git.ts. */
   async function git(args: string[]) {
     let shown = false;
@@ -448,8 +465,29 @@ export function createShell(host: ShellHost) {
       if (sub === "install" || sub === "i") return await host.install({ ignoreScripts: rest.includes("--ignore-scripts") });
       if (sub === "add" || sub === "a") return await add(rest);
       if (sub === "remove" || sub === "rm") return remove(rest);
+      // `bun lint` with a "lint" script in package.json runs the script, as Bun does (unless `--no-script`); one
+      // that is just `bun lint [args]` is the command itself.
+      if (FORMER_SCRIPTS.has(sub) && !asksTheCommand(sub, rest)) {
+        const text = vfs.readText("package.json");
+        let script: unknown;
+        try {
+          script = text === undefined ? undefined : (JSON.parse(text) as Pkg).scripts?.[sub];
+        } catch {
+          // `bun check` writes nothing, so it goes on; the others could write files.
+          if (sub !== "check" && text!.includes(`"${sub}"`)) return fail(`error: package.json can't be parsed\nnote: package.json may have a "${sub}" script, so nothing was run\n  Fix the file, or pass --no-script to skip the script`);
+        }
+        if (typeof script === "string") {
+          const own = ownCommandArgs(script, sub);
+          if (!own) return await runTarget(sub, false, rest);
+          log("sys", `$ ${[script, ...rest.map(escape)].join(" ")}`);
+          if (sub === "fmt") return await fmt([...own, ...rest]);
+          if (sub === "check") return await check([...own, ...rest]);
+          if (sub === "lint") return await lintCommand([...own, ...rest], ctx);
+        }
+      }
       if (sub === "fmt") return await fmt(rest);
       if (sub === "check") return await check(rest);
+      if (sub === "lint") return await lintCommand(rest, ctx);
       if (sub === "pm") return await pm(rest);
       if (sub === "patch") return await patch(rest);
       if (sub === "link" || sub === "unlink") return await link(rest, projectPath(ctx, "."), sub === "unlink");

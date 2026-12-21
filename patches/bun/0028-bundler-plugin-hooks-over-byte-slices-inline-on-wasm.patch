@@ -1,0 +1,298 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Stefan Kopco <hey@oddcelot.dev>
+Date: Wed, 18 Nov 2026 07:09:17 +0100
+Subject: [PATCH] bundler: plugin hooks over byte slices, inline on wasm
+
+Bun.build plugins for the wasm bundler. There is no JSC (or BunString)
+and no JS loop to hop to on wasm, so on wasm only:
+
+- Plugin's has_load_matches / has_resolve_matches / match_on_load /
+  match_on_resolve call JSBundlerPlugin__wasm* with UTF-8 slices,
+  answered by the embedder (crates/bundle-wasm). The match calls hand
+  over the request (a Box, as a raw pointer); the embedder takes it back
+  and answers it through on_resolve_async / on_load_async before
+  returning;
+- Resolve::dispatch / Load::dispatch run the request right away instead
+  of posting it to the plugins' JS loop;
+- BundleV2::init takes the plugins from WASM_PLUGINS, which the embedder
+  sets around generate_from_cli.
+
+Native builds are unchanged. // wasm-experiment
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/bundler/bundle_v2.rs | 175 +++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 175 insertions(+)
+
+diff --git a/src/bundler/bundle_v2.rs b/src/bundler/bundle_v2.rs
+index f334d993f..4e7ca5713 100644
+--- a/src/bundler/bundle_v2.rs
++++ b/src/bundler/bundle_v2.rs
+@@ -246,6 +246,12 @@ fn import_record_key_loader(
+     Some(loader)
+ }
+ 
++/// wasm-experiment: the plugins of the next `BundleV2::init` without bake options. The embedder
++/// (crates/bundle-wasm) sets it around `generate_from_cli`, which takes no plugins of its own.
++#[cfg(target_family = "wasm")]
++pub static WASM_PLUGINS: core::sync::atomic::AtomicPtr<JSBundlerPlugin> =
++    core::sync::atomic::AtomicPtr::new(core::ptr::null_mut());
++
+ pub struct BakeOptions<'a> {
+     pub framework: std::sync::Arc<bake::Framework>,
+     pub client_transpiler: &'a mut Transpiler<'a>,
+@@ -780,18 +786,21 @@ pub mod bv2_impl {
+                 // scalars: every pointer the C++ side reads is guaranteed valid by
+                 // the type system, so there is no caller-side precondition left to
+                 // discharge.
++                #[cfg(not(target_family = "wasm"))] // wasm-experiment
+                 #[link_name = "JSBundlerPlugin__anyLoadMatches"]
+                 safe fn JSBundlerPlugin__anyLoadMatches(
+                     this: &Plugin,
+                     namespace: &mut BunString,
+                     path: &mut BunString,
+                 ) -> bool;
++                #[cfg(not(target_family = "wasm"))] // wasm-experiment
+                 #[link_name = "JSBundlerPlugin__anyResolveMatches"]
+                 safe fn JSBundlerPlugin__anyResolveMatches(
+                     this: &Plugin,
+                     importer_namespace: bun_core::ffi::FfiSlice<'_>,
+                     path: &mut BunString,
+                 ) -> bool;
++                #[cfg(not(target_family = "wasm"))] // wasm-experiment
+                 #[allow(improper_ctypes)] // C++ only hands `request` back, with its one answer.
+                 #[link_name = "JSBundlerPlugin__matchOnLoad"]
+                 safe fn JSBundlerPlugin__matchOnLoad(
+@@ -802,6 +811,7 @@ pub mod bv2_impl {
+                     default_loader: u8,
+                     graph: u8,
+                 );
++                #[cfg(not(target_family = "wasm"))] // wasm-experiment
+                 #[allow(improper_ctypes)] // As above.
+                 #[link_name = "JSBundlerPlugin__matchOnResolve"]
+                 safe fn JSBundlerPlugin__matchOnResolve(
+@@ -838,6 +848,150 @@ pub mod bv2_impl {
+                     should_continue_running: *mut i32,
+                 ) -> i32;
+             }
++            // wasm-experiment: no JSC (and no `BunString`) on wasm: the embedder (crates/bundle-wasm)
++            // matches the filters and runs the hooks, taking the strings as UTF-8 bytes. It takes
++            // the request (a `Box` as a raw pointer) and answers it (`on_resolve_async` /
++            // `on_load_async`) before the match call returns.
++            #[cfg(target_family = "wasm")]
++            unsafe extern "C" {
++                fn JSBundlerPlugin__wasmAnyLoadMatches(
++                    this: &Plugin,
++                    namespace: *const u8,
++                    namespace_len: usize,
++                    path: *const u8,
++                    path_len: usize,
++                ) -> bool;
++                fn JSBundlerPlugin__wasmAnyResolveMatches(
++                    this: &Plugin,
++                    importer_namespace: *const u8,
++                    importer_namespace_len: usize,
++                    path: *const u8,
++                    path_len: usize,
++                ) -> bool;
++                fn JSBundlerPlugin__wasmMatchOnLoad(
++                    this: &Plugin,
++                    namespace: *const u8,
++                    namespace_len: usize,
++                    path: *const u8,
++                    path_len: usize,
++                    request: *mut core::ffi::c_void,
++                    default_loader: u8,
++                    graph: u8,
++                );
++                fn JSBundlerPlugin__wasmMatchOnResolve(
++                    this: &Plugin,
++                    namespace: *const u8,
++                    namespace_len: usize,
++                    path: *const u8,
++                    path_len: usize,
++                    importer: *const u8,
++                    importer_len: usize,
++                    resolve_dir: *const u8,
++                    resolve_dir_len: usize,
++                    request: *mut core::ffi::c_void,
++                    kind: *const u8,
++                    kind_len: usize,
++                );
++            }
++            // wasm-experiment
++            #[cfg(target_family = "wasm")]
++            impl Plugin {
++                pub(crate) fn has_load_matches(&self, path: &crate::bun_fs::Path) -> bool {
++                    let namespace: &[u8] = if path.is_file() { b"" } else { path.namespace };
++                    // SAFETY: both slices are live for the call; the embedder only reads them.
++                    unsafe {
++                        JSBundlerPlugin__wasmAnyLoadMatches(
++                            self,
++                            namespace.as_ptr(),
++                            namespace.len(),
++                            path.text.as_ptr(),
++                            path.text.len(),
++                        )
++                    }
++                }
++
++                pub(crate) fn has_resolve_matches(
++                    &self,
++                    importer_namespace: &[u8],
++                    specifier: &[u8],
++                ) -> bool {
++                    let importer_namespace: &[u8] =
++                        if bun_paths::fs::is_file_namespace(importer_namespace) {
++                            b""
++                        } else {
++                            importer_namespace
++                        };
++                    // SAFETY: as `has_load_matches`.
++                    unsafe {
++                        JSBundlerPlugin__wasmAnyResolveMatches(
++                            self,
++                            importer_namespace.as_ptr(),
++                            importer_namespace.len(),
++                            specifier.as_ptr(),
++                            specifier.len(),
++                        )
++                    }
++                }
++
++                fn match_on_load(&self, load: Box<Load<'_>>) {
++                    let path = load.owner.path();
++                    let namespace: &[u8] = match path.namespace {
++                        b"" => b"file",
++                        namespace => namespace,
++                    };
++                    let (namespace, text) = (namespace.to_vec(), path.text.to_vec());
++                    let default_loader = load.path_loader.unwrap_or(Loader::Js);
++                    let graph = load.owner.target().bake_graph();
++                    // SAFETY: the pass cannot finish before this is answered, so `'a` outlasts it.
++                    let request = unsafe { transmute::<Box<Load<'_>>, Box<Load<'static>>>(load) };
++                    // SAFETY: as `has_load_matches`; the embedder takes the box back and answers it once.
++                    unsafe {
++                        JSBundlerPlugin__wasmMatchOnLoad(
++                            self,
++                            namespace.as_ptr(),
++                            namespace.len(),
++                            text.as_ptr(),
++                            text.len(),
++                            Box::into_raw(request).cast(),
++                            default_loader as u8,
++                            graph as u8,
++                        )
++                    }
++                }
++
++                fn match_on_resolve(&self, resolve: Box<Resolve<'_>>) {
++                    let record = &resolve.import_record;
++                    let namespace: Vec<u8> =
++                        if bun_paths::fs::is_file_namespace(record.importer_namespace) {
++                            b"file".to_vec()
++                        } else {
++                            record.importer_namespace.to_vec()
++                        };
++                    let (path, importer) = (record.specifier.to_vec(), record.source_file.to_vec());
++                    let resolve_dir = record.resolve_dir.to_vec();
++                    let kind = record.kind.label();
++                    // SAFETY: as `match_on_load`.
++                    let request =
++                        unsafe { transmute::<Box<Resolve<'_>>, Box<Resolve<'static>>>(resolve) };
++                    // SAFETY: as `match_on_load`.
++                    unsafe {
++                        JSBundlerPlugin__wasmMatchOnResolve(
++                            self,
++                            namespace.as_ptr(),
++                            namespace.len(),
++                            path.as_ptr(),
++                            path.len(),
++                            importer.as_ptr(),
++                            importer.len(),
++                            resolve_dir.as_ptr(),
++                            resolve_dir.len(),
++                            Box::into_raw(request).cast(),
++                            kind.as_ptr(),
++                            kind.len(),
++                        )
++                    }
++                }
++            }
+             impl Plugin {
+                 /// `Plugin.drainDeferred` — resolve every onLoad
+                 /// `.defer()` promise. The
+@@ -883,6 +1037,7 @@ pub mod bv2_impl {
+                 }
+ 
+                 /// Whether an onLoad filter matches the module.
++                #[cfg(not(target_family = "wasm"))] // wasm-experiment
+                 pub(crate) fn has_load_matches(&self, path: &crate::bun_fs::Path) -> bool {
+                     let mut namespace_string = if path.is_file() {
+                         BunString::EMPTY
+@@ -895,6 +1050,7 @@ pub mod bv2_impl {
+ 
+                 /// Whether an onResolve filter matches the specifier. A filter with a namespace is for the
+                 /// importers in that namespace. `importer_namespace`: see `MiniImportRecord`.
++                #[cfg(not(target_family = "wasm"))] // wasm-experiment
+                 pub(crate) fn has_resolve_matches(
+                     &self,
+                     importer_namespace: &[u8],
+@@ -914,6 +1070,7 @@ pub mod bv2_impl {
+                     )
+                 }
+ 
++                #[cfg(not(target_family = "wasm"))] // wasm-experiment
+                 fn match_on_load(&self, load: Box<Load<'_>>) {
+                     let _tracer = bun_core::perf::trace("JSBundler.matchOnLoad");
+                     let path = load.owner.path();
+@@ -934,6 +1091,7 @@ pub mod bv2_impl {
+                     );
+                 }
+ 
++                #[cfg(not(target_family = "wasm"))] // wasm-experiment
+                 fn match_on_resolve(&self, resolve: Box<Resolve<'_>>) {
+                     let _tracer = bun_core::perf::trace("JSBundler.matchOnResolve");
+                     let record = &resolve.import_record;
+@@ -1219,8 +1377,14 @@ pub mod bv2_impl {
+                     if bv2.graph.cancelled {
+                         return self.answer_cancelled();
+                     }
++                    // wasm-experiment: one thread and no JS loop to hop to: the embedder runs
++                    // the hooks now, and the answer is queued on the bundle's own loop.
++                    #[cfg(target_family = "wasm")]
++                    return self.run_on_js_thread();
+                     // SAFETY: the pass cannot finish before this is answered, so `'a` outlasts it.
++                    #[cfg(not(target_family = "wasm"))]
+                     let request = unsafe { transmute::<Box<Self>, Box<Resolve<'static>>>(self) };
++                    #[cfg(not(target_family = "wasm"))]
+                     bv2.js_loop_for_plugins().post_boxed(request);
+                 }
+                 /// The plugins can no longer answer this request (their VM is shutting down, or the pass
+@@ -1339,8 +1503,13 @@ pub mod bv2_impl {
+                     if bv2.graph.cancelled {
+                         return self.answer_cancelled();
+                     }
++                    // wasm-experiment: as `Resolve::dispatch`.
++                    #[cfg(target_family = "wasm")]
++                    return self.run_on_js_thread();
+                     // SAFETY: as `Resolve::dispatch`.
++                    #[cfg(not(target_family = "wasm"))]
+                     let request = unsafe { transmute::<Box<Self>, Box<Load<'static>>>(self) };
++                    #[cfg(not(target_family = "wasm"))]
+                     bv2.js_loop_for_plugins().post_boxed(request);
+                 }
+                 /// As `Resolve::answer_cancelled`.
+@@ -2959,6 +3128,12 @@ pub mod bv2_impl {
+                     plugins.freeze_filters();
+                 }
+             }
++            // wasm-experiment: `Bun.build`'s plugins, handed over by the embedder (see `WASM_PLUGINS`).
++            #[cfg(target_family = "wasm")]
++            if this.plugins.is_none() {
++                this.plugins =
++                    NonNull::new(crate::bundle_v2::WASM_PLUGINS.load(core::sync::atomic::Ordering::Relaxed));
++            }
+ 
+             // Bake forbids tree-shaking since every export must always exist in
+             // case a future module starts depending on it.

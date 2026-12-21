@@ -1,0 +1,23 @@
+// Jest Snapshot v1, https://goo.gl/fbAQLP
+
+exports[`saved skipped 1`] = `1`;
+
+exports[`obsolete 1`] = `"gone after -u"`;
+
+exports[`saved matches 1`] = `
+{
+  "a": 1,
+  "list": [
+    1,
+    2,
+  ],
+}
+`;
+
+exports[`saved matches: hint 1`] = `"text"`;
+
+exports[`saved differs 1`] = `
+{
+  "a": 1,
+}
+`;

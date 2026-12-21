@@ -2,13 +2,20 @@
 // `bun install --lockfile-only` writes, on the projects in scripts/lockfile-write/. Needs the network (registry.npmjs.org).
 // Then native `bun install --frozen-lockfile` must accept ours. A project with a package.changed.json then gets that
 // as its package.json, and the bun.lock the playground updates from the first must be the one native Bun updates it to.
+// Both runs also give native Bun's warnings (deprecated versions a package.json asks for, ignored packageExtensions rules,
+// minimumReleaseAgeExcludes entries), a project's bunfig.toml minimumReleaseAge applies to both, and a bun.lock counts as
+// out of date for packageExtensions exactly when the project's rules changed.
 import { mkdtempSync, readdirSync, readFileSync, writeFileSync, cpSync, rmSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseNpmrc, registryFor } from "../src/npmrc";
-import { lockedPackages, resolveProject, writeBunLock, type Manifest, type ResolveHost } from "../src/lockfileWrite";
+import { extensionsChanged, lockedPackages, resolveProject, writeBunLock, type Manifest, type ResolveHost } from "../src/lockfileWrite";
+import type { Semver } from "../src/semver";
+import { releaseAgeOf } from "../src/releaseAge";
 import { tarballPath } from "../src/gitDeps";
 import { nativeEnv as withoutAgent } from "./native-env";
+
+const semver: Semver = { order: (a, b) => Bun.semver.order(a, b), satisfies: (v, r) => Bun.semver.satisfies(v, r) };
 
 const fixtures = new URL("./lockfile-write/", import.meta.url).pathname;
 
@@ -34,9 +41,9 @@ function host(dir: string, seen: string[] = []): ResolveHost {
     return fetch(url, { headers });
   };
   return {
-    semver: { order: (a, b) => Bun.semver.order(a, b), satisfies: (v, r) => Bun.semver.satisfies(v, r) },
-    async packument(name) {
-      const res = await get(`${registryFor(rc, name)}/${name.replace("/", "%2f")}`, { accept: "application/vnd.npm.install-v1+json" });
+    semver,
+    async packument(name, _range, full) {
+      const res = await get(`${registryFor(rc, name)}/${name.replace("/", "%2f")}`, { accept: full ? "application/json" : "application/vnd.npm.install-v1+json" });
       if (!res.ok) throw new Error(`${name}: ${res.status}`);
       return res.json();
     },
@@ -121,15 +128,26 @@ function nativeEnv(dir: string): Record<string, string | undefined> {
 /** bun.lock is JSON with trailing commas. */
 const parseLock = (text: string) => JSON.parse(text.replace(/,(\s*[}\]])/g, "$1"));
 
-/** Ours and native Bun's bun.lock for the project in `dir`, `locked`: the bun.lock both start from. */
+/** The warnings the playground gives too (deprecated versions, ignored packageExtensions rules), from Bun's stderr. */
+const nativeWarnings = (stderr: string) =>
+  stderr.split("\n").flatMap((l) => (/^warn: (deprecated |Ignored "[^]*" in "packageExtensions"|"packageExtensions"|ignoring minimumReleaseAgeExcludes|No version matching .* \(blocked by minimum-release-age)/.test(l) ? [l.slice(6)] : []));
+
+/** Ours and native Bun's bun.lock for the project in `dir`, `locked`: the bun.lock both start from. Throws if their warnings differ. */
 async function both(dir: string, locked?: string, seen: string[] = []): Promise<[string, string, string[]]> {
   const root = JSON.parse(readFileSync(join(dir, "package.json"), "utf8")) as Manifest;
   const old = locked ? parseLock(locked) : undefined;
   const lockedRoot = old?.workspaces?.[""] ?? {};
   const lockedRanges = { ...lockedRoot.devDependencies, ...lockedRoot.optionalDependencies, ...lockedRoot.dependencies };
-  const resolved = await resolveProject(root, host(dir, seen), old ? lockedPackages(old.packages) : [], lockedRanges);
+  // bunfig.toml's minimumReleaseAge, as the install reads it (src/install.ts).
+  const bunfig = existsSync(join(dir, "bunfig.toml")) ? (Bun.TOML.parse(readFileSync(join(dir, "bunfig.toml"), "utf8")) as { install?: Record<string, unknown> }) : undefined;
+  const { age, errors, warnings } = releaseAgeOf(bunfig?.install, Date.now());
+  if (errors.length) throw new Error(`bunfig.toml: ${errors.join("; ")}`);
+  const resolved = await resolveProject(root, host(dir, seen), old ? lockedPackages(old.packages, old.packageExtensions) : [], lockedRanges, { age });
   const native = Bun.spawnSync(["bun", "install", "--lockfile-only", "--ignore-scripts"], { cwd: dir, stderr: "pipe", env: nativeEnv(dir) });
   if (native.exitCode) throw new Error(`native bun install: ${native.stderr}`);
+  const theirs = nativeWarnings(native.stderr.toString());
+  resolved.warnings.unshift(...warnings);
+  if (JSON.stringify(resolved.warnings) !== JSON.stringify(theirs)) throw new Error(`warnings differ:\n  ours:   ${JSON.stringify(resolved.warnings)}\n  native: ${JSON.stringify(theirs)}`);
   return [writeBunLock(resolved), readFileSync(join(dir, "bun.lock"), "utf8"), resolved.problems];
 }
 
@@ -175,10 +193,19 @@ for (const name of readdirSync(fixtures).filter((n) => !only.length || only.incl
     const frozen = Bun.spawnSync(["bun", "install", "--frozen-lockfile", "--ignore-scripts"], { cwd: dir, stderr: "pipe", env: nativeEnv(dir) });
     if (frozen.exitCode) throw new Error(`bun install --frozen-lockfile refused it: ${frozen.stderr}`);
     console.log(`${name}: identical to bun install's bun.lock; --frozen-lockfile accepts it`);
+    // The install takes a bun.lock as is unless package.json's packageExtensions now change it (src/install.ts).
+    const rulesChanged = (lock: string, file: string) => {
+      const l = parseLock(lock);
+      return extensionsChanged(l.packages, l.packageExtensions, JSON.parse(readFileSync(join(dir, file), "utf8")), semver);
+    };
+    if (rulesChanged(theirs, "package.json")) throw new Error("packageExtensions: bun.lock taken for out of date");
     if (!existsSync(join(dir, "package.changed.json"))) continue;
+    const extensionsEdited = JSON.stringify(JSON.parse(readFileSync(join(dir, "package.json"), "utf8")).packageExtensions) !== JSON.stringify(JSON.parse(readFileSync(join(dir, "package.changed.json"), "utf8")).packageExtensions);
+    if (rulesChanged(theirs, "package.changed.json") !== extensionsEdited) throw new Error(`packageExtensions: an edit ${extensionsEdited ? "not seen" : "seen where there is none"}`);
     cpSync(join(dir, "package.changed.json"), join(dir, "package.json"));
     rmSync(join(dir, "node_modules"), { recursive: true, force: true });
     const [ours2, theirs2] = await both(dir, theirs);
+    if (rulesChanged(theirs2, "package.json")) throw new Error("packageExtensions: the updated bun.lock taken for out of date");
     if (report(`${name} (changed)`, dir, ours2, theirs2)) console.log(`${name} (changed): updates bun.lock as bun install does`);
     else failed++;
   } catch (e) {

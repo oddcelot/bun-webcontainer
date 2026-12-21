@@ -6,6 +6,13 @@ import { Readable, Writable } from "./stream";
 import { Buffer } from "./buffer";
 import process, { env as processEnv } from "./process";
 import { NotIsolatedError, spawnChild, spawnChildSync, type Child } from "../processes";
+import dc from "./diagnosticsChannel";
+
+// The diagnostics channels Bun 1.5 publishes for child processes.
+const childProcessChannel = dc.channel("child_process");
+const spawnStartChannel = dc.channel("tracing:child_process.spawn:start");
+const spawnEndChannel = dc.channel("tracing:child_process.spawn:end");
+const spawnErrorChannel = dc.channel("tracing:child_process.spawn:error");
 
 type ReadStream = InstanceType<typeof Readable>;
 type WriteStream = InstanceType<typeof Writable>;
@@ -45,6 +52,11 @@ export class ChildProcess extends EventEmitter {
   spawnargs: string[] = [];
   /** @internal */
   _child?: Child;
+
+  constructor() {
+    super();
+    if (childProcessChannel.hasSubscribers) childProcessChannel.publish({ process: this });
+  }
 
   kill(signal?: string | number): boolean {
     if (!this._child) return false;
@@ -91,6 +103,16 @@ export function spawn(file: string, args?: readonly string[] | SpawnOptions, opt
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(opts.env ?? processEnv)) if (v !== undefined) env[k] = String(v);
   const cwd = opts.cwd instanceof URL ? decodeURIComponent(opts.cwd.pathname) : (opts.cwd ?? process.cwd());
+  // Node's normalized options, as Bun publishes them (a subscriber may change `envPairs`, which the child then gets).
+  if (spawnStartChannel.hasSubscribers) {
+    const options = { __proto__: null, ...opts, args: argv, cwd: opts.cwd, detached: !!opts.detached, file: argv[0], windowsHide: !!opts.windowsHide, windowsVerbatimArguments: false, argv0: opts.argv0, windowsBatchFileError: undefined, envPairs: Object.entries(env).map(([k, v]) => `${k}=${v}`) };
+    spawnStartChannel.publish({ process: cp, options });
+    for (const k of Object.keys(env)) delete env[k];
+    for (const pair of options.envPairs) {
+      const i = pair.indexOf("=");
+      if (i > 0) env[pair.slice(0, i)] = pair.slice(i + 1);
+    }
+  }
   let child: Child;
   try {
     child = spawnChild(argv, { cwd, env });
@@ -98,6 +120,7 @@ export function spawn(file: string, args?: readonly string[] | SpawnOptions, opt
     const err = e as Error & { code?: string };
     // Reported through the `error` event, after spawn returned (with Bun's message, not Node's `spawn x ENOENT`).
     const error = Object.assign(new Error(err.message), { errno: err.code === "ENOENT" ? -2 : undefined, code: err.code, syscall: `spawn ${file}`, path: file, spawnargs: argv.slice(1) });
+    if (spawnErrorChannel.hasSubscribers) spawnErrorChannel.publish({ process: cp, error });
     process.nextTick(() => {
       cp.emit("error", error);
       cp.emit("close", -2, null);
@@ -105,6 +128,7 @@ export function spawn(file: string, args?: readonly string[] | SpawnOptions, opt
     return cp;
   }
   cp._child = child;
+  if (spawnEndChannel.hasSubscribers) spawnEndChannel.publish({ process: cp });
   cp.pid = child.pid;
   const piped = (io: Stdio) => io === undefined || io === null || io === "pipe" || io === "overlapped";
   const out = piped(outIo) ? new Readable({ read() {} }) : null;

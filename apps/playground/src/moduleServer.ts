@@ -1,10 +1,11 @@
 import { BASE } from "./base";
-import { commonJSFacade, exportNames as commonJSExportNames, isCommonJS, JS_LIKE, keepUseStrict, moduleKindOf, reexports, requireRuntimeImports, stripDirname, wrapCommonJS, wrappedBodyLine } from "./cjs";
+import { cjsValue, commonJSFacade, exportNames as commonJSExportNames, isCommonJS, JS_LIKE, keepUseStrict, moduleKindOf, registerCjsValue, reexports, requireRuntimeImports, stripDirname, wrapCommonJS, wrappedBodyLine } from "./cjs";
 import { firstLineLength, insertColumns, shiftFirstColumn } from "./sourceMap";
 import bunWrap from "./bunWrap.js?raw";
 import { loadTranspiler, type Resolver } from "./transpiler";
 import { restoreContextMapped } from "./asyncAwait";
 import { transpileCached } from "./transpileCache";
+import { FLAGS } from "./transpiler/options";
 import { instrumenting } from "./debugSession";
 import { counterName, fileId, isCovered, isTestName, type CoverageOptions } from "./coverage/options";
 import { tsconfigFor } from "./tsconfig";
@@ -13,7 +14,8 @@ import { DATA_FILE, dataFormat, loadResolver, parseDataFile, resolve, type DataF
 import { dirname, isLazy, LazyMiss, norm, withLoaded, type VFS } from "@runbun/vfs";
 import hostNames, { version as hostVersion } from "virtual:host-package-names";
 import { builtinName, BUN_PACKAGE_ALIASES, exportNames, NODE_PREFIXED } from "./worker/node";
-import { pluginUrl, routesThroughPlugins, splitNamespace, type PluginAnswer, type PluginFilters } from "./pluginRoutes";
+import { mimeOf } from "./worker/mime";
+import { pluginUrl, routesThroughPlugins, splitNamespace, type PluginAnswer, type PluginFilters, type PluginImportKind } from "./pluginRoutes";
 
 export type ModuleResponse = { status: number; body: string };
 
@@ -77,7 +79,7 @@ function hoistRequires(vfs: VFS, code: string, dir: string, url: (spec: string) 
   const imports = specs.map((s, i) => `import * as __h${i} from ${JSON.stringify(url(s))};`).join("");
   const table = specs.map((s, i) => `${JSON.stringify(s)}: __h${i}`).join(", ");
   // On the module's first line, so its lines stay the transpiler's (its source map's).
-  return `${imports}const __hoisted = { ${table} }; const __withHoisted = (r) => Object.assign((id) => (id in __hoisted ? ("__cjs" in __hoisted[id] ? __hoisted[id].__cjs : /\\.(json|jsonc|json5|toml|ya?ml)$/.test(id) ? __hoisted[id].default : __hoisted[id]) : r(id)), r);${code.replace(CREATE_REQUIRE, "__withHoisted($&)")}`;
+  return `${imports}const __hoisted = { ${table} }; const __withHoisted = (r) => Object.assign((id) => (id in __hoisted ? (/\\.(json|jsonc|json5|toml|ya?ml)$/.test(id) ? __hoisted[id].default : ${cjsValue("__hoisted[id]")}) : r(id)), r);${code.replace(CREATE_REQUIRE, "__withHoisted($&)")}`;
 }
 
 /** What the transpiler starts a module that uses a free `require` with (`transpile`'s `metaRequire`), as Bun does. */
@@ -135,7 +137,7 @@ function hoistMetaRequire(vfs: VFS, code: string, path: string, dir: string, url
   return `${imports}const __metaRequire = ((t, b) => (r => globalThis.__decorateRequire?.(r, ${JSON.stringify("/" + path)}) ?? r)((id) => {
   const n = String(id).replace(/^node:/, "");
   if (n in b && (n !== id || !${JSON.stringify(NODE_PREFIXED)}.includes(n))) return b[n];
-  if (id in t) return "__cjs" in t[id] ? t[id].__cjs : t[id];
+  if (id in t) return ${cjsValue("t[id]")};
   if (Object.hasOwn(${JSON.stringify(BUN_PACKAGE_ALIASES)}, id)) return b[${JSON.stringify(BUN_PACKAGE_ALIASES)}[id]];
   if (globalThis.__cjsRequire) return globalThis.__cjsRequire(id, ${JSON.stringify("/" + path)});
   throw new Error("Can't require " + JSON.stringify(id) + ". Only installed packages and built-ins work, with a literal name.");
@@ -251,10 +253,127 @@ async function coverModule(code: string, mappings: string, url: string, script: 
 /** Where `spec` imported from `dir` is served, relative to `/__vfs/`; null if it doesn't resolve. CSS imported from code is `__css/<path>` (see cssModule). */
 function resolveTarget(vfs: VFS, spec: string, dir: string, kind: ResolveKind = "import"): string | null {
   const t = resolveSpecifier(vfs, spec, dir, kind);
-  return t?.endsWith(".css") ? `__css/${t}` : t;
+  return t?.endsWith(".css") && !t.startsWith("__") ? `__css/${t}` : t;
+}
+
+/** Vite's import suffixes Bun 1.5 takes at run time (`ImportSuffix` in bun/src/bundler/options.rs): `?raw` & co. */
+type ImportSuffix = "raw" | "url" | "inline" | "init" | "worker" | "sharedworker";
+
+/** Extensions with a loader of their own in Bun's defaults (not an asset: `file`, `wasm` or `text`). */
+const NOT_ASSET = /\.(?:[cm]?[jt]sx?|json[c5]?|toml|ya?ml|css|html|md|markdown|xml|node|sh)$/;
+
+/** `ImportSuffix::find`: what `query` (with its `?`) does to the file at `path`, as Vite's parameter precedence has it. */
+function importSuffix(query: string, path: string): ImportSuffix | undefined {
+  let raw = false, url = false, inline = false, init = false;
+  let worker: "worker" | "sharedworker" | undefined;
+  for (const p of query.slice(1).split("&")) {
+    if (p === "raw") raw = true;
+    else if (p === "url") url = true;
+    // On WebAssembly, whichever of `init` and `inline` comes first wins.
+    else if (p === "init") init = !inline;
+    else if (p === "worker" || p === "sharedworker") worker ??= p;
+    // Vite matches `/[?&]inline\b/`.
+    else if (/^inline(?![\w])/.test(p)) inline = true;
+  }
+  const wasm = path.endsWith(".wasm");
+  init &&= wasm;
+  const asset = wasm || !NOT_ASSET.test(path);
+  if (worker) return url ? "url" : worker;
+  if (raw) return "raw";
+  if (inline && asset && !init) return "inline";
+  if (url) return "url";
+  if (inline && path.endsWith(".css")) return "raw";
+  if (init) return "init";
+  return undefined;
+}
+
+/**
+ * `spec` with a query Bun takes (`./logo.svg?raw`, `./add.wasm?init`, `./worker.ts?worker`): served as
+ * `__suffix/<suffix>/<path>` (suffixModule). undefined for any other specifier.
+ */
+function suffixTarget(vfs: VFS, spec: string, dir: string, kind: ResolveKind): string | null | undefined {
+  const at = spec.indexOf("?");
+  if (at <= 0 || /^[a-z][a-z\d+.-]*:/i.test(spec)) return undefined;
+  const path = resolveWith(vfs, spec.slice(0, at), dir, kind);
+  const suffix = path && importSuffix(spec.slice(at), path);
+  // Bun takes these at run time only: its dev server and browser builds can't resolve any. A page here keeps `?raw`,
+  // `?url` and `?inline` (what `import.meta.glob`'s `query` gives, which Bun's bundler turns into loaders), but not
+  // `?init` and `?worker`, whose modules need Bun's runtime.
+  if (TARGET !== "bun" && (suffix === "init" || suffix === "worker" || suffix === "sharedworker")) return `__unresolved__/${encodeURIComponent(spec)}`;
+  return suffix ? `__suffix/${suffix}/${path}` : undefined;
+}
+
+/** `DataURL::encode_svg_as_data_url`: Vite's `svgToDataURL`, percent-encoding only what a URL needs. */
+function svgDataUrl(bytes: Uint8Array): string {
+  let text: string | undefined;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {}
+  if (text === undefined || text.includes("<text") || text.includes("<foreignObject") || /"[^"']*'[^"]*"|'[^'"]*"[^']*'/.test(text)) return `data:image/svg+xml;base64,${base64(bytes)}`;
+  const escapes: Record<string, string> = { '"': "'", "%": "%25", "#": "%23", "<": "%3c", ">": "%3e" };
+  return `data:image/svg+xml,${text
+    .trim()
+    .replace(/\s+|["%#<>]/g, (m, at: number, s: string) => escapes[m] ?? (s[at - 1] === ">" && s[at + m.length] === "<" ? "" : "%20"))}`;
+}
+
+const base64 = (bytes: Uint8Array) => {
+  let s = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+};
+
+/** The module of `__suffix/<suffix>/<path>` (suffixTarget), as `ImportSuffix::module` and the text and file loaders make it. */
+function suffixModule(vfs: VFS, rest: string, onError: (msg: string) => void): ModuleResponse {
+  const slash = rest.indexOf("/");
+  const suffix = rest.slice(0, slash) as ImportSuffix;
+  const path = rest.slice(slash + 1);
+  const bytes = vfs.readBytes(path);
+  if (bytes === undefined) {
+    onError(`module not found: ${path}`);
+    return { status: 404, body: `Not found: ${path}` };
+  }
+  const q = JSON.stringify;
+  const file = q("/" + path);
+  switch (suffix) {
+    case "raw":
+      return { status: 200, body: `export default ${q(new TextDecoder().decode(bytes))};` };
+    case "url":
+      return { status: 200, body: `export default ${file};` };
+    case "inline": {
+      const mime = (mimeOf(path) || "application/octet-stream").split(";")[0];
+      return { status: 200, body: `export default ${q(mime === "image/svg+xml" ? svgDataUrl(bytes) : `data:${mime};base64,${base64(bytes)}`)};` };
+    }
+    case "init":
+      return { status: 200, body: `export default async function init(imports) {\n  return (await WebAssembly.instantiate(await Bun.file(${file}).arrayBuffer(), imports)).instance;\n}` };
+    default:
+      return { status: 200, body: `export default function WorkerWrapper(options) {\n  return new ${suffix === "worker" ? "Worker" : "SharedWorker"}(${file}, { type: "module", name: options?.name });\n}` };
+  }
+}
+
+/**
+ * `import source x from "./a.wasm"` and `import.source("./a.wasm")` import `__source/<path>` (the transpiler prints them
+ * as plain imports, see `Resolver`): the compiled `WebAssembly.Module` as the default export, one per file, as in Bun.
+ * In a page, compiled from the file's bytes with the options Bun's dev server and browser builds give
+ * (`__importSource`: JS string builtins).
+ */
+function sourceModule(vfs: VFS, path: string, onError: (msg: string) => void, target: ModuleTarget): ModuleResponse {
+  if (!vfs.files.has(path)) {
+    onError(`module not found: ${path}`);
+    return { status: 404, body: `Not found: ${path}` };
+  }
+  const q = JSON.stringify;
+  if (!path.endsWith(".wasm"))
+    return { status: 200, body: `throw Object.assign(new SyntaxError(${q(`Source phase import object is not defined for module 'file:///${path}'`)}), { code: "ERR_SOURCE_PHASE_NOT_DEFINED" });` };
+  if (target !== "bun") {
+    const bytes = vfs.readBytes(path) ?? new Uint8Array();
+    return { status: 200, body: `export default await WebAssembly.compile(Uint8Array.from(atob(${q(base64(bytes))}), (c) => c.charCodeAt(0)), { builtins: ["js-string"], importedStringConstants: "wasm:js/string-constants" });` };
+  }
+  return { status: 200, body: `export default await WebAssembly.compile(await globalThis.Bun.file(${q("/" + path)}).arrayBuffer());` };
 }
 
 function resolveSpecifier(vfs: VFS, spec: string, dir: string, kind: ResolveKind): string | null {
+  const suffixed = suffixTarget(vfs, spec, dir, kind);
+  if (suffixed !== undefined) return suffixed;
   const builtin = builtinName(spec);
   if (spec === "bun:wrap") return "__bun/wrap";
   if (spec in hostNames) {
@@ -270,9 +389,14 @@ function resolveSpecifier(vfs: VFS, spec: string, dir: string, kind: ResolveKind
 /** The transpiler's resolver: where each specifier in a module of `dir` is served. */
 function resolver(vfs: VFS, dir: string, importer?: string): Resolver {
   const url = specifierUrl(vfs, dir);
+  // A source phase import (`import source m from "./a.wasm"`): its compiled module (sourceModule).
+  const source = (spec: string) => {
+    const t = /^(https?:|data:|blob:)/.test(spec) ? null : resolveWith(vfs, spec, dir);
+    return `${VFS_ROOT}${t ? `__source/${t}` : `__unresolved__/${encodeURIComponent(spec)}`}`;
+  };
   // In the worker, what its runtime plugins take is theirs to serve (servePlugin).
-  if (importer !== undefined) return (spec) => (pluginRouted(vfs, spec, dir) ? `${VFS_ROOT}${pluginUrl(importer, spec)}` : url(spec));
-  return (spec) => url(spec);
+  if (importer !== undefined) return (spec, kind, phase) => (phase ? source(spec) : pluginRouted(vfs, spec, dir) ? `${VFS_ROOT}${pluginUrl(importer, spec, kind === "dynamic")}` : url(spec));
+  return (spec, _, phase) => (phase ? source(spec) : url(spec));
 }
 
 /** The worker's runtime plugins' filters (`Bun.plugin`, worker/plugins.ts), once it has some. */
@@ -299,7 +423,13 @@ function pluginRouted(vfs: VFS, spec: string, dir: string): boolean {
 function specifierUrl(vfs: VFS, dir: string): (spec: string) => string | null {
   return (spec) => {
     if (/^(https?:|data:|blob:)/.test(spec) || spec.startsWith(`${BASE}__vfs/`)) return null;
-    return `${VFS_ROOT}${resolveTarget(vfs, spec, dir) ?? `__unresolved__/${encodeURIComponent(spec)}`}`;
+    let target = resolveTarget(vfs, spec, dir);
+    // A file imported with a query (`./m.ts?t=1`) keeps it, as in Bun 1.5: another query is another instance of the
+    // module (the service worker serves the file whatever the query). A fragment is dropped.
+    let query = "";
+    const parts = target == null && /^(\.|\/|file:)/.test(spec) ? /^([^?#]*)(\?[^#]*)?(#.*)?$/.exec(spec) : null;
+    if (parts && (parts[2] || parts[3])) (target = resolveTarget(vfs, parts[1], dir)), (query = parts[2] ?? "");
+    return `${VFS_ROOT}${target != null ? target + query : `__unresolved__/${encodeURIComponent(spec)}`}`;
   };
 }
 
@@ -339,14 +469,15 @@ function resolveUrlSpecifiers(vfs: VFS, code: string, dir: string): string {
   });
 }
 
-const META_RE = /(?<![\w$.])import\.meta\.(url|dirname|filename|dir|file|path|env|main|resolve)\b|(?<![\w$.])import\s*\(\s*(?!["'\s])/g;
+const META_RE = /(?<![\w$.])import\.meta\.(url|dirname|filename|dir|file|path|env|main|resolve)\b|(?<![\w$.])import\s*\(\s*(?!["'\s])|(?<![\w$.])(import\.source)\s*\(/g;
 
 /**
  * `import.meta.url` & co. point at a `file:` URL of the module's VFS path, as Node and Bun have them. For the `bun`
  * target, Bun's own `dir`, `file`, `path`, `env` and `main` are filled in too, `resolve` answers as Bun's does (the
  * worker's `__importMetaResolve`), and `import(expr)` with a computed specifier goes through the worker's
  * `__dynamicImport`, which loads `file:` URLs and paths from the VFS (literal ones are resolved from the transpiler's
- * import records). Only code is touched, not strings, templates, comments or regex literals.
+ * import records); `import.source(expr)` likewise through `__importSource`. Only code is touched, not strings,
+ * templates, comments or regex literals.
  */
 function rewriteMeta(code: string, path: string, bun: boolean): string {
   const value: Record<string, string> = { url: JSON.stringify(`file:///${path}`), dirname: JSON.stringify("/" + dirname(path)), filename: JSON.stringify("/" + path) };
@@ -361,26 +492,53 @@ function rewriteMeta(code: string, path: string, bun: boolean): string {
       resolve: `globalThis.__importMetaResolve.bind(null, ${value.filename})`,
     });
   const literal = literalRanges(code);
-  return code.replace(META_RE, (m, meta: string | undefined, offset: number) => {
+  return code.replace(META_RE, (m, meta: string | undefined, source: string | undefined, offset: number) => {
     if (inRanges(literal, offset)) return m;
     if (meta) return value[meta] ?? m;
+    if (source) return bun ? `globalThis.__importSource(${value.url}, ` : m;
     return bun && !isMethod(code, offset + m.length) ? `globalThis.__dynamicImport(${value.url}, ` : m;
   });
 }
 
 /**
- * A stylesheet imported from code. On the server it is `{}`, as in Bun's runtime. In a page (bundled HTML imports
- * handle their CSS themselves; this is the unbundled fallback) it links the stylesheet, and a CSS module's class
- * names map to themselves.
+ * A stylesheet imported from code. On the server it is `{}`, as in Bun's runtime (a CSS module: runtimeCssModule). In a
+ * page (bundled HTML imports handle their CSS themselves; this is the unbundled fallback) it links the stylesheet, and
+ * a CSS module's class names map to themselves.
  */
 function cssModule(path: string, target: ModuleTarget): string {
-  if (target === "bun") return "const m = {};\nexport default m;\nexport const __esModule = true;\nexport const __cjs = m;";
+  // On the server a require() gives the namespace, as in Bun.
+  if (target === "bun") return "const m = {};\nexport default m;\nexport const __esModule = true;";
   const href = JSON.stringify(`${VFS_ROOT}${path}`);
   const names = /\.module\.css$/.test(path) ? 'new Proxy({}, { get: (_, k) => (typeof k === "string" ? k : undefined) })' : "{}";
   return `if (!document.querySelector(\`link[href=\${CSS.escape(${href})}]\`)) document.head.append(Object.assign(document.createElement("link"), { rel: "stylesheet", href: ${href} }));
 const m = ${names};
 export default m;
-export const __cjs = m;`;
+${registerCjsValue(`${VFS_ROOT}__css/${path}`, "m")}`;
+}
+
+/**
+ * A CSS module imported by server code, as Bun 1.5's runtime has it: the class names `Bun.build` gives it (Bun's
+ * bundler works them out, worker/bundler.ts cssModuleClasses) as the default export, and each by name.
+ */
+async function runtimeCssModule(vfs: VFS, path: string, onError: (msg: string) => void): Promise<ModuleResponse> {
+  const { cssModuleClasses } = await import("./worker/bundler");
+  let classes: [string, string][];
+  try {
+    classes = await cssModuleClasses(vfs, "/" + path);
+  } catch (e) {
+    const msg = `${path}: ${(e as Error).message}`;
+    onError(msg);
+    return { status: 500, body: msg };
+  }
+  const q = JSON.stringify;
+  return {
+    status: 200,
+    // The map as JSON on the first line: a require() in the worker reads it there (worker/node/module.ts loadFile).
+    body: `const m = ${q(Object.fromEntries(classes))};
+export default m;
+${classes.map(([k], i) => `const __c${i} = m[${q(k)}];`).join("\n")}
+${classes.length ? `export { ${classes.map(([k], i) => `__c${i} as ${q(k)}`).join(", ")} };` : ""}`,
+  };
 }
 
 /**
@@ -412,7 +570,7 @@ function builtinModule(name: string): string {
   // A built-in with `__esModule` (bun:sqlite) has its default export as `default`, as an ES module would.
   return `${pre}const m = globalThis.__nodeBuiltins[${JSON.stringify(name)}];
 export default m.__esModule ? m.default : m;
-export const __cjs = m;
+${registerCjsValue(`${VFS_ROOT}__node/${name}`, "m")}
 ${names.length ? `export const { ${names.join(", ")} } = m;` : ""}`;
 }
 
@@ -474,9 +632,11 @@ async function serveCommonJS(vfs: VFS, path: string, onError: (msg: string) => v
   // In a coverage run, its counters (plain JavaScript is transpiled for them too).
   const cover = covering(path, target, debug);
   let register = "";
-  if (debug || cover || /\.(?:[cm]?tsx?|jsx)$/.test(path)) {
+  // `import.meta.glob(...)` expanded over the VFS, parsed as Bun's runtime parses CommonJS (an eager one throws).
+  const glob = src.includes("import.meta.glob") ? vfs : undefined;
+  if (debug || cover || glob || /\.(?:[cm]?tsx?|jsx)$/.test(path)) {
     try {
-      let [js, mappings, table] = (await transpileCached(src, path, tsconfigFor(vfs, path), () => null, false, bun, debug, cover)).split("\0");
+      let [js, mappings, table] = (await transpileCached(src, path, tsconfigFor(vfs, path), () => null, false, bun, debug, cover, glob ? FLAGS.COMMONJS : 0, glob)).split("\0");
       const counted = cover && mappings !== undefined ? await coverModule(js, mappings, `/${path}`, true, src) : undefined;
       if (counted) ({ code: js, mappings, register } = counted);
       probes = table;
@@ -539,6 +699,25 @@ const syncEsm = new Map<string, { names: Promise<string[] | null>; settle: (name
 const servedEsm = new Set<string>();
 /** Modules `mock.module` replaced in the worker (worker/node/module.ts mockModule), by path: their export names. */
 const mocks = new Map<string, string[]>();
+/**
+ * Mocks whose exports the worker is still making (an async factory, `importOriginal`, automocking): serving the
+ * module waits for their names (null: the factory threw, see mockedModule).
+ */
+const pendingMocks = new Map<string, { names: Promise<string[] | null>; settle: (names: string[] | null) => void }>();
+/** Mocks whose factory threw: the module throws what it threw. */
+const failedMocks = new Set<string>();
+/** The stand-ins served for mocked modules, by path: their export names. A later mock of the module that fits in them sets their bindings. */
+const standIns = new Map<string, string[]>();
+/** Whether mock exports `names` can go where the module is served already: in its stand-in, if they fit. */
+function fitsStandIn(key: string, names: string[]): boolean {
+  if (!servedEsm.has(key)) return true;
+  const served = standIns.get(key);
+  return !!served && names.every((n) => served.includes(n));
+}
+/** The `bun test` files and preloads of each worker's run: transpiled as Bun's test entry points (their mocks hoisted), the value their flags. */
+const testEntries = new Map<string, number>();
+/** `__actual/<path>`: the module itself, though mocked (`importOriginal`, `vi.importActual`; worker/node/module.ts). */
+export const ACTUAL_PREFIX = "__actual/";
 
 /** The key of `path` as `worker` (the service worker's client id of the Worker that asked; "" if it didn't say) has it. */
 const at = (worker: string, path: string) => `${worker}\n${path}`;
@@ -548,19 +727,63 @@ export function resetSyncEsm() {
   syncEsm.clear();
   servedEsm.clear();
   mocks.clear();
+  pendingMocks.clear();
+  failedMocks.clear();
+  standIns.clear();
+  testEntries.clear();
   plugins = pluginToken = undefined;
   pluginWorkers.clear();
 }
 
 /** The worker's synchronous requests about the ES modules it runs itself: `claim/<path>`, `done/<names>/<path>`, `fail/<path>`. */
 function syncEsmRequest(req: string, worker: string): ModuleResponse {
-  const [, what, rest] = /^(claim|done|fail|mock|plugins)\/(.*)$/.exec(req) ?? [];
-  // `mock/<names>/<path>`: refused once the module has been served (it is, or is being, imported).
+  const [, what, rest] = /^(claim|done|fail|mock|mockwait|mockfail|unmock|mockreset|tests|plugins)\/(.*)$/.exec(req) ?? [];
+  // `mock/<names>/<path>`: refused once the module has been served (it is, or is being, imported), unless the worker
+  // announced it (`mockwait`) and has its exports now.
   if (what === "mock") {
     const slash = rest.indexOf("/");
-    const path = norm(rest.slice(slash + 1));
-    if (servedEsm.has(at(worker, path))) return { status: 409, body: "" };
-    mocks.set(at(worker, path), JSON.parse(decodeURIComponent(rest.slice(0, slash))) as string[]);
+    const key = at(worker, norm(rest.slice(slash + 1)));
+    const names = JSON.parse(decodeURIComponent(rest.slice(0, slash))) as string[];
+    const pending = pendingMocks.get(key);
+    if (!fitsStandIn(key, names)) return { status: 409, body: "" };
+    mocks.set(key, names);
+    failedMocks.delete(key);
+    pendingMocks.delete(key);
+    pending?.settle(names);
+    return { status: 200, body: "" };
+  }
+  // `mockwait/<path>`: a mock whose exports are on the way (`mock/` or `mockfail/` follows); imports wait for them.
+  if (what === "mockwait") {
+    const key = at(worker, norm(rest));
+    if (servedEsm.has(key) && !standIns.has(key)) return { status: 409, body: "" };
+    let settle!: (names: string[] | null) => void;
+    const names = new Promise<string[] | null>((r) => (settle = r));
+    pendingMocks.get(key)?.settle(null);
+    pendingMocks.set(key, { names, settle });
+    return { status: 200, body: "" };
+  }
+  if (what === "mockfail" || what === "unmock") {
+    const key = at(worker, norm(rest));
+    mocks.delete(key);
+    if (what === "mockfail") failedMocks.add(key);
+    else failedMocks.delete(key);
+    pendingMocks.get(key)?.settle(what === "mockfail" ? null : []);
+    pendingMocks.delete(key);
+    return { status: 200, body: "" };
+  }
+  // `mockreset/`: a test file ended; its mocks don't apply to the next one (Bun 1.5).
+  if (what === "mockreset") {
+    const prefix = at(worker, "");
+    for (const map of [mocks, pendingMocks] as Map<string, unknown>[]) for (const k of [...map.keys()]) if (k.startsWith(prefix)) map.delete(k);
+    for (const k of [...failedMocks]) if (k.startsWith(prefix)) failedMocks.delete(k);
+    return { status: 200, body: "" };
+  }
+  // `tests/<{ files, vitest }>`: the run's test files and preloads (bunfig.toml's `[test] globals = "vitest"`: `vitest`).
+  if (what === "tests") {
+    const { files, vitest } = JSON.parse(decodeURIComponent(rest)) as { files: string[]; vitest?: boolean };
+    const prefix = at(worker, "");
+    for (const k of [...testEntries.keys()]) if (k.startsWith(prefix)) testEntries.delete(k);
+    for (const f of files) testEntries.set(at(worker, norm(f)), FLAGS.TEST_ENTRY | (vitest ? FLAGS.VITEST_GLOBALS : 0));
     return { status: 200, body: "" };
   }
   // `plugins/<filters>`: the worker's runtime plugins now (worker/plugins.ts), before it imports anything else.
@@ -589,12 +812,16 @@ function syncEsmRequest(req: string, worker: string): ModuleResponse {
   return { status: 404, body: "" };
 }
 
-/** In place of a module `mock.module` replaced: the exports of what the worker holds for it (`globalThis.__bunMock`). */
+/**
+ * In place of a module `mock.module` replaced: the exports of what the worker holds for it, as live bindings
+ * (`globalThis.__bunMockBind`), which a later mock of the module sets again, and the end of a test file to the original's.
+ */
 function mockedModule(path: string, names: string[]): string {
   const q = JSON.stringify;
-  const named = names.filter((n) => n !== "default");
-  return `const __m = globalThis.__bunMock(${q(path)});
-${names.includes("default") ? "export default __m.default;\n" : ""}${named.length ? `export const { ${named.join(", ")} } = __m;` : ""}`;
+  const locals = names.map((n, i) => (n === "default" ? "__d" : `__b${i}`));
+  return `let ${["__d", ...locals.filter((l) => l !== "__d")].join(", ")};
+globalThis.__bunMockBind(${q(path)}, (__m) => { ${names.map((n, i) => `${locals[i]} = __m[${q(n)}];`).join(" ")} });
+${names.length ? `export { ${names.map((n, i) => `${locals[i]} as ${q(n)}`).join(", ")} };` : ""}`;
 }
 
 /** In place of an ES module the worker ran itself: that instance's exports (their values when imported, not live). */
@@ -631,7 +858,7 @@ export function pluginAnswered(reply: number, answer: PluginAnswer) {
 }
 
 /** Asks the worker's plugins for the module of `spec` imported from `importer` (worker/plugins.ts serve). */
-function askPlugins(importer: string, spec: string): Promise<PluginAnswer> {
+function askPlugins(importer: string, spec: string, kind: PluginImportKind): Promise<PluginAnswer> {
   const token = pluginToken;
   const post = token && pluginWorkers.get(token);
   if (!post) return Promise.resolve({ kind: "error", name: "ResolveMessage", message: `Cannot find package '${spec}' imported from ${importer}` });
@@ -642,7 +869,7 @@ function askPlugins(importer: string, spec: string): Promise<PluginAnswer> {
       clearTimeout(timer);
       resolve(answer);
     });
-    post({ type: "plugin-ask", token, id, importer, spec });
+    post({ type: "plugin-ask", token, id, importer, spec, kind });
   }).finally(() => pluginAsks.delete(id));
 }
 
@@ -651,8 +878,8 @@ function askPlugins(importer: string, spec: string): Promise<PluginAnswer> {
  * worker holds come from it; source is served as an ES module; a file no onLoad hook takes, as itself.
  */
 async function servePlugin(vfs: VFS, rawPath: string, onError: (msg: string) => void, worker: string): Promise<ModuleResponse> {
-  const [importer, spec] = rawPath.slice(9).split("/").map(decodeURIComponent);
-  const answer = await askPlugins(importer, spec);
+  const [importer, spec, dynamic] = rawPath.slice(9).split("/").map(decodeURIComponent);
+  const answer = await askPlugins(importer, spec, dynamic === "dynamic" ? "dynamic-import" : "import-statement");
   const q = JSON.stringify;
   if (answer.kind === "error") return { status: 200, body: `throw Object.assign(new Error(${q(answer.message)}), { name: ${q(answer.name)} });` };
   if (answer.kind === "file") {
@@ -669,7 +896,7 @@ export { ${named.map((n, i) => `__s${i} as ${q(n)}`).join(", ")} };` : ""}`,
     };
   }
   const { key, contents, dir, importer: self, file } = answer;
-  return serveModuleOnce(vfs, file, onError, "bun", worker, { key, url: `${VFS_ROOT}${pluginUrl(importer, spec)}`, contents, dir, importer: self });
+  return serveModuleOnce(vfs, file, onError, "bun", worker, { key, url: `${VFS_ROOT}${pluginUrl(importer, spec, dynamic === "dynamic")}`, contents, dir, importer: self });
 }
 
 /**
@@ -693,11 +920,19 @@ async function serveModuleOnce(vfs: VFS, rawPath: string, onError: (msg: string)
   // `__entry/<path>`: the program the worker runs, whose extension can make it CommonJS or an ES module (moduleKindOf).
   const entry = path.startsWith(ENTRY_PREFIX);
   if (entry) path = path.slice(ENTRY_PREFIX.length);
+  const actual = target === "bun" && path.startsWith(ACTUAL_PREFIX);
+  if (actual) path = path.slice(ACTUAL_PREFIX.length);
   await loadResolver(vfs);
-  const mocked = target === "bun" && !plugin ? mocks.get(at(worker, path)) : undefined;
-  if (mocked) {
-    servedEsm.add(at(worker, path));
-    return { status: 200, body: mockedModule(path, mocked) };
+  if (target === "bun" && !plugin && !actual) {
+    const key = at(worker, path);
+    await pendingMocks.get(key)?.names;
+    if (failedMocks.has(key)) return { status: 200, body: `throw globalThis.__bunMockError(${JSON.stringify(path)});` };
+    const mocked = mocks.get(key);
+    if (mocked) {
+      servedEsm.add(key);
+      standIns.set(key, mocked);
+      return { status: 200, body: mockedModule(path, mocked) };
+    }
   }
   if (path.startsWith("__node/")) {
     if (target === "bun") servedEsm.add(at(worker, path));
@@ -710,12 +945,15 @@ async function serveModuleOnce(vfs: VFS, rawPath: string, onError: (msg: string)
     onError(msg);
     return { status: 404, body: msg };
   }
+  if (path.startsWith("__suffix/")) return suffixModule(vfs, path.slice(9), onError);
+  if (path.startsWith("__source/")) return sourceModule(vfs, path.slice(9), onError, target);
   if (path.startsWith("__cjs/")) return serveCommonJS(vfs, path.slice(6), onError, target);
   if (path.startsWith("__css/")) {
     if (!vfs.files.has(path.slice(6))) {
       onError(`module not found: ${path.slice(6)}`);
       return { status: 404, body: `Not found: ${path.slice(6)}` };
     }
+    if (target === "bun" && /\.module\.css$/.test(path)) return runtimeCssModule(vfs, path.slice(6), onError);
     return { status: 200, body: cssModule(path.slice(6), target) };
   }
   const host = hostEntry(vfs, path);
@@ -735,7 +973,7 @@ async function serveModuleOnce(vfs: VFS, rawPath: string, onError: (msg: string)
     if (JS_LIKE.test(path) && !plugin) {
       await loadTranspiler();
       TARGET = target;
-      if (moduleKindOf(vfs, path, src, entry) === "cjs") return { status: 200, body: commonJSFacade(commonJSNames(vfs, path, src), `${VFS_ROOT}__cjs/${path}`) };
+      if (moduleKindOf(vfs, path, src, entry) === "cjs") return { status: 200, body: commonJSFacade(commonJSNames(vfs, path, src), `${VFS_ROOT}__cjs/${path}`, `${VFS_ROOT}${entry ? ENTRY_PREFIX : ""}${path}`) };
     }
     // An ES module: Bun's parser finds the specifiers, as `bun build --no-bundle` does (JSX per tsconfig too).
     // In the worker, with a source map: its error printer maps stack frames back to the file's lines (worker/sourceMaps.ts).
@@ -743,14 +981,19 @@ async function serveModuleOnce(vfs: VFS, rawPath: string, onError: (msg: string)
     const debug = target === "bun" && !plugin && instrumenting() && !/(^|\/)node_modules\//.test(path);
     // In a coverage run, the project's files count what runs (coverage/instrument.ts).
     const cover = covering(path, target, debug, plugin);
-    let [plain, mappings, table] = (await transpileCached(src, path, tsconfigFor(vfs, path), resolver(vfs, plugin?.dir ?? dirname(path), target === "bun" ? (plugin?.importer ?? "/" + path) : undefined), target === "bun", target === "bun", debug, cover)).split("\0");
+    // `import.meta.glob(...)` is expanded over the VFS, as Bun's runtime and dev server do.
+    const glob = !plugin && src.includes("import.meta.glob") ? vfs : undefined;
+    // A `bun test` file or preload: Bun's test entry point (worker/node/module.ts testEntries).
+    const test = target === "bun" && !plugin && !actual ? (testEntries.get(at(worker, path)) ?? 0) : 0;
+    let [plain, mappings, table] = (await transpileCached(src, path, tsconfigFor(vfs, path), resolver(vfs, plugin?.dir ?? dirname(path), target === "bun" ? (plugin?.importer ?? "/" + path) : undefined), target === "bun", target === "bun", debug, cover, test, glob)).split("\0");
     const counted = cover && mappings !== undefined ? await coverModule(plain, mappings, plugin?.importer ?? `/${path}`, false) : undefined;
     if (counted) ({ code: plain, mappings } = counted);
-    // In the worker, each `await` keeps the AsyncLocalStorage context (asyncAwait.ts).
-    const restored = target === "bun" ? restoreContextMapped(plain) : { code: plain, inserts: new Map<number, [number, number][]>() };
+    // In the worker, each `await` keeps the AsyncLocalStorage context (asyncAwait.ts), and a top-level one says where the
+    // module waits (worker/topLevelAwait.ts), by the module's URL.
+    const restored = target === "bun" ? restoreContextMapped(plain, plugin ? undefined : `${VFS_ROOT}${entry ? ENTRY_PREFIX : ""}${path}`) : { code: plain, inserts: new Map<number, [number, number][]>() };
     const transpiled = restored.code;
     let code = transpiled;
-    if (target === "bun") {
+    if (target === "bun" && !actual) {
       const sync = plugin ? undefined : syncEsm.get(at(worker, path));
       const names = sync && (await sync.names);
       if (names) return { status: 200, body: syncEsmModule(path, names) };
@@ -772,6 +1015,12 @@ async function serveModuleOnce(vfs: VFS, rawPath: string, onError: (msg: string)
       // A runtime plugin's module: its namespace by its key, for later imports of it from elsewhere (servePlugin).
       body += `\nimport * as __bwcSelf from ${JSON.stringify(plugin.url)};\nglobalThis.__pluginLoaded?.(${JSON.stringify(plugin.key)}, __bwcSelf);`;
       // In a coverage run, its counters' registration first (see below).
+      if (counted) body = `import ${JSON.stringify(`data:text/javascript,${encodeURIComponent(counted.register)}`)};${body}`;
+      if (mappings !== undefined) body += inlineSourceMap(path, shiftFirstColumn(insertColumns(mappings, restored.inserts), firstLineLength(body) - firstLineLength(transpiled)));
+    } else if (actual) {
+      // The original of a mock: not the module imports and require() get, so it registers as the original only
+      // (for `jest.requireActual`), with its counters in a coverage run.
+      body += `\nimport * as __bwcSelf from ${JSON.stringify(`${VFS_ROOT}${ACTUAL_PREFIX}${path}`)};\nglobalThis.__esmActualLoaded?.(${JSON.stringify(path)}, __bwcSelf);`;
       if (counted) body = `import ${JSON.stringify(`data:text/javascript,${encodeURIComponent(counted.register)}`)};${body}`;
       if (mappings !== undefined) body += inlineSourceMap(path, shiftFirstColumn(insertColumns(mappings, restored.inserts), firstLineLength(body) - firstLineLength(transpiled)));
     } else if (target === "bun") {

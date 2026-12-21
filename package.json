@@ -2,7 +2,7 @@
   "name": "bun-webcontainer",
   "private": true,
   "license": "FSL-1.1-MIT",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "type": "module",
   "workspaces": {
     "packages": [
@@ -28,7 +28,7 @@
     "@pierre/diffs@1.7.1": "patches/npm/@pierre%2Fdiffs@1.7.1.patch"
   },
   "devDependencies": {
-    "@types/bun": "1.4.4",
+    "@types/bun": "1.5.0",
     "tsrs": "7.1.0"
   }
 }

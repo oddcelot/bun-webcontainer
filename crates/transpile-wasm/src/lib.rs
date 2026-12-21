@@ -7,7 +7,7 @@
 
 // The C/C++ stand-ins the parser and printer link against.
 use bun_wasm_stubs as _;
-// bun_sys declares bun_sys_host_* (syscalls); this crate never calls them, the stubs fail with ENOSYS.
+// bun_sys declares bun_sys_host_* (syscalls), as `bun_sys.*` imports: only `import.meta.glob` (`IMPORT_META_GLOB`) calls them.
 use bun_sys_host as _;
 
 use bun_alloc::Arena;
@@ -17,7 +17,6 @@ use bun_js_printer as printer;
 pub mod apis;
 pub mod debug;
 pub mod runtime;
-use bun_ast::runtime::ReplaceableExportMap;
 use runtime::Data;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -91,6 +90,22 @@ pub const TARGET_BUN: u32 = 65536;
 /// Not a tsconfig option: instrument the file for the playground's step debugger (see `debug`). The output ends in
 /// a NUL byte and the probe table (JSON), after the source map's `mappings` if there are any.
 pub const DEBUG: u32 = 131072;
+/// Not a tsconfig option: expand `import.meta.glob(...)` as Bun's runtime does (`ImportMetaGlobMode::Expand`), walking
+/// the host's file system (the `bun_sys` imports; the VFS in the playground, whose root is the project's). A relative
+/// `path` is taken from the root (`/` before it), as the parser needs the importer's absolute path.
+pub const IMPORT_META_GLOB: u32 = 262144;
+/// Not a tsconfig option: a test file or preload of `bun test` (Bun's `TestRunRole::EntryPoint`). Top-level
+/// `vi.mock()`, `jest.mock()` and `vi.hoisted()` move above the imports, which become `await import()`; the test
+/// globals it uses without binding them are imported from `bun:test` (or `vitest`, see `VITEST_GLOBALS`).
+pub const TEST_ENTRY: u32 = 524288;
+/// With `TEST_ENTRY`: bunfig.toml's `[test] globals = "vitest"`, so the globals come from `vitest`.
+pub const VITEST_GLOBALS: u32 = 1048576;
+/// Not a tsconfig option: a CommonJS module the host runs as the body of `function (exports, require, module,
+/// __filename, __dirname)`. Parsed as Bun's runtime parses one (`commonjs_at_runtime`, `.cjs`): `this` is `exports`,
+/// `__dirname` and `__filename` are the function's, and with `IMPORT_META_GLOB` an eager glob throws Bun's error
+/// instead of adding import statements. `import.meta` stays as written (Bun's wrapper passes it as a sixth argument;
+/// the host provides it). A file with ES module syntax stays an ES module.
+pub const COMMONJS: u32 = 2097152;
 
 /// tsconfig `compilerOptions` for JSX, as strings ("" = not set). Per-file pragmas still win.
 #[derive(Clone, Default, Debug)]
@@ -161,6 +176,11 @@ pub type Resolver<'r> = &'r mut dyn FnMut(&[u8], u32) -> Option<Vec<u8>>;
 /// Record kinds passed to the resolver (`bun_ast::ImportKind`).
 pub const KIND_STMT: u32 = 2;
 pub const KIND_DYNAMIC: u32 = 4;
+/// Added to the kind of a source phase import (`import source x from`, `import.source(x)`): the host's module for it must
+/// have the source as its default export.
+pub const KIND_SOURCE_PHASE: u32 = 256;
+/// Not an import: with `IMPORT_META_GLOB`, the parser asks where an aliased pattern (`@/pages/*`) is (see the ABI).
+pub const KIND_GLOB_ALIAS: u32 = 512;
 
 /// `transpile`, with each `import`/`export ... from`/`import("x")` specifier (from Bun's import records, so
 /// never text inside strings, templates or comments) passed through `resolve` before printing.
@@ -192,11 +212,25 @@ pub fn transpile_with(path: &[u8], source: &[u8], loader: Loader, flags: u32, re
                 if (kind != KIND_STMT && kind != KIND_DYNAMIC) || record.flags.contains(bun_ast::ImportRecordFlags::IS_UNUSED) {
                     continue;
                 }
+                // A browser can't parse `import source`: printed as a plain import of a module whose default export is
+                // the source (`import.source(x)` as `import(x).then((m) => m.default)`), as Bun's browser bundles do.
+                let kind = if record.phase == bun_ast::ImportPhase::Source {
+                    record.phase = bun_ast::ImportPhase::Evaluation;
+                    record.flags.insert(bun_ast::ImportRecordFlags::IMPORTS_BUNDLED_SOURCE);
+                    kind | KIND_SOURCE_PHASE
+                } else {
+                    kind
+                };
                 if let Some(new) = resolve(record.path.text, kind) {
                     record.path.text = arena.alloc_slice_copy(&new);
                 }
+                // Since Bun 1.5 the printer keeps `with { type: "json" }` (and "css"), and a browser then wants the
+                // served file to be JSON (or CSS); the module server serves every file as a JavaScript module.
+                record.attributes = Default::default();
             }
         }
+        let export_star = if flags & SYNC_ESM != 0 { export_star_line(&ast) } else { Vec::new() };
+        let export_star: &[u8] = &export_star;
 
         let symbols = bun_ast::symbol::Map::init_with_one_list(
             core::mem::replace(&mut ast.symbols, bun_alloc::ArenaVec::new_in(arena))
@@ -206,7 +240,8 @@ pub fn transpile_with(path: &[u8], source: &[u8], loader: Loader, flags: u32, re
         let opts = printer::Options {
             bundling: false,
             require_ref: Some(ast.require_ref),
-            import_meta_ref: ast.import_meta_ref,
+            // `COMMONJS`: the parser's `$Bun_import_meta` was the wrapper's argument.
+            import_meta_ref: if flags & COMMONJS != 0 { bun_ast::Ref::NONE } else { ast.import_meta_ref },
             hmr_ref: ast.wrapper_ref,
             print_dce_annotations: flags & RUNTIME_TRANSPILER == 0,
             minify_whitespace: flags & MINIFY_WHITESPACE != 0,
@@ -225,23 +260,24 @@ pub fn transpile_with(path: &[u8], source: &[u8], loader: Loader, flags: u32, re
         };
         let mut writer = printer::BufferPrinter::init(printer::BufferWriter::init());
         if flags & SOURCE_MAP != 0 {
-            let mut chunk: Option<bun_sourcemap::Chunk> = None;
-            let printed = printer::print_ast::<_, false, true>(&mut writer, arena, &ast, symbols, src, printer::Options { source_map_handler: Some(printer::SourceMapHandler::for_(&mut chunk)), ..opts });
+            let chunk = core::cell::Cell::new(None::<bun_sourcemap::Chunk>);
+            let printed = printer::print_ast(&mut writer, arena, &ast, symbols, src, printer::Options { source_map_handler: Some(&chunk), ..opts }, false, true);
+            let chunk = chunk.take();
             return match printed {
                 Ok(_) => {
                     let mappings = chunk.map(|c| c.buffer.list.to_vec()).unwrap_or_default();
-                    Ok([require, writer.ctx.written(), b"\0", &shift_first_column(&mappings, require.len() as i64), tail, table].concat())
+                    Ok([require, writer.ctx.written(), export_star, b"\0", &shift_first_column(&mappings, require.len() as i64), tail, table].concat())
                 }
                 Err(e) => Err(format!("print failed: {e:?}").into_bytes()),
             };
         }
         let printed = if flags & TARGET_BUN != 0 {
-            printer::print_ast::<_, true, false>(&mut writer, arena, &ast, symbols, src, opts)
+            printer::print_ast(&mut writer, arena, &ast, symbols, src, opts, true, false)
         } else {
-            printer::print_ast::<_, false, false>(&mut writer, arena, &ast, symbols, src, opts)
+            printer::print_ast(&mut writer, arena, &ast, symbols, src, opts, false, false)
         };
         match printed {
-            Ok(_) => Ok([require, writer.ctx.written(), tail, table].concat()),
+            Ok(_) => Ok([require, writer.ctx.written(), export_star, tail, table].concat()),
             Err(e) => Err(format!("print failed: {e:?}").into_bytes()),
         }
     })
@@ -286,6 +322,13 @@ fn shift_first_column(mappings: &[u8], by: i64) -> Vec<u8> {
 
 /// For `SYNC_ESM`: every import statement (left by the HMR transform, which rewrote the uses of its bindings as
 /// `ns.name`) becomes `var ns = hmr.importSync("spec");` (a bare one `hmr.importSync("spec");`), in order at the top.
+///
+/// Bun's dev server then puts the module in a closure with its declarations and the `[var namespace =] hmr.namespace =
+/// { ... }` that the HMR transform ends with, and returns the rest as a body to run later
+/// (`convert_stmts_for_chunk_for_dev_server`, `generate_code_for_file_in_chunk_js`). Run here as one function, the
+/// namespace moves up behind the imports: what it holds then are hoisted functions, getters and placeholders that the
+/// body fills in. A re-exported import becomes a getter (the dev server's `hmr.reexports` table), so it stays live.
+/// The names of `export * from` are the runtime's to define: see `export_star_line`.
 fn hoist_imports_as_requires<'a>(ast: &mut bun_ast::Ast<'a>, arena: &'a Arena) {
     use bun_ast::{Binding, E, Expr, ExprNodeList, G, S, Stmt, StmtData, b};
     use bun_collections::VecExt as _;
@@ -332,11 +375,103 @@ fn hoist_imports_as_requires<'a>(ast: &mut bun_ast::Ast<'a>, arena: &'a Arena) {
             part.stmts = bun_ast::StoreSlice::new_mut(arena.alloc_slice_copy(&rest));
         }
     }
+    // As `generate_code_for_file_in_chunk_js`: a module that only declares has no body, and the namespace follows it.
+    let has_body = ast.parts.iter().flat_map(|part| part.stmts.slice()).any(|stmt| !stmt.declares_without_running() && !is_namespace_stmt(ast.wrapper_ref, stmt));
+    if has_body {
+        requires.extend(take_namespace_stmt(ast, arena));
+    } else {
+        reexports_as_getters(ast, arena);
+    }
     if let Some(first) = ast.parts.iter_mut().next() {
         requires.extend_from_slice(first.stmts.slice());
         first.stmts = bun_ast::StoreSlice::new_mut(arena.alloc_slice_copy(&requires));
     }
     rename_namespaces(ast, arena, &namespaces);
+}
+
+/// For `SYNC_ESM`: `hmr.exportStar = ["spec", ...]`, the (resolved) paths of the module's `export * from`. The runtime
+/// adds their names, but `default` and those the module defines itself, as Bun's dev server runtime does.
+fn export_star_line(ast: &bun_ast::Ast<'_>) -> Vec<u8> {
+    let records = ast.import_records.as_slice();
+    let mut line = Vec::new();
+    for (i, &index) in ast.export_star_import_records.iter().enumerate() {
+        line.extend_from_slice(if i == 0 { b"\nhmr.exportStar = [" } else { b", " });
+        json_str(&mut line, records[index as usize].path.text);
+    }
+    if !line.is_empty() {
+        line.extend_from_slice(b"];\n");
+    }
+    line
+}
+
+/// The object of the HMR transform's `[var namespace =] hmr.namespace = { ... }` (`namespace_assignment` in Bun's linker).
+fn namespace_object(hmr: bun_ast::Ref, stmt: &bun_ast::Stmt) -> Option<bun_ast::StoreRef<bun_ast::E::Object>> {
+    use bun_ast::{ExprData, G, StmtData};
+    let value = match &stmt.data {
+        StmtData::SExpr(st) => st.value,
+        StmtData::SLocal(st) => match &st.decls[..] {
+            [G::Decl { value: Some(value), .. }] => *value,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let ExprData::EBinary(bin) = value.data else { return None };
+    let ExprData::EDot(dot) = bin.left.data else { return None };
+    let is_hmr = matches!(dot.target.data, ExprData::EIdentifier(id) if id.ref_.eql(hmr));
+    if bin.op != bun_ast::OpCode::BinAssign || dot.name.slice() != b"namespace" || !is_hmr {
+        return None;
+    }
+    match bin.right.data {
+        ExprData::EObject(object) => Some(object),
+        _ => None,
+    }
+}
+
+fn is_namespace_stmt(hmr: bun_ast::Ref, stmt: &bun_ast::Stmt) -> bool {
+    namespace_object(hmr, stmt).is_some()
+}
+
+/// Each re-exported import (an import identifier) of the namespace as a getter, as the dev server's `take_reexports`
+/// makes `get abc() { return abc }` for a built-in.
+fn getters_for_reexports<'a>(mut object: bun_ast::StoreRef<bun_ast::E::Object>, arena: &'a Arena) {
+    use bun_ast::{E, Expr, ExprData, G, S, Stmt};
+    for property in object.properties.iter_mut() {
+        let Some(value) = property.value else { continue };
+        if property.kind != G::PropertyKind::Normal || !matches!(value.data, ExprData::EImportIdentifier(_)) {
+            continue;
+        }
+        let body = arena.alloc_slice_copy(&[Stmt::alloc(S::Return { value: Some(value) }, value.loc)]);
+        property.kind = G::PropertyKind::Get;
+        property.value = Some(Expr::init(
+            E::Function {
+                func: G::Fn { body: G::FnBody { stmts: bun_ast::StoreSlice::new_mut(body), loc: value.loc }, ..Default::default() },
+            },
+            value.loc,
+        ));
+    }
+}
+
+fn reexports_as_getters<'a>(ast: &mut bun_ast::Ast<'a>, arena: &'a Arena) {
+    let hmr = ast.wrapper_ref;
+    if let Some(object) = ast.parts.iter().flat_map(|part| part.stmts.slice()).find_map(|stmt| namespace_object(hmr, stmt)) {
+        getters_for_reexports(object, arena);
+    }
+}
+
+/// Removes the HMR transform's namespace statement from the module and returns it, its re-exports as getters.
+fn take_namespace_stmt<'a>(ast: &mut bun_ast::Ast<'a>, arena: &'a Arena) -> Option<bun_ast::Stmt> {
+    let hmr = ast.wrapper_ref;
+    for part in ast.parts.iter_mut().rev() {
+        let stmts = part.stmts.slice();
+        let Some(at) = stmts.iter().rposition(|stmt| is_namespace_stmt(hmr, stmt)) else { continue };
+        let stmt = stmts[at];
+        let mut rest = stmts.to_vec();
+        rest.remove(at);
+        part.stmts = bun_ast::StoreSlice::new_mut(arena.alloc_slice_copy(&rest));
+        getters_for_reexports(namespace_object(hmr, &stmt).unwrap(), arena);
+        return Some(stmt);
+    }
+    None
 }
 
 /// Bun names a namespace after its path (`export * from "./const.mjs"` declares `const`) and leaves clashes to the
@@ -367,7 +502,7 @@ fn rename_namespaces<'a>(ast: &mut bun_ast::Ast<'a>, arena: &'a Arena, refs: &[b
             name = [&base[..], n.to_string().as_bytes()].concat();
         }
         if name != original {
-            symbol.original_name = bun_ast::StoreStr::new(arena.alloc_slice_copy(&name));
+            symbol.original_name = arena.alloc_slice_copy(&name);
         }
         assigned.insert(name);
     }
@@ -431,8 +566,8 @@ pub fn scan_imports(path: &[u8], source: &[u8], loader: Loader, flags: u32) -> R
     let mut log = bun_ast::Log::init();
     let mut result = bun_js_parser::ScanPassResult::init();
     let opts = parser_options(loader, flags, rt.get());
-    let ok = Parser::init(opts, &mut log, &src, define, &arena).and_then(|mut p| p.scan_imports(&mut result)).is_ok();
-    if !ok || log.errors > 0 {
+    let ok = Parser::init(opts, &mut log, &src, define, &arena).and_then(|p| p.scan_imports(&mut result)).is_ok();
+    if !ok || log.errors.get() > 0 {
         return Err(if flags & DIAGNOSTICS_JSON != 0 { format_json(&log) } else { format_log(&log) });
     }
     let mut out = b"[".to_vec();
@@ -460,7 +595,7 @@ fn import_records_json<'r, 'a: 'r>(out: &mut Vec<u8>, records: impl Iterator<Ite
     }
 }
 
-fn parser_options(loader: Loader, flags: u32, rt: Option<&runtime::Runtime>) -> ParserOptions<'static> {
+fn parser_options<'r>(loader: Loader, flags: u32, rt: Option<&'r runtime::Runtime>) -> ParserOptions<'static, 'r> {
     let loader = match loader {
         Loader::Js => bun_ast::Loader::Js,
         Loader::Jsx => bun_ast::Loader::Jsx,
@@ -487,13 +622,25 @@ fn parser_options(loader: Loader, flags: u32, rt: Option<&runtime::Runtime>) -> 
     opts.features.trim_unused_imports = flags & TRIM_UNUSED_IMPORTS != 0;
     opts.features.inlining = flags & INLINE != 0;
     opts.tree_shaking = flags & TREE_SHAKING != 0;
+    if flags & TEST_ENTRY != 0 {
+        // As `bun test` parses one (`jsc_hooks.rs`); Bun's runtime has tree shaking on (target bun), and the mocks
+        // are only hoisted with it.
+        opts.features.test_role = bun_ast::runtime::TestRunRole::EntryPoint;
+        opts.features.vitest_globals = flags & VITEST_GLOBALS != 0;
+        opts.tree_shaking = true;
+    }
     if flags & SYNC_ESM != 0 {
         opts.features.hot_module_reloading = true;
         opts.tree_shaking = false;
     }
-    if let Some(rt) = rt {
-        opts.features.replace_exports = ReplaceableExportMap { entries: rt.replace_exports.entries.clone().expect("OOM") };
+    if flags & IMPORT_META_GLOB != 0 {
+        // The glob's `/` is the top-level directory (the cwd in Bun): the VFS root here.
+        static ROOT: std::sync::Once = std::sync::Once::new();
+        ROOT.call_once(|| _ = bun_paths::fs::FileSystem::init(b"/"));
+        opts.import_meta_glob = bun_js_parser::ImportMetaGlobMode::Expand;
     }
+    // As `bundler/transpiler.rs`: an empty map is none.
+    opts.replace_exports = rt.map(|rt| &rt.replace_exports).filter(|it| !it.is_empty());
     opts
 }
 
@@ -526,6 +673,13 @@ fn with_ast_opts(
     let mut ast_alloc = bun_ast::ASTMemoryAllocator::borrowing(&arena);
     let _ast_scope = ast_alloc.enter();
 
+    let absolute;
+    let path = if flags & IMPORT_META_GLOB != 0 && !path.starts_with(b"/") {
+        absolute = [b"/", path].concat();
+        &absolute[..]
+    } else {
+        path
+    };
     let src = bun_ast::Source::init_path_string(path, source);
     let mut log = bun_ast::Log::init();
 
@@ -538,15 +692,15 @@ fn with_ast_opts(
         }
         return match runtime::data_ast(data, &src, &mut log, &arena) {
             // `Bun.Transpiler` fails on warnings too (a duplicate JSON key).
-            Some(ast) if log.errors == 0 && (flags & RUNTIME_TRANSPILER == 0 || log.warnings == 0) => f(ast, &arena, &src),
+            Some(ast) if log.errors.get() == 0 && (flags & RUNTIME_TRANSPILER == 0 || log.warnings.get() == 0) => f(ast, &arena, &src),
             _ => Err(fail(&log)),
         };
     }
     let mut opts = parser_options(loader, flags, rt.get());
-    if runtime_module {
+    if runtime_module || flags & COMMONJS != 0 {
         // As the runtime's `ParseOptions { allow_commonjs: true, module_type, .. }` (`jsc_hooks.rs`).
         opts.features.commonjs_at_runtime = true;
-        opts.module_type = if flags & PACKAGE_TYPE_COMMONJS != 0 {
+        opts.module_type = if flags & (PACKAGE_TYPE_COMMONJS | COMMONJS) != 0 {
             options::ModuleType::Cjs
         } else if flags & PACKAGE_TYPE_MODULE != 0 {
             options::ModuleType::Esm
@@ -554,20 +708,70 @@ fn with_ast_opts(
             options::ModuleType::Unknown
         };
     }
-    let parsed = Parser::init(opts, &mut log, &src, define, &arena).and_then(|p| p.parse());
-    let ast = match parsed {
-        Ok(bun_js_parser::Result::Ast(ast)) if log.errors == 0 => ast,
+    let mut glob_alias = GlobAlias;
+    let host: Option<&mut dyn bun_js_parser::Host> = if flags & IMPORT_META_GLOB != 0 { Some(&mut glob_alias) } else { None };
+    let parsed = Parser::init(opts, &mut log, &src, define, &arena).and_then(|p| p.parse_with(host, None));
+    let mut ast = match parsed {
+        Ok(bun_js_parser::Result::Ast(ast)) if log.errors.get() == 0 => ast,
         Ok(_) | Err(_) => return Err(fail(&log)),
     };
+    if flags & COMMONJS != 0 {
+        unwrap_commonjs(&mut ast, &arena);
+    }
     f(*ast, &arena, &src)
+}
+
+/// For `COMMONJS`: the parser wraps a CommonJS module in `(function (exports, require, module, __filename, __dirname,
+/// $Bun_import_meta) { ... })` (`WrapMode::BunCommonjs`), which Bun's runtime calls; the host runs the body itself
+/// (printed with `import.meta` for `$Bun_import_meta`).
+fn unwrap_commonjs<'a>(ast: &mut bun_ast::Ast<'a>, arena: &'a Arena) {
+    use bun_ast::{StmtData, expr::Data as ExprData};
+    if ast.exports_kind != bun_ast::ExportsKind::Cjs || ast.parts.len() != 1 {
+        return;
+    }
+    let Some(part) = ast.parts.iter_mut().next() else { return };
+    let [stmt] = part.stmts.slice() else { return };
+    let StmtData::SExpr(s) = &stmt.data else { return };
+    let ExprData::EFunction(f) = &s.value.data else { return };
+    let body = arena.alloc_slice_copy(f.func.body.stmts.slice());
+    part.stmts = bun_ast::StoreSlice::new_mut(body);
+}
+
+/// The parser's `Host` for `IMPORT_META_GLOB`: a pattern like `@/pages/*.ts` goes to the host's resolver
+/// (`env.resolve_specifier` with `KIND_GLOB_ALIAS`), as Bun's runtime asks its own. Macros are off (`no_macros`).
+struct GlobAlias;
+
+impl bun_js_parser::Host for GlobAlias {
+    fn call_macro(
+        &mut self,
+        _: &Arena,
+        _: &[u8],
+        _: &[u8],
+        _: &bun_ast::Log,
+        _: &bun_ast::Source,
+        _: bun_ast::Range,
+        _: bun_ast::Expr,
+        _: &[u8],
+    ) -> Result<bun_ast::Expr, bun_js_parser::Error> {
+        Err(bun_js_parser::Error::MacroFailed)
+    }
+
+    fn resolve_glob_alias(&mut self, importer_dir: &[u8], glob: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
+        let query = [importer_dir, b"\0", glob].concat();
+        let answer = host_answer(&query, KIND_GLOB_ALIAS)?;
+        let nul = answer.iter().position(|&b| b == 0)?;
+        Some((answer[..nul].to_vec(), answer[nul + 1..].to_vec()))
+    }
 }
 
 fn format_log(log: &bun_ast::Log) -> Vec<u8> {
     let mut out = Vec::new();
-    for msg in log.msgs.iter() {
-        out.extend_from_slice(&msg.data.text);
-        out.push(b'\n');
-    }
+    log.msgs.with_taken(|msgs| {
+        for msg in msgs.iter() {
+            out.extend_from_slice(&msg.data.text);
+            out.push(b'\n');
+        }
+    });
     out
 }
 
@@ -604,31 +808,33 @@ fn json_data(out: &mut Vec<u8>, d: &bun_ast::Data) {
 fn format_json(log: &bun_ast::Log) -> Vec<u8> {
     let mut out = b"{\"diagnostics\":[".to_vec();
     let mut first = true;
-    for msg in log.msgs.iter() {
-        let severity: &[u8] = match msg.kind {
-            bun_ast::Kind::Err => b"error",
-            bun_ast::Kind::Warn => b"warning",
-            _ => continue,
-        };
-        if !first {
-            out.push(b',');
-        }
-        first = false;
-        out.extend_from_slice(b"{\"severity\":\"");
-        out.extend_from_slice(severity);
-        out.extend_from_slice(b"\",");
-        json_data(&mut out, &msg.data);
-        out.extend_from_slice(b",\"notes\":[");
-        for (i, note) in msg.notes.iter().enumerate() {
-            if i > 0 {
+    log.msgs.with_taken(|msgs| {
+        for msg in msgs.iter() {
+            let severity: &[u8] = match msg.kind {
+                bun_ast::Kind::Err => b"error",
+                bun_ast::Kind::Warn => b"warning",
+                _ => continue,
+            };
+            if !first {
                 out.push(b',');
             }
-            out.push(b'{');
-            json_data(&mut out, note);
-            out.push(b'}');
+            first = false;
+            out.extend_from_slice(b"{\"severity\":\"");
+            out.extend_from_slice(severity);
+            out.extend_from_slice(b"\",");
+            json_data(&mut out, &msg.data);
+            out.extend_from_slice(b",\"notes\":[");
+            for (i, note) in msg.notes.iter().enumerate() {
+                if i > 0 {
+                    out.push(b',');
+                }
+                out.push(b'{');
+                json_data(&mut out, note);
+                out.push(b'}');
+            }
+            out.extend_from_slice(b"]}");
         }
-        out.extend_from_slice(b"]}");
-    }
+    });
     out.extend_from_slice(b"]}");
     out
 }
@@ -776,7 +982,10 @@ pub unsafe extern "C" fn scan_imports_c(
 //
 // The module imports `env.resolve_specifier(ptr: usize, len: usize, kind: u32) -> usize` (usize = i64 on wasm64).
 // `ptr`/`len` is the UTF-8 specifier as written, valid only during the call; `kind` is 2 (static import or
-// `export ... from`) or 4 (`import("literal")`). The host returns 0 to keep it, or a pointer from this module's
+// `export ... from`) or 4 (`import("literal")`), plus 256 for a source phase import (`KIND_SOURCE_PHASE`). With
+// `IMPORT_META_GLOB`, from any entry point, `kind` 512 (`KIND_GLOB_ALIAS`) asks where an aliased glob pattern is: the
+// input is the importer's directory, a NUL byte and the pattern, the answer the directory, a NUL and the pattern
+// relative to it. The host returns 0 to keep it (no alias), or a pointer from this module's
 // `alloc(8 + n)` holding `n` as a little-endian u64 followed by `n` bytes of UTF-8 replacement. The transpiler
 // copies the bytes and frees the buffer. Memory may grow during `alloc`, so the host must re-view `memory.buffer`.
 #[cfg(target_family = "wasm")]
@@ -803,17 +1012,20 @@ pub unsafe extern "C" fn transpile_resolve_c(
     loader: u32,
     flags: u32,
 ) -> *mut Output {
-    let mut host = |spec: &[u8], kind: u32| -> Option<Vec<u8>> {
-        let p = unsafe { host_resolve_specifier(spec.as_ptr(), spec.len(), kind) };
-        if p == 0 {
-            return None;
-        }
-        let n = unsafe { core::ptr::read_unaligned(p as *const u64) } as usize;
-        let out = unsafe { core::slice::from_raw_parts((p + 8) as *const u8, n) }.to_vec();
-        unsafe { dealloc(p as *mut u8, 8 + n) };
-        Some(out)
-    };
+    let mut host = |spec: &[u8], kind: u32| host_answer(spec, kind);
     unsafe { run(path, path_len, src, src_len, loader, flags, Some(&mut host)) }
+}
+
+/// The host's answer to `env.resolve_specifier(spec, kind)` (see the ABI above), None for 0.
+fn host_answer(spec: &[u8], kind: u32) -> Option<Vec<u8>> {
+    let p = unsafe { host_resolve_specifier(spec.as_ptr(), spec.len(), kind) };
+    if p == 0 {
+        return None;
+    }
+    let n = unsafe { core::ptr::read_unaligned(p as *const u64) } as usize;
+    let out = unsafe { core::slice::from_raw_parts((p + 8) as *const u8, n) }.to_vec();
+    unsafe { dealloc(p as *mut u8, 8 + n) };
+    Some(out)
 }
 
 /// Sets the tsconfig JSX options (`Jsx::parse`'s format) for every later call; an empty input resets them.

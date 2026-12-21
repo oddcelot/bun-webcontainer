@@ -104,7 +104,6 @@ W="-Zbuild-std=std,panic_abort --target wasm64-unknown-unknown --release"
 moon run git-wasm:test playground:test-git                       # `git` (gix, wasm32-wasip1, own nightly pin) vs native git; then over the VFS's WASI host
 moon run crypto-wasm:test playground:test-crypto                # node:crypto's ciphers/keys/signatures (RustCrypto, wasm64): the shim vs native Bun and node; then in headless Chrome, jsonwebtoken too
 moon run shell-wasm:test playground:test-shell                   # Bun's shell parser (wasm64) vs Bun's parse.test.ts; then src/shell vs bun/test/js/bun/shell
-(cd crates/shim-test && cargo +$(bun ../../scripts/bun-pins.ts TOOLCHAIN) test)  # pin from scripts/bun-pins.ts
 bun install                                # root bun workspace (playground, docs, packages/*): one bun.lock, isolated
                                            # node_modules per package; shared versions in package.json's catalog
 (cd apps/playground && bunx tsrs --noEmit && bun run dev)      # verify in Chrome (Memory64)

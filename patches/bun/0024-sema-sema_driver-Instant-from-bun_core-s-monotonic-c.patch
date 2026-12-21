@@ -1,0 +1,106 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Stefan Kopco <hey@oddcelot.dev>
+Date: Fri, 6 Nov 2026 23:25:16 +0100
+Subject: [PATCH] sema, sema_driver: Instant from bun_core's monotonic clock on
+ wasm
+
+std::time::Instant::now panics on wasm64-unknown-unknown, so bun check's
+timings came from a clock that isn't there. On wasm they use
+bun_core::wasm_instant::Instant instead: the driver's timings, and the
+checker's commit waits and the content mapper's deadlines (Bun 1.5).
+wasm-only; native builds are unchanged.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/sema/check/commit.rs         | 6 +++++-
+ src/sema/content_mapper.rs       | 6 +++++-
+ src/sema/driver/compile/queue.rs | 3 +++
+ src/sema/driver/incremental.rs   | 3 +++
+ src/sema/driver/lib.rs           | 9 +++++++++
+ 5 files changed, 25 insertions(+), 2 deletions(-)
+
+diff --git a/src/sema/check/commit.rs b/src/sema/check/commit.rs
+index 6a90b31a1..50beeb407 100644
+--- a/src/sema/check/commit.rs
++++ b/src/sema/check/commit.rs
+@@ -136,7 +136,11 @@ use std::cell::{Cell, RefCell};
+ use std::hash::{BuildHasher, Hash};
+ use std::hint::cold_path;
+ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+-use std::time::{Duration, Instant};
++use std::time::Duration;
++#[cfg(not(target_family = "wasm"))]
++use std::time::Instant;
++#[cfg(target_family = "wasm")] // wasm-experiment
++use bun_core::wasm_instant::Instant;
+ 
+ /// A field of `Program`.
+ pub(super) struct Commits<'s> {
+diff --git a/src/sema/content_mapper.rs b/src/sema/content_mapper.rs
+index d98747551..7fbb81c6f 100644
+--- a/src/sema/content_mapper.rs
++++ b/src/sema/content_mapper.rs
+@@ -23,7 +23,11 @@ use bun_threading::Guarded;
+ use std::ops::Range;
+ use std::sync::atomic::{AtomicU64, Ordering};
+ use std::sync::{Arc, OnceLock};
+-use std::time::{Duration, Instant};
++use std::time::Duration;
++#[cfg(not(target_family = "wasm"))]
++use std::time::Instant;
++#[cfg(target_family = "wasm")] // wasm-experiment
++use bun_core::wasm_instant::Instant;
+ 
+ /// `contentmapper.Mapper`: an entry of `contentMappers`, with what its package's `package.json` says about it.
+ #[derive(Clone, Debug, Default, PartialEq)]
+diff --git a/src/sema/driver/compile/queue.rs b/src/sema/driver/compile/queue.rs
+index a5b440e7e..79eb8ce7c 100644
+--- a/src/sema/driver/compile/queue.rs
++++ b/src/sema/driver/compile/queue.rs
+@@ -2,7 +2,10 @@ use super::{CompileRequest, FileWork, LoadedProgram};
+ use crate::{LoadedFiles, PlanOptions, Report, Request, TaskSize, check_loaded_files};
+ use bun_sema::program::FileId;
+ use bun_sema::resolve::Host;
++#[cfg(not(target_family = "wasm"))]
+ use std::time::Instant;
++#[cfg(target_family = "wasm")] // wasm-experiment
++use crate::wasm_instant::Instant;
+ 
+ pub(super) const ROLE_ROUNDS: u32 = 0;
+ pub(super) const LOWERING_ROUNDS: u32 = 1 << 31;
+diff --git a/src/sema/driver/incremental.rs b/src/sema/driver/incremental.rs
+index 984764859..029560b48 100644
+--- a/src/sema/driver/incremental.rs
++++ b/src/sema/driver/incremental.rs
+@@ -36,7 +36,10 @@ use state::{
+ use std::borrow::Cow;
+ use std::sync::OnceLock;
+ use std::sync::atomic::{AtomicBool, Ordering};
++#[cfg(not(target_family = "wasm"))]
+ use std::time::Instant;
++#[cfg(target_family = "wasm")] // wasm-experiment
++use crate::wasm_instant::Instant;
+ 
+ /// `tsc` would discard a file in this format and check everything again, so the two don't share one.
+ const EXTENSION: &[u8] = b".bun-check.tsbuildinfo";
+diff --git a/src/sema/driver/lib.rs b/src/sema/driver/lib.rs
+index 4e1697ce1..77fa77448 100644
+--- a/src/sema/driver/lib.rs
++++ b/src/sema/driver/lib.rs
+@@ -67,7 +67,16 @@ use std::num::NonZeroUsize;
+ use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+ use std::sync::{Arc, OnceLock};
+ use std::thread::ThreadId;
++#[cfg(target_family = "wasm")]
++use std::time::Duration;
++#[cfg(not(target_family = "wasm"))]
+ use std::time::{Duration, Instant};
++#[cfg(target_family = "wasm")]
++use wasm_instant::Instant;
++
++// wasm-experiment: `std::time::Instant::now` panics on wasm64-unknown-unknown.
++#[cfg(target_family = "wasm")]
++pub use bun_core::wasm_instant;
+ 
+ /// The caches that a check's worker threads reuse from one file to the next. The threads belong to the pool and outlive
+ /// the check, so the caches are owned here. A thread holds its set for the duration of a parallel region and gets the

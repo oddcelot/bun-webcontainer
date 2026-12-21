@@ -5,6 +5,164 @@ browser, its editor, and the docs at docs.runbun.dev. They release together at o
 `package.json`, tagged `v<version>`), organised by part. `@runbun/astro` keeps its own changelog in
 [packages/astro/CHANGELOG.md](./packages/astro/CHANGELOG.md).
 
+## 0.11.0 — 2026-12-21
+
+The playground runs Bun 1.5.0: its transpiler, bundler, resolver, `bun fmt` and `bun check` are Bun 1.5's, and
+`bun lint` arrives with it. Tests written for Vitest or Jest run in `bun test`, and much of what 1.5 added is there:
+`import.meta.glob`, `Bun.Image`, `Bun.diff`, `Bun.Archive`, node:zlib's ZIP archives. Projects can also run on the real
+Bun in a Linux VM in the tab (beta). Bun 1.5 builds and serves for production by default, so a program that relies on
+`Bun.serve`'s error page or a development `Bun.build` needs `development: true`, as in Bun.
+
+### Playground
+
+- **Added** — **Run projects on the real Bun, in a Linux VM in your tab (beta).** Turn on "Real Bun in a VM" in
+  Settings: child processes, native addons and Bun's exact behavior, with nothing to install, and Safari can run code.
+  Its network reaches npm only.
+- **Added** — **Zen mode, on by default.** The header and status bar keep to what you use while you work; versions,
+  the save toggles and links are gone. Turn it off in Settings → Editor or from the command palette.
+- **Added** — **A project can ask for the fast path.** With `"fastPath": true` in its runbun.json, a browser-only page
+  runs without an install, packages from esm.sh, whether or not the reader turned Fast path on. The gallery's new
+  "Solid 2, no install" example runs that way.
+- **Added** — **The status says how far along things are.** An install counts its packages, starting the VM shows its
+  stage and how much it has downloaded, and opening a project shows from the moment it's chosen.
+- **Added** — **Scripts can read a run's state.** `<html>` carries `data-run-state`, `data-run-status` and
+  `data-exit-code`, a `runbun:status` event fires on each change, and `#console-lines` holds the console a line per
+  element, for agents and tests that drive the page.
+- **Added** — **A link to the source on GitHub.** The header has a GitHub button next to Docs, and the landing page
+  links the repository in its menu and footer.
+- **Changed** — **One switch for where your code runs.** The header's Run in switch picks Browser, Fast (the fast
+  path), VM (real Bun in a Linux VM in the tab) or Local (Bun on your machine), in place of the separate Local Bun
+  button and fast path toggle.
+- **Changed** — **Zen mode shows what's in progress.** An install, a project opening or the VM starting now shows its
+  text next to the status dot, not only in the dot's tooltip.
+- **Fixed** — **The playground opens in under a second.** Every visit used to wait 2-3 seconds for an update check
+  before the project started, and the first visit after an update about 3.
+- **Fixed** — **Run installs first.** A project opened from a link failed on its first Run with missing packages
+  until `bun install` was typed in the console; dev dependencies now count as packages to install, too.
+- **Fixed** — **Share leaves out the home directory.** What tools write to `~` (their settings, caches, sometimes
+  tokens) no longer goes into shared links, zips or folders, and the file tree keeps it hidden behind "Show hidden".
+- **Fixed** — **Saves update a fast-path page, without a flash.** With the fast path on, edits showed only after
+  pressing Run again; now each save rebuilds the page and swaps it in once it is drawn.
+- **Fixed** — **Nuxt DevTools show in the Devtools tab again.** Nuxt 4.7 dropped them; the gallery's Nuxt demo brings
+  `@nuxt/devtools` 4 itself, and the tab connects to DevTools 4 as it did to 3.
+- **Fixed** — **Local Bun runs projects whose dev script starts a package's bin.** A Nuxt project failed with
+  `Module not found "index.ts"`; it now runs `bun run dev`.
+- **Fixed** — **The React starter knows Bun's types.** Its index.ts showed "Cannot find name 'Bun'" on Bun.serve and
+  Bun.version.
+
+### Runtime
+
+- **Added** — **Tests written for Vitest or Jest run in `bun test`.** `import … from "vitest"` and `"@jest/globals"`
+  load, with Vitest's test context and globals without an import. Top-level `vi.mock()`/`jest.mock()` apply to the
+  file's imports (`importOriginal`, `__mocks__`, automocking, `vi.hoisted`); `test.extend` fixtures, `test.for`,
+  `expect.soft` and `expect.poll` work; `.snap` files written by Jest or Vitest are read and kept in their format; and
+  files can run in jsdom or happy-dom (`@vitest-environment`, `--environment`). Many more matchers and `vi` functions,
+  with Bun's messages; mocks, spies and fake timers no longer carry into the next file.
+- **Added** — **`Bun.Image`, `Bun.diff`, `Bun.Archive` and `Bun.FetchSession`.** Images resize, rotate and convert
+  with Bun's filters and errors (PNG results have Bun's pixels; JPEG and WebP are the browser's); diffs and patches
+  are Bun's; tar and zip archives are written and read.
+- **Added** — **`import.meta.glob`, Vite's import suffixes and `import source`.** Globs (with `eager`, `query`,
+  path aliases, in CommonJS too), `?raw`, `?url`, `?inline`, `?init`, `?worker` and `import source x from "./a.wasm"`
+  give what Bun 1.5 gives.
+- **Added** — **Bun 1.5's Node.js additions.** node:zlib's ZIP archives (`ZipFile`, `ZipBuffer`, `createZipArchive`,
+  `zipFiles`), `node:stream/consumers`, `crypto.argon2()`, `crypto.hash()` with `outputLength`, every digest name
+  `getHashes()` lists, `crypto.Hash`/`Hmac`, `mgf1Hash`, node:sqlite's `Database`/`Statement` and `close()`,
+  `perf_hooks.createHistogram()`, and `util.diff`.
+- **Added** — **More of `Bun.serve`.** Blob and `Bun.file()` routes with ETag, Last-Modified and conditional 304s, a
+  byte `Range` on files (206/416), a 404 for a missing `Bun.file`, a 501 for an unknown method, `server.fetch()`,
+  `websocket.error` and `ws.pause()`/`resume()`, and `*.localhost` reaches the program's servers.
+- **Added** — **The `ws` package's client connects.** To the program's own servers it sends `headers` and has
+  `'upgrade'` and `'unexpected-response'`; `extension`, `subprotocol` and server-side `pause()`/`resume()` are there.
+- **Added** — **Bun 1.5's diagnostics channels.** The http server, `net`, `listen()`, `require()`/`import()`,
+  node:sqlite, the console, child processes and workers publish what Bun 1.5's do, and `fetch()` its
+  `undici:request:*` events; `tracingChannel` and the new `boundedChannel` behave as in Bun 1.5.
+- **Added** — **`Bun.build({ check: true })` type-checks what it builds.** Type errors fail the build as BuildMessages
+  with positions and notes, as in Bun, instead of the option throwing.
+- **Added** — **Newer builtins in older browsers.** `Promise.allKeyed`, `RegExp.escape`, `Math.sumPrecise`,
+  `Map`/`WeakMap` `getOrInsert` and `Symbol.dispose` work in every supported browser, so `using` works in Firefox 134
+  to 140 too.
+- **Changed** — **The playground runs Bun 1.5.0.** `Bun.version` reports `1.5.0-browser` and `process.version`
+  v26.12.1; the transpiler, bundler, resolver, `bun fmt` and `bun check` are those of Bun 1.5.
+- **Changed** — **`Bun.serve` and `Bun.build` default to production, as in Bun 1.5.** A handler that throws answers
+  "Something went wrong!" unless the server sets `development: true` or the program runs with `bun --hot`/`--watch`,
+  and `Bun.build` makes a production build (React's production runtime, `NODE_ENV` "production") unless asked for
+  `development: true`. A streamed response's headers arrive before its first chunk.
+- **Changed** — **A program stuck at a top-level `await` ends with code 13, as in Bun 1.5.** It hung instead. Now it
+  prints Bun's warning, with the line and a caret under the `await`; timers and listening servers still keep it
+  running, and `--watch` and `--hot` keep waiting.
+- **Changed** — **`Bun.$` behaves as Bun 1.5's shell.** A Response can feed a command's stdin as it reads, an empty
+  argument no longer acts on the working directory in `mv`, `rm` and `ls`, and `export A` exports A's value.
+- **Changed** — **Plugins see what Bun 1.5 gives them.** `onResolve` gets `namespace`, `resolveDir` and `kind`, and
+  runtime plugins can use the `text`, `jsonc` and `json5` loaders.
+- **Changed** — **Output and errors as Bun 1.5 prints them.** Logged objects no longer list non-enumerable
+  properties, `console.groupCollapsed` indents, coverage counts loop headers as Bun 1.5 does, and `Bun.XML.stringify`,
+  S3, zstd, `bun test` flags and a custom matcher's failure give 1.5's messages.
+- **Changed** — **Bun 1.5's smaller changes.** `Bun.gunzipSync` decodes every member of a concatenated gzip file;
+  `Bun.password` refuses inputs other than strings and buffers; an S3 key keeps its trailing `/` and an `S3_ENDPOINT`
+  without a host is an error; `CompressionStream` takes `level`; binding a single Map or Promise in `bun:sqlite`
+  throws; `import("./m.ts?t=1")` and `?t=2` are two modules; node-fetch rejects with `FetchError`; undici bodies have
+  `bytes()` and `dump()`; `https.Server` extends `tls.Server`; `listen("")` throws; and `net.SocketAddress` works.
+- **Fixed** — **RSA in node:crypto no longer leaks private keys through timing.** Signing and decryption ran in
+  variable time (the Marvin attack); they are constant-time now, and generating an RSA key is about twice as fast.
+- **Fixed** — **CSS modules give their class names to server code.** `import styles from "./x.module.css"` was `{}` in
+  server code, where Bun 1.5 gives the class names `Bun.build` makes, `composes` included; `require()` of a stylesheet
+  threw a SyntaxError.
+- **Fixed** — **More of Node's built-ins for CLIs like Storybook's.** `node:path/win32`, `util.aborted` and
+  `events.addAbortListener` were missing, and `os.cpus()` was empty, so tools that size a pool by it threw.
+- **Fixed** — **A failed import says what failed.** "Failed to fetch dynamically imported module" now names the
+  specifier that didn't resolve and the file that imports it, in a child process's output too.
+- **Fixed** — **`console.clear()` clears the console.** It did nothing visible; now the pane shows only what the
+  program prints after it, as a terminal does with Bun.
+- **Fixed** — **A Response made from another's body keeps its content type.** Elysia's `mount()` answered
+  `application/octet-stream` instead of `text/plain`.
+- **Fixed** — **A parsed `Bun.Cookie` is sent back as it came.** Serializing `Bun.Cookie.parse("a=b%2520c")` encoded
+  the value a second time.
+- **Fixed** — **Module namespaces list only real exports.** `import * as ns` of a built-in, a stylesheet or a CommonJS
+  file no longer shows `__cjs` or `__cjsModule` keys native Bun doesn't have.
+
+### Toolchain
+
+- **Added** — **`bun lint` in the console.** Bun 1.5's linter with its rules, `.oxlintrc.json`, `.eslintrc.json` or
+  `bunfig.toml`'s `[lint]`, `--fix`, `--type-aware` and the report formats, as Bun prints them. A project's `lint`,
+  `fmt`, `check` or `compile` script runs instead of Bun's command, as in Bun; `--no-script` runs the command.
+- **Added** — **`Bun.build` takes Bun 1.5's options, and plugins get the full hook API.** `cssTarget`,
+  `minify.keepNames`, `dropLabels`, `features`, `jsx`, `tsconfigRaw`, `legalComments`, `lineLimit`, `inputSourcemaps`,
+  `splitRequire`, `modulePreload`, `ignoreDCEAnnotations` and glob entry points used to be ignored. Plugins get
+  `pluginData`, `onDispose`, a `resolveDir` from `onLoad`, `with`, `suffix`, the newer loaders, and the `errors` and
+  `warnings` hooks return.
+- **Added** — **`bun install` reads packageExtensions and minimumReleaseAge, and warns about deprecated packages.**
+  Rules in package.json add dependencies or optional peers to packages, and bun.lock records them as Bun does;
+  bunfig.toml's minimumReleaseAge holds back versions published too recently.
+- **Added** — **`bun install` warns about native-only packages.** A dependency that ships only native binaries
+  (esbuild) or builds an addon (better-sqlite3) gets a warning that it can't load here, and that Local Bun runs it.
+- **Added** — **`bun check -i` rechecks only what changed.** It saves `tsconfig.bun-check.tsbuildinfo` in the project
+  as Bun does; `--force` and `--no-follow-imports` work too instead of failing with "Unknown flag".
+- **Fixed** — **Packages with a `module-sync` export load the same file as in Bun 1.5.** react-router 7, for example,
+  loaded its CommonJS build.
+- **Fixed** — **Source maps from `Bun.build` with `outdir` point at your files.** Their `sources` were relative to the
+  project root instead of the output folder, so devtools couldn't find the original files, and a stylesheet's hash
+  differed from Bun's.
+- **Fixed** — **wasm bindings with threads run.** A napi-rs package's wasm32-wasi binding that starts worker threads,
+  such as oxc-parser's async `parse`, failed with "worker.on is not a function" or a module not found.
+- **Fixed** — **Packages like oxc-parser load without Vite.** The wasm binding the install adds for them now comes with
+  what it needs, where a project without Vite failed with `cannot resolve "@napi-rs/wasm-runtime"`.
+
+### Editor
+
+- **Changed** — **The editor checks types with TypeScript 7.1.2.** It ran a beta of TypeScript 7.1 before.
+- **Fixed** — **Selected text in an error's hover is highlighted.** Selecting the message to copy it showed no
+  selection.
+
+### Docs
+
+- **Added** — **Storybook 11's CLI on the frameworks page.** What runs (`storybook tools --no-attach` local tools) and
+  what doesn't (`stories changed`, which spawns git).
+- **Changed** — **The compatibility pages describe Bun 1.5.** They list what the playground doesn't have yet from 1.5
+  and the browsers' JavaScript features, and drop differences 1.5 removed.
+- **Changed** — **The agent guide checks reproductions with one command.** It shows `bunx @runbun/embed check`, a
+  checklist of what runs in the playground, how to read a run in the page, and what to do when a browser tool refuses
+  a long link.
+
 ## 0.10.0 — 2026-11-24
 
 The file tree does more: drag files and folders in from the desktop, right-click for a fuller menu, and hide files a

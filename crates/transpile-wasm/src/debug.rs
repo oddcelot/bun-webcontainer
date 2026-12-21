@@ -31,7 +31,7 @@ struct Probe {
 
 pub struct Instrument<'a, 's> {
     arena: &'a Arena,
-    symbols: &'s [ast::Symbol],
+    symbols: &'s [ast::Symbol<'a>],
     file: f64,
     dbg: Ref,
     eval: Ref,
@@ -57,7 +57,7 @@ pub fn instrument<'a>(ast: &mut ast::Ast<'a>, arena: &'a Arena, path: &[u8], sou
     let source_index = ast.require_ref.source_index();
     let mut new_symbol = |name: &'static [u8], kind: ast::SymbolKind| {
         let inner = ast.symbols.len() as u32;
-        ast.symbols.push(ast::Symbol { kind, original_name: ast::StoreStr::new(name), ..Default::default() });
+        ast.symbols.push(ast::Symbol { kind, original_name: name, ..Default::default() });
         Ref::new(inner, source_index, ast::base::RefTag::Symbol)
     };
     let dbg = new_symbol(b"__dbg", ast::SymbolKind::Unbound);
@@ -95,7 +95,7 @@ impl<'a, 's> Instrument<'a, 's> {
         if !r.is_valid() {
             return None;
         }
-        self.symbols.get(r.inner_index() as usize).map(|s| s.original_name.slice().to_vec())
+        self.symbols.get(r.inner_index() as usize).map(|s| s.original_name.to_vec())
     }
 
     fn push_name(&self, r: Ref, out: &mut Vec<Vec<u8>>) {
@@ -231,12 +231,12 @@ impl<'a, 's> Instrument<'a, 's> {
             E::Call {
                 target: self.ident(self.eval),
                 args: ast::ExprNodeList::from_slice(&[self.ident(self.arg)]),
-                is_direct_eval: true,
+                kind: E::CallKind::DirectEval,
                 ..Default::default()
             },
             Loc::EMPTY,
         );
-        let body = G::FnBody::init_return_expr(self.arena, call).expect("OOM");
+        let body = G::FnBody::init_return_expr(self.arena, call);
         let args = self.arena.alloc_slice_fill_with(1, |_| G::Arg {
             binding: ast::Binding::alloc(self.arena, b::Identifier { r#ref: self.arg }, Loc::EMPTY),
             ..Default::default()
@@ -560,7 +560,7 @@ impl<'a, 's> Instrument<'a, 's> {
             }
             Data::ETemplate(e) => {
                 if let Some(t) = e.tag {
-                    self.expr(t);
+                    self.expr(t.expr);
                 }
                 for part in e.parts() {
                     self.expr(part.value);

@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Stefan Kopco <hey@oddcelot.dev>
+Date: Sun, 20 Dec 2026 11:32:58 +0100
+Subject: [PATCH] bundler: hash an in-memory build with an outdir as a written
+ one on wasm
+
+Bun.build writes when it has an outdir, so a .map file leaves its
+sourcesContent out until it is written, and the chunk hashes cover
+the contents as they are on disk. The playground builds in memory:
+omit them as well and put them back in the in-memory .map output.
+---
+ src/bundler/LinkerContext.rs                    | 17 ++++++++++++++++-
+ .../linker_context/generateChunksInParallel.rs  |  6 ++++++
+ 2 files changed, 22 insertions(+), 1 deletion(-)
+
+diff --git a/src/bundler/LinkerContext.rs b/src/bundler/LinkerContext.rs
+index 54170591e..bb8a3a9e7 100644
+--- a/src/bundler/LinkerContext.rs
++++ b/src/bundler/LinkerContext.rs
+@@ -946,6 +946,21 @@ impl<'l, 'a> LinkerContext<'l, 'a> {
+             && self.dev_server.is_none()
+     }
+ 
++    /// Whether a `.map` file leaves `sourcesContent` to be added when it is written: so the hashes cover the
++    /// contents as they are on disk.
++    pub(crate) fn omits_source_map_contents(&self) -> bool {
++        // wasm-experiment: an in-memory build with an outdir is hashed as if written there (as `Bun.build` writes
++        // it); `generate_chunks_in_parallel` puts the contents back.
++        #[cfg(target_family = "wasm")]
++        if !self.bundle.transpiler().options.output_dir.is_empty()
++            && !self.options.compile_mode.is_executable()
++            && self.dev_server.is_none()
++        {
++            return true;
++        }
++        self.writes_to_disk()
++    }
++
+     pub(crate) fn data_for_source_map(&self, index: crate::IndexInt) -> DataForSourceMap<'_> {
+         let quoted_contents = self.graph.files.items_quoted_source_contents();
+         DataForSourceMap {
+@@ -986,7 +1001,7 @@ impl<'l, 'a> LinkerContext<'l, 'a> {
+         results.generate_source_map(
+             &|source_index| self.data_for_source_map(source_index),
+             SourceMapOptions {
+-                omit_contents: self.writes_to_disk() && !is_in_html && has_map_file,
++                omit_contents: self.omits_source_map_contents() && !is_in_html && has_map_file,
+                 chunk_abs_dir: &chunk_abs_dir,
+                 sources_are_urls: self.options.full_source_maps,
+                 debug_id: output.debug_id(chunk),
+diff --git a/src/bundler/linker_context/generateChunksInParallel.rs b/src/bundler/linker_context/generateChunksInParallel.rs
+index 8907bc105..fc962edff 100644
+--- a/src/bundler/linker_context/generateChunksInParallel.rs
++++ b/src/bundler/linker_context/generateChunksInParallel.rs
+@@ -848,6 +848,12 @@ pub(crate) fn generate_chunks_in_parallel<'a>(
+ 
+             let link = SidecarLink::new(public_path, &chunk.final_rel_path);
+             if let Some(output_source_map) = output.finish_code(c, chunk, &mut code_result, &link) {
++                // wasm-experiment: see `LinkerContext::omits_source_map_contents`.
++                #[cfg(target_family = "wasm")]
++                let output_source_map = match output.source_map.omitted_contents.is_empty() {
++                    true => output_source_map,
++                    false => output.source_map_with_contents(c, &output_source_map).done(),
++                };
+                 sourcemap_output_file = Some(options::OutputFile::init(options::OutputFileInit {
+                     data: options::OutputFileData::Buffer {
+                         data: output_source_map,

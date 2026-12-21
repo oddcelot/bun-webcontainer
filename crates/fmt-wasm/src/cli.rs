@@ -29,6 +29,9 @@ impl Engine for NoEngine {
     fn work_off(&self, _work: &dyn Work, _meanwhile: &mut dyn FnMut()) -> Result<(), Vec<u8>> {
         Err(NO_JAVASCRIPT.to_vec())
     }
+    fn realms_that_fit(&self) -> usize {
+        0
+    }
     fn busy(&self) -> usize {
         0
     }
@@ -48,7 +51,7 @@ fn bunfig_defaults() -> Result<Option<Options>, Vec<u8>> {
         return Err(b"bunfig.toml: invalid TOML".to_vec());
     };
     match bun_lint_driver::bunfig::format(&file) {
-        Ok(section) => Ok(section.map(|it| it.from_bunfig_at(b"bunfig.toml", false))),
+        Ok(section) => Ok(section.map(|it| it.from_bunfig_at(b"bunfig.toml", bun_lint_driver::bunfig::BunfigOrigin::Lookup))),
         Err(error) => Err([&b"bunfig.toml: "[..], &error.message].concat()),
     }
 }
@@ -76,6 +79,9 @@ pub fn run(args: &[&[u8]], colors: bool) -> Outcome {
     let run_script = |_: &Script| -> Result<Vec<u8>, Vec<u8>> { Err(NO_JAVASCRIPT.to_vec()) };
     let run_git = |_: &git::Command| -> Result<git::Finished, git::NotRun> { Err(git::NotRun::NotFound) };
     let stream = Stream { is_tty: false, colors };
+    // The start of a long report; the rest comes back in `Outcome::stdout`.
+    let early = std::sync::Mutex::new(Vec::new());
+    let print_early = |bytes: &[u8]| early.lock().unwrap().extend_from_slice(bytes);
     let environment = Environment {
         cwd: b"/".to_vec(),
         stdout: stream,
@@ -84,6 +90,7 @@ pub fn run(args: &[&[u8]], colors: bool) -> Outcome {
         is_ai_agent: false,
         is_github_action: false,
         libs: bun_sema_driver::Libs::Directory(b"/"),
+        print_early: &print_early,
         run_script: &run_script,
         run_git: &run_git,
         command_line: &[],
@@ -91,5 +98,11 @@ pub fn run(args: &[&[u8]], colors: bool) -> Outcome {
         version: bun_core::Global::package_json_version.as_bytes(),
         memory: 0,
     };
-    bun_lint_driver::fmt::run(&options, &environment)
+    let mut outcome = bun_lint_driver::fmt::run(&options, &environment);
+    let mut stdout = early.into_inner().unwrap();
+    if !stdout.is_empty() {
+        stdout.extend_from_slice(&outcome.stdout);
+        outcome.stdout = stdout;
+    }
+    outcome
 }

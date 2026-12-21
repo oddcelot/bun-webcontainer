@@ -49,8 +49,10 @@ tasks:
     # native bun on a local S3 (scripts/s3-signing.ts; scripts/s3.ts is the browser run), and where the preview's scripts go
     # in a page that is still streaming (src/previewInject.test.ts), and which saves Watch leaves to a program that watches
     # the files itself (src/watched.test.ts), and that the hosting files name wrangler.jsonc's hosts
-    # (scripts/hosting-check.ts).
-    script: 'bun scripts/inspect-corpus/diff.ts && bun scripts/data-apis/jsonl.ts && bun scripts/data-apis/xml-stringify.ts && bun scripts/requests.ts && bun scripts/request-fields.ts && bun scripts/vfs-mirror.ts && bun scripts/test-results.ts && bun scripts/persist-skip.ts && bun scripts/runner-stop.ts && bun scripts/remote-snapshots.ts && bun scripts/change-origin.ts && bun scripts/request-headers.ts && bun scripts/install-prune.ts && bun scripts/native-only.ts && bun scripts/patches-unit.ts && bun scripts/packument-cache.ts && bun scripts/project-config.ts && bun scripts/hash-compat.ts && bun scripts/workspaces-unit.ts && bun scripts/async-await.ts && bun scripts/s3-signing.ts && bun src/previewInject.test.ts && bun src/watched.test.ts && bun scripts/hosting-check.ts'
+    # (scripts/hosting-check.ts), and when `bun lint`/`fmt`/`check`/`compile` run the project's script of that name
+    # instead, against native bun (scripts/former-scripts.ts), and the worker's polyfills of JavaScriptCore builtins
+    # against native bun's (scripts/builtins.ts).
+    script: 'bun scripts/inspect-corpus/diff.ts && bun scripts/data-apis/jsonl.ts && bun scripts/data-apis/xml-stringify.ts && bun scripts/requests.ts && bun scripts/request-fields.ts && bun scripts/vfs-mirror.ts && bun scripts/test-results.ts && bun scripts/persist-skip.ts && bun scripts/runner-stop.ts && bun scripts/remote-snapshots.ts && bun scripts/change-origin.ts && bun scripts/request-headers.ts && bun scripts/install-prune.ts && bun scripts/native-only.ts && bun scripts/patches-unit.ts && bun scripts/packument-cache.ts && bun scripts/project-config.ts && bun scripts/hash-compat.ts && bun scripts/workspaces-unit.ts && bun scripts/async-await.ts && bun scripts/s3-signing.ts && bun scripts/cookie-compat.ts && bun src/previewInject.test.ts && bun src/watched.test.ts && bun scripts/hosting-check.ts && bun scripts/former-scripts.ts && bun scripts/builtins.ts'
     toolchains: ['bun']
     inputs:
       - 'scripts/inspect-corpus/**/*'
@@ -59,10 +61,15 @@ tasks:
       - 'src/watched.ts'
       - 'src/watched.test.ts'
       - 'scripts/hosting-check.ts'
+      - 'scripts/former-scripts.ts'
+      - 'src/scripts.ts'
+      - 'src/worker/processes.ts'
       - 'hosting/**/*'
       - 'wrangler.jsonc'
       - 'scripts/hash-compat.ts'
       - 'src/worker/hash.ts'
+      - 'scripts/builtins.ts'
+      - 'src/worker/builtins.ts'
       - 'scripts/data-apis/**/*'
       - 'src/worker/jsonl.ts'
       - 'src/worker/xml.ts'
@@ -110,6 +117,28 @@ tasks:
       - 'scripts/async-await.ts'
       - 'src/asyncAwait.ts'
       - 'src/worker/node/asyncHooks.ts'
+  copy-wasm:
+    # The crates' .wasm (each built by its own task, so no cargo run builds two) copied into public/, where the dev
+    # server serves them (scripts/copy-wasm.ts; it rewrites only what changed). The headless tasks that start Vite depend
+    # on it, so they test the crates as they are now, not whatever public/ held.
+    command: 'bun scripts/copy-wasm.ts'
+    toolchains: ['bun']
+    deps:
+      - 'semver-wasm:build'
+      - 'compress-wasm:build'
+      - 'transpile-wasm:build'
+      - 'bundle-wasm:build'
+      - 'resolve-wasm:build'
+      - 'fmt-wasm:build'
+      - 'check-wasm:build'
+      - 'lint-wasm:build'
+      - 'tsrs-ls-wasm:build'
+      - 'git-wasm:build'
+      - 'shell-wasm:build'
+      - 'htmlrewriter-wasm:build'
+      - 'crypto-wasm:build'
+    options:
+      cache: false
   test-git:
     # The WASI host over the VFS (src/git/wasi.ts): its edge cases, then crates/git-wasm's git.wasm committing into a
     # VFS whose .git native git then checks (fsck, log, status); the git worker's copy of the project (mirror.ts) staying
@@ -123,7 +152,8 @@ tasks:
       - '/crates/git-wasm/target/wasm32-wasip1/release/git.wasm'
   test-lockfile:
     # The bun.lock an install writes without one (src/lockfileWrite.ts) against native `bun install --lockfile-only` on
-    # scripts/lockfile-write/*, then `bun install --frozen-lockfile` on it, then an update after package.json changes.
+    # scripts/lockfile-write/*, then `bun install --frozen-lockfile` on it, then an update after package.json changes; with
+    # native Bun's warnings (deprecated versions, packageExtensions), packageExtensions and bunfig.toml's minimumReleaseAge.
     # Fetches from registry.npmjs.org, so it isn't part of `test`; npm's latest versions move, so it isn't cached.
     script: 'bun scripts/lockfile-write.ts'
     toolchains: ['bun']
@@ -145,6 +175,8 @@ tasks:
     # (scripts/check-examples.ts). Before moving the submodule to a new commit, and after a Bun upgrade.
     command: 'bun scripts/check-examples.ts'
     toolchains: ['bun']
+    deps:
+      - 'copy-wasm'
     options:
       cache: false
       # The three share port 5199 and the examples' installs.
@@ -162,6 +194,8 @@ tasks:
     # the VM's Bun, and a server's preview answers through the playground's preview path. Needs the image (vm-image).
     command: 'bun scripts/check-vm.ts'
     toolchains: ['bun']
+    deps:
+      - 'copy-wasm'
     options:
       cache: false
   check-examples-split:
@@ -169,6 +203,8 @@ tasks:
     # what crosses from the editor's origin to the content origin (BroadcastChannel, shared memory, relayed ports).
     command: 'bun scripts/check-examples.ts --split'
     toolchains: ['bun']
+    deps:
+      - 'copy-wasm'
     options:
       cache: false
       mutex: 'check-examples'
@@ -177,6 +213,8 @@ tasks:
     # the dev server doesn't have.
     command: 'bun scripts/check-examples.ts --preview'
     toolchains: ['bun']
+    deps:
+      - 'copy-wasm'
     options:
       cache: false
       mutex: 'check-examples'
@@ -187,6 +225,8 @@ tasks:
     # Needs Chrome, so it isn't part of `test`.
     script: 'bun scripts/processes.ts && bun scripts/processes.ts --no-native --isolated && bun scripts/processes.ts --no-native --content-origin --isolated'
     toolchains: ['bun']
+    deps:
+      - 'copy-wasm'
     options:
       cache: false
   test-tty:
@@ -196,6 +236,8 @@ tasks:
     # Needs Chrome and the network, so it isn't part of `test`.
     command: 'bun scripts/tty.ts'
     toolchains: ['bun']
+    deps:
+      - 'copy-wasm'
     options:
       cache: false
   test-worker-card:
@@ -212,6 +254,8 @@ tasks:
     # so it isn't part of `test`.
     command: 'bun scripts/vm.ts'
     toolchains: ['bun']
+    deps:
+      - 'copy-wasm'
     options:
       cache: false
   test-bun-apis:
@@ -219,6 +263,8 @@ tasks:
     # headless Chrome and must print what native Bun prints for it. Needs Chrome, so it isn't part of `test`.
     command: 'bun scripts/bun-apis.ts'
     toolchains: ['bun']
+    deps:
+      - 'copy-wasm'
     options:
       cache: false
   test-node-test-run:
@@ -227,6 +273,8 @@ tasks:
     # tests' results and run()'s events). Needs Chrome, so it isn't part of `test`.
     command: 'bun scripts/node-test-run.ts'
     toolchains: ['bun']
+    deps:
+      - 'copy-wasm'
     options:
       cache: false
   test-build-plugins:
@@ -234,6 +282,8 @@ tasks:
     # headless Chrome and must print what native Bun prints, but for `.defer()`. Needs Chrome, so it isn't part of `test`.
     command: 'bun scripts/build-plugins.ts'
     toolchains: ['bun']
+    deps:
+      - 'copy-wasm'
     options:
       cache: false
   test-node-apis:
@@ -242,6 +292,8 @@ tasks:
     # Bun prints. Needs Chrome, so it isn't part of `test`.
     command: 'bun scripts/node-apis.ts'
     toolchains: ['bun']
+    deps:
+      - 'copy-wasm'
     options:
       cache: false
   test-als:
@@ -250,6 +302,8 @@ tasks:
     # Needs Chrome and the network, so it isn't part of `test`.
     command: 'bun scripts/als.ts'
     toolchains: ['bun']
+    deps:
+      - 'copy-wasm'
     options:
       cache: false
   test-htmlrewriter:
@@ -258,7 +312,7 @@ tasks:
     command: 'bun scripts/htmlrewriter.ts'
     toolchains: ['bun']
     deps:
-      - 'htmlrewriter-wasm:build'
+      - 'copy-wasm'
     inputs:
       - 'scripts/htmlrewriter.ts'
       - 'src/worker/htmlRewriter*.ts'
@@ -273,6 +327,8 @@ tasks:
     # for scripts/sqlite/main.ts. Needs Chrome, so it isn't part of `test`.
     script: 'bun scripts/sqlite.ts'
     toolchains: ['bun']
+    deps:
+      - 'copy-wasm'
     options:
       cache: false
   test-sql:
@@ -281,15 +337,20 @@ tasks:
     # with Docker); a database kept across three runs, and PGlite not fetched at boot. Needs Chrome, so it isn't part of `test`.
     script: 'bun scripts/sql.ts'
     toolchains: ['bun']
+    deps:
+      - 'copy-wasm'
     options:
       cache: false
   test-bun-test:
     # `bun:test` end to end (scripts/bun-test.ts): the files of fixtures/bun-test run through the console's `bun test`
     # in headless Chrome, and its summary, failures and snapshot files are compared with native `bun test`'s for the
-    # same files; then fixtures/bun-test-coverage with `--coverage`, whose table and lcov.info must be native's too.
-    # Needs Chrome, so it isn't part of `test`.
+    # same files; then fixtures/bun-test-coverage with `--coverage`, whose table and lcov.info must be native's too, and
+    # fixtures/bun-test-dom (jsdom and happy-dom, installed first on both sides). Needs Chrome and the npm registry, so
+    # it isn't part of `test`.
     command: 'bun scripts/bun-test.ts'
     toolchains: ['bun']
+    deps:
+      - 'copy-wasm'
     options:
       cache: false
   test-crypto:
@@ -299,7 +360,7 @@ tasks:
     command: 'bun scripts/crypto.ts'
     toolchains: ['bun']
     deps:
-      - 'crypto-wasm:build'
+      - 'copy-wasm'
     options:
       cache: false
   test-elysia:
@@ -308,6 +369,8 @@ tasks:
     # and each case must print what native Bun prints. Needs Chrome and the npm registry, so it isn't part of `test`.
     command: 'bun scripts/elysia.ts'
     toolchains: ['bun']
+    deps:
+      - 'copy-wasm'
     options:
       cache: false
   test-solid-start:
@@ -316,6 +379,8 @@ tasks:
     # come back with what it was sent. Needs Chrome and the npm registry, so it isn't part of `test`.
     command: 'bun scripts/solid-start.ts'
     toolchains: ['bun']
+    deps:
+      - 'copy-wasm'
     options:
       cache: false
   test-napi-wasm:
@@ -324,6 +389,8 @@ tasks:
     # editor's origin and on a content origin. Needs Chrome and the npm registry, so it isn't part of `test`.
     script: 'bun scripts/napi-wasm.ts && bun scripts/napi-wasm.ts --content-origin'
     toolchains: ['bun']
+    deps:
+      - 'copy-wasm'
     options:
       cache: false
   test-check-cli:
@@ -332,14 +399,29 @@ tasks:
     # (src/runState.ts). Needs Chrome and the npm registry, so it isn't part of `test`.
     command: 'bun scripts/check-cli.ts'
     toolchains: ['bun', 'node']
+    deps:
+      - 'copy-wasm'
+    options:
+      cache: false
+  test-lint-console:
+    # `bun lint` typed into the embed's console in headless Chrome (scripts/lint-console.ts): reports, configs, --fix,
+    # --help and a package.json "lint" script against native `bun lint` on the same files. Needs Chrome, so it isn't
+    # part of `test`.
+    command: 'bun scripts/lint-console.ts'
+    toolchains: ['bun']
+    deps:
+      - 'copy-wasm'
     options:
       cache: false
   test-devtools-dock:
     # The dock under the preview and its Devtools tab (scripts/devtools-dock.ts): the console alone, the Debug tab at a
     # pause, a failed run's console; Solid's devtools in the dock for solid-start-devtools and solid-ssr-dashboard, their
-    # keys, one toolbar per preview tab, and the embed. Needs Chrome and the npm registry, so it isn't part of `test`.
+    # keys, one toolbar per preview tab, and the embed; Vue's in vue-demo; Nuxt DevTools 4 and 3 in the embed
+    # (examples/nuxt-demo, and it on Nuxt 4.6.4). Needs Chrome and the npm registry, so it isn't part of `test`.
     command: 'bun scripts/devtools-dock.ts'
     toolchains: ['bun']
+    deps:
+      - 'copy-wasm'
     options:
       cache: false
   test-compress:
@@ -349,7 +431,7 @@ tasks:
     command: 'bun scripts/compress.ts'
     toolchains: ['bun']
     deps:
-      - 'compress-wasm:build'
+      - 'copy-wasm'
     options:
       cache: false
   test-stdin:
@@ -358,6 +440,8 @@ tasks:
     # runs on an isolated embedder and throws on one that isn't. Needs Chrome, so it isn't part of `test`.
     script: 'bun scripts/stdin.ts && bun scripts/stdin.ts --no-native --isolated'
     toolchains: ['bun']
+    deps:
+      - 'copy-wasm'
     options:
       cache: false
   test-workspaces:
@@ -366,15 +450,22 @@ tasks:
     # native's. Needs Chrome and registry.npmjs.org, so it isn't part of `test`.
     command: 'bun scripts/workspaces.ts'
     toolchains: ['bun']
+    deps:
+      - 'copy-wasm'
     options:
       cache: false
   test-install-sources:
     # `bun install` beyond the registry end to end (scripts/install-sources.ts): `file:` folders and tarballs, `link:`, a
     # GitHub dependency, patchedDependencies and lifecycle scripts install in the embed in headless Chrome; the scripts'
-    # output, the program's, bun.lock, `bun pm untrusted`/`trust` and `bun patch --commit` match native Bun's. Needs
-    # Chrome, registry.npmjs.org and codeload.github.com, so it isn't part of `test`.
+    # output, the program's, bun.lock, `bun pm untrusted`/`trust` and `bun patch --commit` match native Bun's; then a
+    # project with packageExtensions, a deprecated version and minimumReleaseAge gives Bun's warnings and bun.lock. Needs
+    # Chrome, registry.npmjs.org and codeload.github.com, so it isn't part of `test`. The node toolchain: the trusted
+    # dependency's postinstall runs `node` in a temp dir, outside this repo's .prototools; PROTO_NODE_VERSION keeps proto's
+    # shim on the pinned node there instead of the global default (if that isn't installed, the native install fails).
     command: 'bun scripts/install-sources.ts'
-    toolchains: ['bun']
+    toolchains: ['bun', 'node']
+    deps:
+      - 'copy-wasm'
     options:
       cache: false
   test-esm-require:
@@ -382,6 +473,8 @@ tasks:
     # in the embed in headless Chrome, against native Bun's output. Needs Chrome, so it isn't part of `test`.
     script: 'bun scripts/esm-require.ts'
     toolchains: ['bun']
+    deps:
+      - 'copy-wasm'
     options:
       cache: false
   test-errors:
@@ -390,6 +483,8 @@ tasks:
     # output for the same files. Needs Chrome, so it isn't part of `test`.
     command: 'bun scripts/errors.ts'
     toolchains: ['bun']
+    deps:
+      - 'copy-wasm'
     options:
       cache: false
   test-serve:
@@ -399,6 +494,8 @@ tasks:
     # and to a node:http server's "upgrade" with `ws`. Needs Chrome.
     command: 'bun scripts/serve.ts'
     toolchains: ['bun']
+    deps:
+      - 'copy-wasm'
     options:
       cache: false
   test-cookies:
@@ -407,6 +504,8 @@ tasks:
     # (same site, and embedded on another site, where only the server's cookies can work). Needs Chrome.
     script: 'bun scripts/cookies.ts && bun scripts/cookies.ts --content-origin && bun scripts/cookies.ts --content-origin --third-party'
     toolchains: ['bun']
+    deps:
+      - 'copy-wasm'
     options:
       cache: false
   fmt-examples:
@@ -433,6 +532,7 @@ tasks:
       - 'resolve-wasm:build'
       - 'fmt-wasm:build'
       - 'check-wasm:build'
+      - 'lint-wasm:build'
       - 'tsrs-ls-wasm:build'
       - 'git-wasm:build'
       - 'shell-wasm:build'
@@ -466,6 +566,7 @@ tasks:
       - 'resolve-wasm:build'
       - 'fmt-wasm:build'
       - 'check-wasm:build'
+      - 'lint-wasm:build'
       - 'tsrs-ls-wasm:build'
       - 'git-wasm:build'
       - 'shell-wasm:build'
@@ -499,6 +600,7 @@ tasks:
       - 'resolve-wasm:build'
       - 'fmt-wasm:build'
       - 'check-wasm:build'
+      - 'lint-wasm:build'
       - 'tsrs-ls-wasm:build'
       - 'git-wasm:build'
       - 'shell-wasm:build'
@@ -543,6 +645,7 @@ tasks:
       - 'resolve-wasm:build'
       - 'fmt-wasm:build'
       - 'check-wasm:build'
+      - 'lint-wasm:build'
       - 'tsrs-ls-wasm:build'
       - 'git-wasm:build'
       - 'shell-wasm:build'

@@ -148,15 +148,41 @@ async function nodeFetch(url: Any, init?: Any): Promise<Any> {
   const body = init?.body;
   if (body && typeof body === "object" && !body[Symbol.asyncIterator] && isNodeStream(body))
     init = { ...init, body: (Readable as Any).toWeb(body instanceof Readable ? body : readableFromOldStyleStream(body)), duplex: "half" };
-  const response: Any = await bunFetch(url, init);
+  let response: Any;
+  try {
+    response = await bunFetch(url, init);
+  } catch (error) {
+    throw toNodeFetchError(error, url);
+  }
   Object.setPrototypeOf(response, NodeFetchResponse.prototype);
   if (Object.hasOwn(response, "headers")) Object.setPrototypeOf(response.headers, NodeFetchHeaders.prototype);
   response[kFetched] = true;
   return response;
 }
+/** Bun 1.5's `toNodeFetchError`: a request that failed rejects with a FetchError (`request to … failed, reason: …`), an
+ *  abort with node-fetch's AbortError; a bad argument stays as it is. The browser's own network failure ("Failed to
+ *  fetch") has no errno, so it is taken by its message. */
+function toNodeFetchError(error: Any, url: Any): unknown {
+  if (error instanceof DOMException) return error.name === "AbortError" ? new FetchAbortError(error.message) : error;
+  if (!(error instanceof TypeError)) return error;
+  const e = error as Any;
+  const browserFailure = /^(Failed to fetch|NetworkError|Load failed)/.test(error.message);
+  if (typeof e.errno !== "number" && !browserFailure && e.code !== "UnexpectedRedirect" && e.code !== "TooManyRedirects") return error;
+  const path = e.path ?? (url instanceof Request ? url.url : String(url));
+  const message = `request to ${path} failed, reason: ${error.message}`;
+  switch (e.code) {
+    case "UnexpectedRedirect":
+      return new FetchError(`uri requested responds with a redirect, redirect mode is set to error: ${path}`, "no-redirect");
+    case "TooManyRedirects":
+      return new FetchError(`maximum redirect reached at: ${path}`, "max-redirect");
+  }
+  return new FetchError(message, "system", browserFailure ? undefined : e);
+}
 class FetchAbortError extends DOMException {
-  constructor(message?: string) {
+  type: string;
+  constructor(message?: string, type = "aborted") {
     super(message, "AbortError");
+    this.type = type;
   }
 }
 class FetchBaseError extends Error {
@@ -165,12 +191,27 @@ class FetchBaseError extends Error {
     super(message);
     this.type = type;
   }
+  get name() {
+    return this.constructor.name;
+  }
+  // In node-fetch v2 `name` is a writable data property.
+  set name(value) {
+    Object.defineProperty(this, "name", { value, writable: true, enumerable: true, configurable: true });
+  }
+  get [Symbol.toStringTag]() {
+    return this.constructor.name;
+  }
 }
 class FetchError extends FetchBaseError {
-  code?: string;
-  constructor(message: string, type: string, systemError?: { code?: string }) {
+  declare code?: string;
+  declare errno?: string;
+  declare erroredSysCall?: string;
+  constructor(message: string, type: string, systemError?: { code?: string; syscall?: string }) {
     super(message, type);
-    this.code = systemError?.code;
+    if (systemError) {
+      this.code = this.errno = systemError.code;
+      this.erroredSysCall = systemError.syscall;
+    }
   }
 }
 const blobFromSync = (path: string, options?: object) => (globalThis as Any).Bun.file(path, options);
@@ -246,6 +287,41 @@ class BodyReadable extends (Readable as Any) {
     this.#consume();
     return this.#response.text();
   }
+  async bytes() {
+    this.#consume();
+    return new Uint8Array(await this.#response.arrayBuffer());
+  }
+  /** undici's `dump()`: reads the rest of the body (up to `limit`, 128 KiB) and drops it, so the connection can be reused. */
+  async dump(opts?: { limit?: number; signal?: AbortSignal | null }) {
+    const signal = opts?.signal;
+    if (signal != null && (typeof signal !== "object" || !("aborted" in signal))) throw new InvalidArgumentError("signal must be an AbortSignal");
+    const limit = Number.isFinite(opts?.limit) ? opts!.limit! : 128 * 1024;
+    signal?.throwIfAborted();
+    this.#bodyUsed = true;
+    const self = this as Any;
+    if (self.closed || self.destroyed) return null;
+    let resolve!: (v: null) => void;
+    let reject!: (e: unknown) => void;
+    const promise = new Promise<null>((y, n) => ((resolve = y), (reject = n)));
+    const aborted = () => new UndiciAbortError("The operation was aborted");
+    if (Number(this.#response.headers.get("content-length")) > limit) self.destroy(aborted());
+    const onAbort = () => self.destroy(signal!.reason ?? aborted());
+    signal?.addEventListener("abort", onAbort);
+    let bytesRead = 0;
+    self
+      .on("close", () => {
+        signal?.removeEventListener("abort", onAbort);
+        if (signal?.aborted) reject(signal.reason ?? aborted());
+        else resolve(null);
+      })
+      .on("error", () => {})
+      .on("data", (chunk: Uint8Array) => {
+        bytesRead += chunk.length;
+        if (bytesRead >= limit) self.destroy();
+      })
+      .resume();
+    return await promise;
+  }
 }
 
 async function request(url: Any, options: Any = { method: "GET", signal: null, headers: null, query: null, reset: false, throwOnError: false, body: null }) {
@@ -278,7 +354,16 @@ class Client extends Dispatcher {
 }
 class DispatcherBase extends EventEmitter {}
 class ProxyAgent extends DispatcherBase {}
-class EnvHttpProxyAgent extends DispatcherBase {}
+class EnvHttpProxyAgent extends DispatcherBase {
+  // As in Bun: `fetch` ignores `dispatcher`, so no interceptor runs; only this class has `compose()`.
+  compose() {
+    return this;
+  }
+}
+/** Bun's `fetch` decodes the body: the interceptor `interceptors.decompress()` gives has nothing to wrap. */
+function decompressInterceptor(_dispatch: unknown): never {
+  return notImplemented();
+}
 class RetryAgent extends Dispatcher {}
 class RetryHandler {}
 class DecoratorHandler {}
@@ -306,7 +391,10 @@ class BodyTimeoutError extends UndiciError {}
 class RequestContentLengthMismatchError extends UndiciError {}
 class ConnectTimeoutError extends UndiciError {}
 class ResponseStatusCodeError extends UndiciError {}
-class InvalidArgumentError extends UndiciError {}
+class InvalidArgumentError extends UndiciError {
+  name = "InvalidArgumentError";
+  code = "UND_ERR_INVALID_ARG";
+}
 class InvalidReturnValueError extends UndiciError {}
 class RequestAbortedError extends UndiciAbortError {}
 class ClientDestroyedError extends UndiciError {}
@@ -371,7 +459,7 @@ const undici: Any = {
   getGlobalDispatcher: () => (globalDispatcher ??= new Dispatcher()),
   getGlobalOrigin: () => {},
   getSetCookies: notImplemented,
-  interceptors: { redirect: () => {}, retry: () => {}, dump: () => {} },
+  interceptors: { redirect: () => {}, retry: () => {}, dump: () => {}, decompress: () => decompressInterceptor },
   MessageEvent: globalThis.MessageEvent,
   MockAgent,
   MockClient,

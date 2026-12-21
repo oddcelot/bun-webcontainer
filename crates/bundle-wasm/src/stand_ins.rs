@@ -10,11 +10,6 @@ use bun_bundler::bake_types::Graph;
 // ── bake dev server (DevServerHandle::Bake): only reachable with `dev_server` set ──
 
 #[unsafe(no_mangle)]
-pub fn __bun_dispatch__DevServerHandle__Bake__current_bundle_start_data(_owner: *mut ()) -> *mut () {
-    unreachable!("no dev server in the browser bundler")
-}
-
-#[unsafe(no_mangle)]
 pub fn __bun_dispatch__DevServerHandle__Bake__handle_parse_task_failure(
     _owner: *mut (),
     _err: bun_bundler::Error,
@@ -35,7 +30,8 @@ pub fn __bun_dispatch__DevServerHandle__Bake__asset_hash(_owner: *mut (), _abs_p
 pub fn __bun_dispatch__DevServerHandle__Bake__finalize_bundle(
     _owner: *mut (),
     _bv2: *mut BundleV2<'_>,
-    _result: *mut bun_bundler::bundle_v2::DevServerOutput<'_>,
+    _result: bun_bundler::bundle_v2::DevServerOutput<'_, '_>,
+    _had_sent_hmr_event: &mut bool,
 ) -> Result<(), bun_bundler::Error> {
     unreachable!("no dev server in the browser bundler")
 }
@@ -69,87 +65,16 @@ pub fn __bun_dispatch__DevServerHandle__Bake__track_resolution_failure(
     unreachable!("no dev server in the browser bundler")
 }
 
-// ── hot reloading / macros (JSC); plugins: plugins.rs ──
+// ── uSockets and WebKit's URL parser: neither is linked ──
 
+/// The wasm event loop (`MiniEventLoop::tick_once`) never ticks a uSockets loop.
 #[unsafe(no_mangle)]
-pub fn __bun_jsc_enable_hot_module_reloading_for_bundler(_bv2: NonNull<BundleV2<'static>>) {
-    unreachable!("no --watch in the browser bundler")
-}
+extern "C" fn us_loop_run_bun_tick(_loop: *mut core::ffi::c_void, _timeout: *const core::ffi::c_void, _now_ns: u64) {}
 
+/// No text is a file URL here: the caller goes on as behind one that doesn't parse (bun_bundler/native_test_shims.rs).
 #[unsafe(no_mangle)]
-pub fn __bun_macro_context_deinit(_data: *mut core::ffi::c_void) {}
-
-// ── JSC bytecode: `--bytecode` / `--compile` only ──
-
-// Opaque in bun_bundler (pub(crate)); the symbols only pass pointers to them.
-pub enum EncoderStringTable {}
-pub enum BytecodeLinkEncoder {}
-use core::ptr::NonNull;
-
-#[unsafe(no_mangle)]
-pub fn __bun_jsc_generate_cached_bytecode(
-    _format: bun_bundler::options_impl::Format,
-    _source: &[u8],
-    _url: &bun_core::String,
-    _depth: u32,
-    _optimize: bool,
-    _external_strings: Option<NonNull<EncoderStringTable>>,
-) -> Option<Box<[u8]>> {
-    None
-}
-
-#[unsafe(no_mangle)]
-pub fn __bun_jsc_host_builtins() -> &'static [u8] {
-    &[]
-}
-
-#[unsafe(no_mangle)]
-pub fn __bun_jsc_generate_internal_module_bytecode(
-    _id: u32,
-    _depth: u32,
-    _external_strings: Option<NonNull<EncoderStringTable>>,
-) -> Option<Box<[u8]>> {
-    None
-}
-
-#[unsafe(no_mangle)]
-pub fn __bun_jsc_generate_internal_module_bytecode_from_source(
-    _source: &[u8],
-    _name: &[u8],
-    _url: &[u8],
-    _source_stamp: u32,
-    _depth: u32,
-    _external_strings: Option<NonNull<EncoderStringTable>>,
-) -> Option<Box<[u8]>> {
-    None
-}
-
-#[unsafe(no_mangle)]
-pub fn __bun_jsc_encoder_string_table_new() -> NonNull<EncoderStringTable> {
-    unreachable!("bytecode is not supported in the browser bundler")
-}
-
-#[unsafe(no_mangle)]
-pub fn __bun_jsc_encoder_string_table_take(_table: NonNull<EncoderStringTable>, _hot: &[u64]) -> Box<[u8]> {
-    unreachable!("bytecode is not supported in the browser bundler")
-}
-
-#[unsafe(no_mangle)]
-pub fn __bun_jsc_bytecode_link_encoder_destroy(_encoder: NonNull<BytecodeLinkEncoder>) {
-    unreachable!("bytecode is not supported in the browser bundler")
-}
-
-#[unsafe(no_mangle)]
-pub fn __bun_jsc_bytecode_link_encoder_finish(
-    _encoder: NonNull<BytecodeLinkEncoder>,
-    _module_count: usize,
-) -> Option<bun_bundler::bytecode_order::LinkedPayload> {
-    unreachable!("bytecode is not supported in the browser bundler")
-}
-
-#[unsafe(no_mangle)]
-pub fn __bun_jsc_wtf_string_hash(_wtf8: &[u8]) -> u32 {
-    unreachable!("bytecode is not supported in the browser bundler")
+extern "C" fn URL__pathFromFileURL(_url: &bun_core::String) -> bun_core::String {
+    bun_core::String::DEAD
 }
 
 // ── highway kernels ──
@@ -257,53 +182,6 @@ unsafe extern "C" fn highway_xxhash64_digest(state: *const u8) -> u64 {
     h ^ (h >> 32)
 }
 
-#[unsafe(no_mangle)]
-pub fn __bun_jsc_bytecode_link_encoder_new(
-    _external_strings: NonNull<EncoderStringTable>,
-    _hot: &[u64],
-    _known: &[u64],
-    _evaluated: &[u64],
-    _not_evaluated: &[u64],
-) -> NonNull<BytecodeLinkEncoder> {
-    unreachable!("bytecode is not supported in the browser bundler")
-}
-
-#[unsafe(no_mangle)]
-pub fn __bun_jsc_bytecode_link_encoder_add_module(
-    _encoder: NonNull<BytecodeLinkEncoder>,
-    _format: bun_bundler::options_impl::Format,
-    _source: &[u8],
-    _url: &bun_core::String,
-    _depth: u32,
-    _optimize: bool,
-    _names: &bun_bundler::bytecode_order::CodeNamesRef<'_>,
-) -> bool {
-    unreachable!("bytecode is not supported in the browser bundler")
-}
-
-#[unsafe(no_mangle)]
-pub fn __bun_jsc_bytecode_link_encoder_add_internal_module(
-    _encoder: NonNull<BytecodeLinkEncoder>,
-    _id: u32,
-    _depth: u32,
-    _names: &bun_bundler::bytecode_order::CodeNamesRef<'_>,
-) -> bool {
-    unreachable!("bytecode is not supported in the browser bundler")
-}
-
-#[unsafe(no_mangle)]
-pub fn __bun_jsc_bytecode_link_encoder_add_internal_module_from_source(
-    _encoder: NonNull<BytecodeLinkEncoder>,
-    _source: &[u8],
-    _name: &[u8],
-    _url: &[u8],
-    _source_stamp: u32,
-    _depth: u32,
-    _names: &bun_bundler::bytecode_order::CodeNamesRef<'_>,
-) -> bool {
-    unreachable!("bytecode is not supported in the browser bundler")
-}
-
 // ── BoringSSL (TLS), uws, JS event loop, macros: linked in, never called ──
 
 macro_rules! unreachable_c {
@@ -328,8 +206,8 @@ unreachable_c!(
     __bun_dispatch__DevServerHandle__Bake__register_barrel_with_deferrals,
     __bun_dispatch__JsEventLoop__Jsc__auto_tick, __bun_dispatch__JsEventLoop__Jsc__js_poster,
     __bun_dispatch__JsEventLoop__Jsc__tick,
-    __bun_jsc_encoder_string_table_slot,
-    BunString__fromBytes, BunString__fromLatin1, BunString__fromUTF16, BunString__fromUTF16ToLatin1,
+    // BunString__fromBytes: wasm-stubs
+    BunString__fromLatin1, BunString__fromUTF16, BunString__fromUTF16ToLatin1,
 );
 
 /// `MiniEventLoop::init` asks uws for the loop; nothing dereferences it on wasm.
@@ -348,55 +226,155 @@ unsafe extern "C" fn highway_index_of_not_char(p: *const u8, len: usize, value: 
     s.iter().position(|&c| c != value).unwrap_or(len)
 }
 
-// ── base64 (simdutf) ──
-
-const STD: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-const URL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-
 #[unsafe(no_mangle)]
-unsafe extern "C" fn simdutf__base64_length_from_binary(len: usize, url: core::ffi::c_int) -> usize {
-    if url != 0 { (len * 4).div_ceil(3) } else { len.div_ceil(3) * 4 }
+pub fn __bun_dispatch__DevServerHandle__Bake__finish_async_bundle(
+    _owner: *mut (),
+    _bv2: *mut BundleV2<'_>,
+) -> Result<(), bun_alloc::AllocError> {
+    unreachable!("no dev server in the browser bundler")
 }
 
-#[repr(C)]
-pub struct SimdutfResult {
-    status: i32,
-    count: usize,
+// ── macros: off (`no_macros`), so the parser never calls one ──
+
+#[unsafe(export_name = "bun_bundler.__bun_call_macro")]
+#[allow(clippy::too_many_arguments)]
+extern "Rust" fn __bun_call_macro(
+    _host: &mut bun_bundler::transpiler::ParserHost<'_, '_>,
+    _arena: &bun_alloc::Arena,
+    _import_record_path: &[u8],
+    _source_dir: &[u8],
+    _log: &bun_ast::Log,
+    _source: &bun_ast::Source,
+    _import_range: bun_ast::Range,
+    _caller: bun_ast::Expr,
+    _function_name: &[u8],
+) -> Result<bun_ast::Expr, bun_js_parser::Error> {
+    unreachable!("macros need JSC")
 }
 
-#[unsafe(no_mangle)]
-unsafe extern "C" fn simdutf__base64_decode_from_binary(
-    p: *const u8, len: usize, out: *mut u8, outlen: usize, url: core::ffi::c_int,
-) -> SimdutfResult {
-    let input = if len == 0 { &[][..] } else { unsafe { core::slice::from_raw_parts(p, len) } };
-    let table = if url != 0 { URL } else { STD };
-    let mut o = Vec::new();
-    let (mut acc, mut bits) = (0u32, 0);
-    let mut chars = input.iter().take_while(|&&c| c != b'=');
-    for (i, &c) in chars.by_ref().enumerate() {
-        let Some(v) = table.iter().position(|&t| t == c) else {
-            return SimdutfResult { status: 7, count: i };
-        };
-        acc = acc << 6 | v as u32;
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            o.push((acc >> bits) as u8);
-        }
+// ── JSC bytecode (`--bytecode`, `--compile`): `Bun.build` in the browser asks for neither ──
+
+mod bytecode {
+    use bun_bundler::bundle_v2::dispatch::{BytecodeLinkEncoder, EncoderStringTable};
+    use bun_bundler::bytecode_order::{CodeNamesRef, LinkedPayload};
+    use bun_bundler::options_impl::Format;
+    use core::ptr::NonNull;
+
+    const NO_JSC: &str = "JSC bytecode needs JSC";
+
+    #[unsafe(export_name = "bun_bundler.__bun_jsc_generate_cached_bytecode")]
+    extern "Rust" fn generate_cached_bytecode(
+        _format: Format,
+        _source: &[u8],
+        _source_provider_url: &bun_core::String,
+        _depth: u32,
+        _optimize: bool,
+        _external_strings: Option<NonNull<EncoderStringTable>>,
+    ) -> Option<Box<[u8]>> {
+        unreachable!("{NO_JSC}")
     }
-    if o.len() > outlen {
-        return SimdutfResult { status: 10, count: 0 };
+
+    #[unsafe(export_name = "bun_bundler.__bun_jsc_host_builtins")]
+    extern "Rust" fn host_builtins() -> &'static [u8] {
+        unreachable!("{NO_JSC}")
     }
-    unsafe { core::ptr::copy_nonoverlapping(o.as_ptr(), out, o.len()) };
-    SimdutfResult { status: 0, count: o.len() }
+
+    #[unsafe(export_name = "bun_bundler.__bun_jsc_generate_internal_module_bytecode")]
+    extern "Rust" fn generate_internal_module_bytecode(
+        _id: u32,
+        _depth: u32,
+        _external_strings: Option<NonNull<EncoderStringTable>>,
+    ) -> Option<Box<[u8]>> {
+        unreachable!("{NO_JSC}")
+    }
+
+    #[unsafe(export_name = "bun_bundler.__bun_jsc_generate_internal_module_bytecode_from_source")]
+    extern "Rust" fn generate_internal_module_bytecode_from_source(
+        _source: &[u8],
+        _name: &[u8],
+        _url: &[u8],
+        _source_stamp: u32,
+        _depth: u32,
+        _external_strings: Option<NonNull<EncoderStringTable>>,
+    ) -> Option<Box<[u8]>> {
+        unreachable!("{NO_JSC}")
+    }
+
+    #[unsafe(export_name = "bun_bundler.__bun_jsc_encoder_string_table_new")]
+    extern "Rust" fn encoder_string_table_new() -> NonNull<EncoderStringTable> {
+        unreachable!("{NO_JSC}")
+    }
+
+    #[unsafe(export_name = "bun_bundler.__bun_jsc_encoder_string_table_take")]
+    extern "Rust" fn encoder_string_table_take(_table: NonNull<EncoderStringTable>, _hot_strings: &[u64]) -> Box<[u8]> {
+        unreachable!("{NO_JSC}")
+    }
+
+    #[unsafe(export_name = "bun_bundler.__bun_jsc_bytecode_link_encoder_new")]
+    extern "Rust" fn bytecode_link_encoder_new(
+        _external_strings: NonNull<EncoderStringTable>,
+        _hot_functions: &[u64],
+        _known_functions: &[u64],
+        _evaluated_modules: &[u64],
+        _not_evaluated_modules: &[u64],
+    ) -> NonNull<BytecodeLinkEncoder> {
+        unreachable!("{NO_JSC}")
+    }
+
+    #[unsafe(export_name = "bun_bundler.__bun_jsc_bytecode_link_encoder_destroy")]
+    extern "Rust" fn bytecode_link_encoder_destroy(_encoder: NonNull<BytecodeLinkEncoder>) {
+        unreachable!("{NO_JSC}")
+    }
+
+    #[unsafe(export_name = "bun_bundler.__bun_jsc_bytecode_link_encoder_add_module")]
+    extern "Rust" fn bytecode_link_encoder_add_module(
+        _encoder: NonNull<BytecodeLinkEncoder>,
+        _format: Format,
+        _source: &[u8],
+        _source_provider_url: &bun_core::String,
+        _depth: u32,
+        _optimize: bool,
+        _names: &CodeNamesRef<'_>,
+    ) -> bool {
+        unreachable!("{NO_JSC}")
+    }
+
+    #[unsafe(export_name = "bun_bundler.__bun_jsc_bytecode_link_encoder_add_internal_module")]
+    extern "Rust" fn bytecode_link_encoder_add_internal_module(
+        _encoder: NonNull<BytecodeLinkEncoder>,
+        _id: u32,
+        _depth: u32,
+        _names: &CodeNamesRef<'_>,
+    ) -> bool {
+        unreachable!("{NO_JSC}")
+    }
+
+    #[unsafe(export_name = "bun_bundler.__bun_jsc_bytecode_link_encoder_add_internal_module_from_source")]
+    extern "Rust" fn bytecode_link_encoder_add_internal_module_from_source(
+        _encoder: NonNull<BytecodeLinkEncoder>,
+        _source: &[u8],
+        _name: &[u8],
+        _url: &[u8],
+        _source_stamp: u32,
+        _depth: u32,
+        _names: &CodeNamesRef<'_>,
+    ) -> bool {
+        unreachable!("{NO_JSC}")
+    }
+
+    #[unsafe(export_name = "bun_bundler.__bun_jsc_bytecode_link_encoder_finish")]
+    extern "Rust" fn bytecode_link_encoder_finish(_encoder: NonNull<BytecodeLinkEncoder>, _module_count: usize) -> Option<LinkedPayload> {
+        unreachable!("{NO_JSC}")
+    }
+
+    #[unsafe(export_name = "bun_bundler.__bun_jsc_encoder_string_table_slot")]
+    extern "Rust" fn encoder_string_table_slot(_table: NonNull<EncoderStringTable>, _wtf8: &[u8]) -> u32 {
+        unreachable!("{NO_JSC}")
+    }
+
+    /// Only reached with bytecode (module info for JSC).
+    #[unsafe(export_name = "bun_bundler.__bun_jsc_wtf_string_hash")]
+    extern "Rust" fn wtf_string_hash(_wtf8: &[u8]) -> u32 {
+        unreachable!("{NO_JSC}")
+    }
 }
-
-// ── macros: off (`no_macros`), so the context is the inert default and there's no VM to collect ──
-
-#[unsafe(no_mangle)]
-pub fn __bun_macro_context_init(_transpiler: *mut core::ffi::c_void) -> bun_js_parser::Macro::MacroContext {
-    Default::default()
-}
-
-#[unsafe(no_mangle)]
-pub fn __bun_macro_collect_vm_garbage() {}

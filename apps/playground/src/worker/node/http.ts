@@ -2,20 +2,26 @@ import { Buffer } from "buffer";
 import EventEmitter from "events";
 import { capture, runIn } from "./asyncHooks";
 import dc from "./diagnosticsChannel";
-import { Server as NetServer, Socket } from "./net";
+import { Server as NetServer, Socket, TlsServer } from "./net";
 import { hooks, upgradeRequests, type FetchHandler, type NodeListener } from "./serve";
 import { Readable, Writable } from "./stream";
+import { untraced } from "./undiciChannels";
 
 type Any = any;
 
 export const STATUS_CODES: Record<number, string> = { 100: "Continue", 101: "Switching Protocols", 102: "Processing", 103: "Early Hints", 200: "OK", 201: "Created", 202: "Accepted", 203: "Non-Authoritative Information", 204: "No Content", 205: "Reset Content", 206: "Partial Content", 300: "Multiple Choices", 301: "Moved Permanently", 302: "Found", 303: "See Other", 304: "Not Modified", 307: "Temporary Redirect", 308: "Permanent Redirect", 400: "Bad Request", 401: "Unauthorized", 402: "Payment Required", 403: "Forbidden", 404: "Not Found", 405: "Method Not Allowed", 406: "Not Acceptable", 408: "Request Timeout", 409: "Conflict", 410: "Gone", 411: "Length Required", 412: "Precondition Failed", 413: "Payload Too Large", 414: "URI Too Long", 415: "Unsupported Media Type", 416: "Range Not Satisfiable", 417: "Expectation Failed", 418: "I'm a Teapot", 421: "Misdirected Request", 422: "Unprocessable Entity", 426: "Upgrade Required", 428: "Precondition Required", 429: "Too Many Requests", 431: "Request Header Fields Too Large", 451: "Unavailable For Legal Reasons", 500: "Internal Server Error", 501: "Not Implemented", 502: "Bad Gateway", 503: "Service Unavailable", 504: "Gateway Timeout", 505: "HTTP Version Not Supported" };
 export const METHODS = ["ACL", "BIND", "CHECKOUT", "CONNECT", "COPY", "DELETE", "GET", "HEAD", "LINK", "LOCK", "M-SEARCH", "MERGE", "MKACTIVITY", "MKCALENDAR", "MKCOL", "MOVE", "NOTIFY", "OPTIONS", "PATCH", "POST", "PROPFIND", "PROPPATCH", "PURGE", "PUT", "QUERY", "REBIND", "REPORT", "SEARCH", "SOURCE", "SUBSCRIBE", "TRACE", "UNBIND", "UNLINK", "UNLOCK", "UNSUBSCRIBE"];
 
-// The diagnostics channels Bun's http client publishes (Bun publishes none for the server).
+// The diagnostics channels Bun's http client publishes.
 const onRequestCreated = dc.channel("http.client.request.created");
 const onRequestStart = dc.channel("http.client.request.start");
 const onRequestError = dc.channel("http.client.request.error");
 const onResponseFinish = dc.channel("http.client.response.finish");
+// And its server, as of Bun 1.5 (each request comes on a connection of its own here).
+const onServerSocket = dc.channel("net.server.socket");
+const onServerResponseCreated = dc.channel("http.server.response.created");
+const onServerRequestStart = dc.channel("http.server.request.start");
+const onServerResponseFinish = dc.channel("http.server.response.finish");
 
 const TOKEN = /^[\^_`a-zA-Z\-0-9!#$%&'*+.|~]+$/;
 const nullBody = (s: number) => s === 101 || s === 204 || s === 205 || s === 304 || (s >= 100 && s < 200);
@@ -264,7 +270,8 @@ export class Server extends (NetServer as Any) {
       const context = capture();
       const addr = this.address();
       const socket = new Socket();
-      socket.encrypted = this.encrypted;
+      if (this.encrypted) socket.encrypted = true;
+      if (onServerSocket.hasSubscribers) onServerSocket.publish({ socket });
       // A loopback request has no Host header (fetch can't set one): the host it was made to, as the client sends it;
       // a preview request's URL is the playground's.
       const url = URL.canParse(req.url) ? new URL(req.url) : undefined;
@@ -283,6 +290,9 @@ export class Server extends (NetServer as Any) {
         res.once("close", () => {
           if (!res.finished) resolve(new Response(null, { status: 499 }));
         });
+        if (onServerResponseCreated.hasSubscribers) onServerResponseCreated.publish({ request: incoming, response: res });
+        if (onServerRequestStart.hasSubscribers) onServerRequestStart.publish({ request: incoming, response: res, socket, server: this });
+        res.once("finish", () => onServerResponseFinish.hasSubscribers && onServerResponseFinish.publish({ request: incoming, response: res, socket, server: this }));
         if (!runIn(context, () => this.emit("request", incoming, res), undefined, [])) resolve(new Response("No request listener", { status: 503 }));
       }).catch((e) => new Response(String(e), { status: 500 }));
     };
@@ -485,7 +495,8 @@ export class ClientRequest extends (OutgoingMessage as Any) {
     // Node doesn't follow redirects. The browser's network fetch can't hand one over (an opaque response), so only this
     // program's own servers (on localhost, answered in-process) give the redirect itself.
     const redirect = /^(localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0)$/.test(this.url.hostname) ? "manual" : "follow";
-    fetch(this.url, { method: this.method, headers, body: body as BodyInit | undefined, signal: this.control.signal, redirect }).then(
+    // Bun's http client publishes only the http.client.* channels, not fetch's undici:* ones.
+    untraced(() => fetch(this.url, { method: this.method, headers, body: body as BodyInit | undefined, signal: this.control.signal, redirect })).then(
       (r) => {
         if (this.destroyed) return void r.body?.cancel().catch(() => {});
         const res = new ClientResponse(this.socket, r, () => this.control.abort());
@@ -550,13 +561,21 @@ const http = {
 };
 export default http;
 
+const HttpServer = Server;
+/** Bun 1.5: `https.Server` extends `tls.Server` (so it isn't an `http.Server`), with http.Server's handling of requests. */
+const HttpsServer = class Server extends (TlsServer as Any) {
+  // @ts-expect-error -- no super(): http.Server's constructor makes the object, with this class's prototype.
+  constructor(opts?: Any, handler?: (req: Any, res: Any) => void) {
+    // http.Server's constructor (its fields, the request listener) on an object of this class.
+    return Reflect.construct(HttpServer, [opts, handler, true], new.target);
+  }
+};
+for (const k of Object.getOwnPropertyNames(HttpServer.prototype))
+  if (k !== "constructor") Object.defineProperty(HttpsServer.prototype, k, Object.getOwnPropertyDescriptor(HttpServer.prototype, k)!);
+
 export const https = {
   Agent,
-  Server: class HttpsServer extends Server {
-    constructor(opts?: Any, handler?: (req: Any, res: Any) => void) {
-      super(opts, handler, true);
-    }
-  },
+  Server: HttpsServer,
   createServer(opts?: Any, handler?: (req: Any, res: Any) => void) {
     return new https.Server(opts, handler);
   },

@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Stefan Kopco <hey@oddcelot.dev>
+Date: Wed, 28 Oct 2026 19:20:30 +0100
+Subject: [PATCH] event_loop: mini loop drains the inline pool on wasm
+
+---
+ src/event_loop/MiniEventLoop.rs | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/src/event_loop/MiniEventLoop.rs b/src/event_loop/MiniEventLoop.rs
+index 90d981e9c..f1af04f71 100644
+--- a/src/event_loop/MiniEventLoop.rs
++++ b/src/event_loop/MiniEventLoop.rs
+@@ -151,6 +151,14 @@ impl MiniEventLoop {
+ 
+     #[inline]
+     pub fn tick_once(&self, context: *mut c_void) {
++        // wasm-experiment: no threads or uws loop. Run queued worker-pool tasks here (they post
++        // their results back to the inbox), then drain.
++        #[cfg(target_family = "wasm")]
++        {
++            while bun_threading::thread_pool::run_pending_one() {}
++            let _ = self.tick_concurrent();
++        }
++        #[cfg(not(target_family = "wasm"))]
+         self.wait_for_tasks();
+         self.run_tasks(context);
+     }

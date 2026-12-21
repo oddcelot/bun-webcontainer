@@ -12,7 +12,7 @@ sidebar:
   order: 2
 ---
 
-Reported version: `Bun.version` is `1.4.4-browser`. Labels are explained on the [overview](/compatibility/).
+Reported version: `Bun.version` is `1.5.0-browser`. Labels are explained on the [overview](/compatibility/).
 
 ## The `Bun` global
 
@@ -21,7 +21,7 @@ Reported version: `Bun.version` is `1.4.4-browser`. Labels are explained on the 
 | `Bun.serve` | 🟡 Partial | `fetch`, `routes`, WebSockets, streaming. See [below](#bunserve). |
 | `Bun.file` | 🟡 Partial | A `Blob` with the usual read methods plus `exists`, `write`, `writer`, `delete`. No file descriptors. [Details](#bunfile) |
 | `Bun.write` | 🟡 Partial | Destination is a path, `file:` URL, `BunFile`, `Bun.stdout` or `Bun.stderr` (file descriptors aren't). Accepts strings, `BunFile`, `Blob`, `Response`, `ArrayBuffer`, typed arrays. Creates parent folders. |
-| `Bun.build` | 🟡 Partial | Bun's real bundler, as wasm, loaded on first use. Most options work; `compile` doesn't. [Details](#bunbuild) |
+| `Bun.build` | 🟡 Partial | Bun's real bundler, as wasm, loaded on first use. The options listed below work; `compile` and `dts` don't, and other options are ignored. [Details](#bunbuild) |
 | `Bun.env` | ✅ Works | Same object as `process.env`; starts as `{ NODE_ENV: "development" }`. `.env` files aren't loaded. |
 | `Bun.version`, `Bun.revision` | ✅ Works | `Bun.revision` is the Bun commit the wasm crates are built from. |
 | `Bun.semver` | ✅ Works | `order` and `satisfies`, from Bun's own semver code. |
@@ -47,7 +47,7 @@ Reported version: `Bun.version` is `1.4.4-browser`. Labels are explained on the 
 | `Bun.sql`, `SQL` | 🟡 Partial | Postgres runs in the tab on PGlite, kept in the project's browser storage. One connection; no network databases. [Details](#bunsql-sql) |
 | `Bun.redis` | ❌ Missing | It speaks Redis's TCP protocol, which a browser can't open. |
 | `Bun.connect`, `Bun.listen`, `Bun.udpSocket`, `Bun.dns` | ❌ Missing | No raw sockets in the browser. |
-| `Bun.gzipSync`, `Bun.gunzipSync`, `Bun.deflateSync`, `Bun.inflateSync` | 🟡 Partial | `level` is the only option read. Deflate is raw, as in Bun. |
+| `Bun.gzipSync`, `Bun.gunzipSync`, `Bun.deflateSync`, `Bun.inflateSync` | 🟡 Partial | `level` is the only option read. `gunzipSync` decodes every member of a concatenated gzip file, as in Bun 1.5. Deflate is raw, as in Bun. Compressed bytes can differ from Bun's but decompress anywhere. |
 | `Bun.zstdCompress`, `Bun.zstdCompressSync`, `Bun.zstdDecompress`, `Bun.zstdDecompressSync` | ✅ Works | A pure-Rust zstd as wasm. Output bytes can differ from Bun's, but each side decompresses the other's. [Details](#bunzstdcompress-bunzstdcompresssync-bunzstddecompress-bunzstddecompresssync) |
 | `Bun.YAML`, `Bun.TOML` | ✅ Works | `parse` is Bun's own parser as wasm, with Bun's values and errors. `stringify` gives Bun's output. [Details](#bunyaml-buntoml) |
 | `Bun.JSONC`, `Bun.JSON5` | ✅ Works | Bun's own parsers as wasm, with Bun's errors. No `JSONC.stringify`, as in Bun. [Details](#bunjsonc-bunjson5) |
@@ -56,8 +56,13 @@ Reported version: `Bun.version` is `1.4.4-browser`. Labels are explained on the 
 | `Bun.markdown` | ✅ Works | Bun's Markdown parser and renderers as wasm: `html`, `ansi`, `render` and `react`. [Details](#bunmarkdown) |
 | `Bun.Cookie`, `Bun.CookieMap` | ✅ Works | A port of Bun's: parsing, `set`/`delete`/`get`, `toSetCookieHeaders`, `toJSON`, iteration, `serialize`, with Bun's validation and errors. Route handlers get one as [`req.cookies`](#bunserve). |
 | `Bun.FileSystemRouter` | ✅ Works | A port of Bun's router over the project's files, with `match()` and `reload()`. [Details](#bunfilesystemrouter) |
-| `Bun.plugin` | 🟡 Partial | Runtime plugins with `onResolve` and `onLoad`; register them in a preload file. No `xml` or `md` loader. [Details](#bunplugin) |
+| `Bun.plugin` | 🟡 Partial | Runtime plugins with `onResolve` and `onLoad`; register them in a preload file. No `css`, `xml` or `md` loader. [Details](#bunplugin) |
 | `Bun.mmap` | ❌ Missing | |
+| `Bun.diff` | ✅ Works | A port of Bun's: `lines`, `words`, `chars`, `arrays`, `hunks`, `createPatch`, `parsePatch` and `applyPatch`, with Bun's options and errors. On inputs of about 70,000 tokens or more it always finds the shortest diff, where Bun can stop early. |
+| `Bun.Archive` | 🟡 Partial | Creates tar, tar.gz and zip (deflate, store, zstd) and reads them with `files()` and `extract()`. Tarballs are byte for byte Bun's; gzip and zip bytes differ but each side reads the other's. No encrypted zip entries or Deflate64; `extract()` skips symlinks and sets no permissions. |
+| `Bun.FetchSession` | 🟡 Partial | Checks its options as Bun does, and `session.fetch` and `fetch(url, { session })` work. The browser owns the connections, so `tls`, `proxy`, `keepAlive` and `unix` have no effect. |
+| `Bun.Image` | 🟡 Partial | Resize (Bun's filters and `fit`), rotate, flip, modulate, EXIF auto-orient, `metadata()`, `placeholder()`, and PNG, JPEG and WebP output to `bytes()`, `blob()`, `dataurl()` and `write()`, with Bun's errors. PNG results have Bun's pixels; JPEG and WebP bytes are the browser's. HEIC, AVIF and TIFF reject as on Linux. [Details](#bunimage) |
+| `Bun.ModuleGraph` | ❌ Missing | |
 | `HTMLRewriter` | 🟡 Partial | Bun's own `lol-html` as wasm, loaded on first use. A string or buffer handler can't return a promise. [Details](#htmlrewriter) |
 
 Try a few of them:
@@ -94,10 +99,17 @@ Supported options:
 - `entrypoints`, `outdir`, `root`, `target`, `format`, `minify`, `splitting`, `sourcemap`, `naming`, `publicPath`
 - `external`, `packages`, `define`, `drop`, `loader`
 - `env`: `"inline"`, a `"PUBLIC_*"` prefix or `"disable"`; the values come from `process.env`, plus any `.env` file in the project
-- `conditions`, `banner`, `footer`, `throw`
+- `conditions`, `banner`, `footer`, `throw`, `emitDCEAnnotations`, `ignoreDCEAnnotations`
+- `development`: as in Bun 1.5, a build is for production (`process.env.NODE_ENV` is `"production"`, React's production JSX runtime, no `development` condition) unless `development: true` or a `define` of `process.env.NODE_ENV` says `"development"`
+- `minify` with `keepNames` and `restructure`; `dropLabels`, `features` (`import { feature } from "bun:bundle"`)
+- `jsx` (`runtime`: `"classic"`, `"automatic"` or `"preserve"`; `factory`, `fragment`, `importSource`, `development`, `sideEffects`), `tsconfig`, `tsconfigRaw`
+- `cssTarget`, `legalComments`, `lineLimit`, `inputSourcemaps`, `splitRequire`, `modulePreload`
+- Glob entry points (`"./src/*.ts"`), as in Bun 1.5
+- `loader` with any of Bun 1.5's loaders, including `binary`, `base64`, `dataurl`, `copy`, `empty`, `local-css`, `global-css`; `with { type: "bytes" }`
+- `check`: Bun's type checker (the one `bun check` runs) checks the entry points and what they import with the build's `tsconfig` and `conditions`; type errors fail the build as `BuildMessage`s, as in Bun. It reads the files from the project, not what a plugin's `onLoad` returns, and `check: { runExternalCode: true }` runs no content mappers
 - `plugins` (see [Bundler](/compatibility/toolchain/#bundler))
 
-Not supported: `compile`.
+Not supported: `compile`. `dts` throws: the type checker in the browser doesn't write declaration files. Other options (`metafile`, `optimizeImports`, `absPaths`, `reactFastRefresh`, `allowUnresolved`, `files`) are ignored.
 
 ### `Bun.inspect`, `Bun.deepEquals`, `Bun.escapeHTML`
 - `inspect` is Bun's format with its `depth`, `colors`, `sorted` and `compact` options, and `Bun.inspect.table`.
@@ -114,7 +126,7 @@ Differs from Bun: a promise shows its state if one of the playground's APIs retu
 ### `Bun.$`
 Bun's shell: its own parser (as wasm), then an interpreter with Bun's builtins over the project's files.
 
-Builtins: `echo`, `cd`, `pwd`, `ls`, `cat`, `touch`, `mkdir`, `rm`, `mv`, `cp`, `which`, `export`, `exit`, `true`, `false`, `yes`, `seq`, `dirname`, `basename`.
+Builtins: `echo`, `cd`, `pwd`, `ls`, `cat`, `touch`, `mkdir`, `rm`, `mv`, `cp`, `which`, `export`, `exit`, `true`, `false`, `yes`, `seq`, `dirname`, `basename`. As in Bun 1.5, `export NAME` without a value exports the variable's current value (or its command's own `NAME=x`), and a later assignment to an exported variable is exported.
 
 Work as in Bun:
 
@@ -122,6 +134,9 @@ Work as in Bun:
 - Redirects (to files and to buffers)
 - `$VAR`, `$(…)`, `~`, `{a,b}` and `*`/`**` globs
 - `.text()`, `.json()`, `.lines()`, `.quiet()`, `.nothrow()`, `.cwd()`, `.env()`, `ShellError`, `$.escape` and `$.braces`
+- `< ${response}`: the command reads the Response's body as it goes; a command that doesn't run leaves it unused, and the rest is cancelled when the command ends. A used body throws `ERR_BODY_ALREADY_USED`
+- An empty argument (`${""}`) names no file: `mv`, `rm` and `ls` report "No such file or directory"
+- `which` prints `which: NAME not found` when its output is captured (`.quiet()`, `$(…)`), `NAME not found` otherwise
 
 Other commands run as child processes (see `Bun.spawn`), with their output in the pipeline; one that isn't there is `command not found`.
 
@@ -174,6 +189,14 @@ Not supported: `ipc` and `resourceUsage`.
 - Hashes made here verify in Bun and the other way round.
 - `hash` and `verify` run in a worker of their own, so the program keeps running while they work (about a quarter second for a hash with the defaults). The worker stops 10 seconds after its last job and frees argon2's memory.
 - `hashSync` and `verifySync` run on the program's thread, as in Bun, and block it.
+- A password or hash that isn't a string, ArrayBuffer or view throws `ERR_INVALID_ARG_TYPE`, as in Bun 1.5.
+
+### `Bun.Image`
+- Takes a path, a `data:` URL, bytes, a `Blob` or a `Bun.file`; `Blob#image()` and `Bun.file(…).image()` work too.
+- Resize, rotate, flip, flop, modulate and EXIF auto-orient are Bun's code, so on the same pixels they give Bun's pixels. PNG is read and written by the playground, as Bun's decoder reads it.
+- JPEG, WebP, GIF and BMP are decoded by the browser, and JPEG and WebP are encoded by it: the bytes differ from Bun's, and `quality` is the browser's scale. Bun's JPEG decode at 1/8 steps before a resize isn't done, so resized JPEG pixels differ slightly.
+- `Bun.Image.backend` is `"bun"`; HEIC, AVIF and TIFF reject with `ERR_IMAGE_FORMAT_UNSUPPORTED`, as on Linux. The clipboard methods return `null`, `false` and `-1`.
+- Not supported: PNG `palette`, `colors` and `dither`, JPEG `progressive`, colour profiles (not carried over), and an image as a `Response` body.
 
 ### `Bun.Glob`
 - Bun's own matcher and walker (`bun_glob`, as wasm) over the project's files.
@@ -209,6 +232,7 @@ Supported:
 
 - `file(key)` (an `S3File`: `text`, `json`, `bytes`, `arrayBuffer`, `stream`, `formData`, `slice`, `exists`, `stat`, `delete`, `write`, `writer`, `presign`, `bucket`)
 - `write`, `exists`, `size`, `stat`, `list`, `delete`/`unlink`
+- An `S3_ENDPOINT` or `AWS_ENDPOINT` without a host (`http://`) makes signing fail with `ERR_S3_INVALID_ENDPOINT` unless an `endpoint` option replaces it, as in Bun 1.5
 - `presign` (synchronous, `expiresIn`, `method`, `acl`, `storageClass`, `contentDisposition`, `type`) and the static versions on the environment's credentials
 - Options as Bun reads them: `accessKeyId`, `secretAccessKey`, `sessionToken`, `region`, `endpoint`, `bucket`, `virtualHostedStyle`, `acl`, `storageClass`, `requestPayer`, `partSize`, `queueSize`, `retry`
 - `Bun.s3`, `s3://` URLs in `Bun.file`, `Bun.write` and `fetch(…, { s3 })` read `S3_*` and `AWS_*` variables (set them in `runbun.json`'s `env`)
@@ -256,7 +280,7 @@ Differences:
 ### `Bun.zstdCompress`, `Bun.zstdCompressSync`, `Bun.zstdDecompress`, `Bun.zstdDecompressSync`
 - A pure-Rust zstd (WebAssembly, loaded on the first call): `level` 1 to 22, several frames and skippable frames, Bun's `ERR_ZSTD` errors for bad input.
 - The compressed bytes can differ from Bun's (another encoder), but each side decompresses the other's.
-- `CompressionStream` and `DecompressionStream` take `"zstd"` and `"brotli"` too.
+- `CompressionStream` and `DecompressionStream` take `"zstd"` and `"brotli"` too. `CompressionStream`'s `level` option is checked as in Bun 1.5 (a `RangeError` outside the format's range) and applied by the playground's own encoders; for zstd, the encoder has fewer levels than libzstd.
 
 ### `Bun.YAML`, `Bun.TOML`
 - `parse` is Bun's own YAML and TOML parser (`bun_parsers`, as wasm), with Bun's values and errors.
@@ -297,19 +321,18 @@ Runtime plugins for the program's imports and requires.
 
 Supported:
 
-- `onResolve` and `onLoad` with `filter` and `namespace` (async hooks and `setup` too)
+- `onResolve` and `onLoad` with `filter` and `namespace` (async hooks and `setup` too); `onResolve` gets `path`, `importer`, `namespace`, `resolveDir` and `kind`, as in Bun 1.5
+- an `onLoad` that returns nothing leaves the file to load as usual
 - `build.module`
-- the `js`, `jsx`, `ts`, `tsx`, `object`, `json`, `toml` and `yaml` loaders
+- the `js`, `jsx`, `ts`, `tsx`, `object`, `json`, `jsonc`, `json5`, `toml`, `yaml` and `text` loaders
 - `Bun.plugin.clearAll()`, with Bun's errors (an async hook under `require()` throws as in Bun)
 
 As in Bun, a plugin applies to what is imported after it is registered, and a preloaded one to the program's entry file too. So either:
 
-- register it in a file `bunfig.toml`'s `preload` names, or `bun --preload <file>` (`-r`) on the command line (in the working directory, as in Bun: `preload` runs before a program's entry, then the command line's; with `bun run`, `bunfig.toml`'s replace those, as in Bun 1.4); `[test] preload` runs before `bun test`'s files; Web Workers and `worker_threads` get neither, or
+- register it in a file `bunfig.toml`'s `preload` names, or `bun --preload <file>` (`-r`) on the command line (in the working directory, as in Bun: `preload` runs before a program's entry, then the command line's; with `bun run`, `bunfig.toml`'s replace those, as in Bun 1.5); `[test] preload` runs before `bun test`'s files; Web Workers and `worker_threads` get neither, or
 - import the plugin's users with `import()` or from a module loaded after it.
 
-Differs from Bun: `json` and `toml` contents are parsed as data (Bun 1.4.4 runs them as JavaScript).
-
-Not supported: no `xml` or `md` loader.
+Not supported: no `css`, `xml` or `md` loader.
 
 ### `HTMLRewriter`
 Bun's own `lol-html` (`HTMLRewriter` is a global, as in Bun), compiled to wasm and loaded on first use.
@@ -326,28 +349,29 @@ Servers answer requests from the [preview](/playground/preview/), not from the n
 | Feature | Status | Notes |
 |---|---|---|
 | `fetch(req, server)` | ✅ Works | |
-| `routes` | ✅ Works | Exact paths, `:param`, trailing `*`, per-method handlers and static `Response`s. No globs mid-path. [Details](#routes) |
+| `routes` | ✅ Works | Exact paths, `:param`, trailing `*`, per-method handlers, static `Response`s, Blobs and `Bun.file()`s. No globs mid-path. [Details](#routes) |
 | HTML imports in `routes` | ✅ Works | `import page from "./index.html"` is bundled with Bun's bundler and rebuilt on file change. No HMR. [Details](#html-imports-in-routes) |
 | `bun ./index.html` | 🟡 Partial | Bun's HTML dev server for one page, served at every path. No HMR, one file only. [Details](#bun-indexhtml) |
 | WebSockets | ✅ Works | `server.upgrade`, handlers, `publish` and `subscribe` work; the program can connect to its own servers. [Details](#websockets) |
 | `server.publish`, `subscriberCount`, `pendingWebSockets` | ✅ Works | |
+| `server.fetch()` | ✅ Works | Calls the `fetch` handler directly, as Bun 1.5's does. [Details](#routes) |
 | `server.reload`, `server.stop` | ✅ Works | |
 | `server.url`, `port`, `hostname` | ✅ Works | `port: 0` picks a port from 40001. |
 | A port in use | ✅ Works | Throws Bun's `EADDRINUSE` error for a port the program or its children already serve. [Details](#a-port-in-use) |
 | `export default { fetch }` | ✅ Works | Served automatically, as in Bun (Hono, Elysia). |
-| Streaming responses, Server-Sent Events | ✅ Works | The head goes out with the stream's first chunk, as from Bun. [Details](#streaming-responses-server-sent-events) |
-| Response headers | ✅ Works | Adds what Bun adds: `content-length` for known lengths and default content types. No `etag` on static routes. [Details](#response-headers) |
+| Streaming responses, Server-Sent Events | ✅ Works | The head goes out once the handler returns, with what the stream has ready, as from Bun 1.5. [Details](#streaming-responses-server-sent-events) |
+| Response headers | ✅ Works | Adds what Bun adds: `content-length` for known lengths and default content types. Static routes get Bun's `etag`, file routes `last-modified`, and conditional requests a 304 or 412. [Details](#response-headers) |
 | `req.cookies` | ✅ Works | A `Bun.CookieMap` in `routes` handlers; changes go out as Set-Cookie headers. [Details](#reqcookies) |
 | Cookies | ✅ Works | Kept in the browser's own cookie store under the preview's path, visible to `document.cookie` and DevTools. [Details](#cookies) |
 | TLS | ❌ Missing | |
 | `server.ref`/`unref` | ✅ Works | A server keeps the program running until it stops, unless `unref`'d. |
 | `error` | ✅ Works | Called with the error (`this` the server) when a `fetch` or route handler throws or rejects; its Response is sent. `server.reload({ error })` swaps it. |
-| `development` | ✅ Works | On unless `development: false` or `NODE_ENV` is `production`; unhandled errors answer 500 with the stack. [Details](#development) |
+| `development` | ✅ Works | As in Bun 1.5, on only when given, or when the program runs with `--hot` or `--watch`; a development server answers unhandled errors with the stack. [Details](#development) |
 | `maxRequestBodySize` | ✅ Works | 128 MiB by default; a larger body gets a 413 and the handler never runs. [Details](#maxrequestbodysize) |
 | `server.requestIP` | ✅ Works | Reports what Bun does for a client on the same machine; the port is made up. [Details](#serverrequestip) |
 | `unix` | 🟡 Partial | The server has no port and no preview (`server.url` is `unix://<path>`); the program reaches it with `fetch(url, { unix: path })`. No socket file is made. |
 | `idleTimeout`, `server.timeout` | ⚪ Stub | `idleTimeout` is validated as in Bun, but nothing times out. [Details](#idletimeout-servertimeout) |
-| `reusePort` | ⚪ Stub | Accepted; changes nothing. |
+| `reusePort` | ⚪ Stub | Accepted; changes nothing (`development: false` doesn't imply it either, as of Bun 1.5). |
 
 Routes with parameters, JSON and a streamed response. Send requests from the bar above the preview:
 
@@ -380,7 +404,14 @@ console.log(`Listening on ${server.url}`);
 The rest of the table rows above, in the same order.
 
 ### `routes`
-- Exact paths, `:param` (in `req.params`), trailing `*`, per-method handlers, static `Response`s.
+- Exact paths, `:param` (in `req.params`), trailing `*`, per-method handlers, static `Response`s, Blobs and `Bun.file()`s, for any method.
+- A Blob or static `Response` route sends Bun's `etag`; a `Bun.file()` route is read on each request and sends `last-modified`. A missing file isn't served: the request goes on to the next route or `fetch`.
+- Conditional GETs and HEADs (`If-None-Match`, `If-Match`, `If-Modified-Since`, `If-Unmodified-Since`) get a 304 or 412 as in Bun. A `Bun.file()` (a file route, or a `fetch` handler's `new Response(Bun.file(…))`) answers one byte `Range` with a 206, or a 416 past its end; `If-Range` must match its strong ETag or Last-Modified. Static `Response`s and Blobs ignore `Range`, as in Bun.
+- A method Bun's server doesn't know (`BREW`) gets a 501 with no body. Unlike Bun, the lower-case form of a known one (`patch`) is accepted: a browser sends it as written.
+- `server.fetch()` of a `Bun.file()` that doesn't exist resolves; reading its body rejects with Bun's `ENOENT`.
+- A response whose body is a `Bun.file()` that doesn't exist is a 404 with no body (Bun 1.5), for HEAD too.
+- `server.fetch(input, init?)` calls the `fetch` handler with a Request (a path is joined to the server's origin), without the routes or the `error` handler, and rejects as Bun's does.
+- `Response.json()` of a value with no JSON (`undefined`, a function, a symbol) throws `TypeError: Value is not JSON serializable`, as in Bun 1.5.
 - A HEAD to a route with only `GET` gets its response without the body.
 - Globs in the middle of a path (`/a/*/b`) don't match.
 
@@ -388,6 +419,7 @@ The rest of the table rows above, in the same order.
 - `import page from "./index.html"` is bundled with Bun's bundler.
 - Assets are served under `/_bun/`, with inline source maps, so DevTools shows the original source.
 - Rebuilt after any file change. No HMR.
+- Differs from Bun 1.5: always a development build. Bun builds them for production (minified, without source maps) when the server isn't in development mode, which since 1.5 is the default; the playground keeps the source maps for DevTools.
 - `bunfig.toml`'s `[serve.static] plugins` apply to the bundle (their `onLoad`/`onResolve` hooks, e.g. Solid's Babel transform for `.jsx`).
 
 ### `bun ./index.html`
@@ -397,7 +429,9 @@ The rest of the table rows above, in the same order.
 
 ### WebSockets
 - `server.upgrade(req, { data, headers })`. Of `headers`, only Set-Cookie has an effect: the page's socket never sees the others.
-- `open`/`message`/`close`/`drain`, `send`, `publish`, `subscribe`, `cork`, `close`. `ping`/`pong` do nothing.
+- `open`/`message`/`close`/`drain`/`error`, `send`, `publish`, `subscribe`, `cork`, `close`, and `pause()`/`resume()`/`isPaused` (Bun 1.5: what the client sends while paused arrives after `resume()`). `ping`/`pong` do nothing.
+- What a handler throws goes to `websocket.error(error, ws)`, or is uncaught without one; an `open` that throws closes the socket with 1006.
+- The handlers' `this` is `undefined`, as in Bun.
 - The preview page connects, and so does the program itself: `new WebSocket("ws://localhost:<port>")` to one of its own servers connects in-process, as Bun's client does (binary messages as Buffers by default, `binaryType` `"arraybuffer"` or `"blob"`).
 - A child process's server isn't reachable that way.
 
@@ -406,7 +440,7 @@ The rest of the table rows above, in the same order.
 - Two processes that start a server on the same port at the same moment can both get it; the preview then goes to the one started first.
 
 ### Streaming responses, Server-Sent Events
-- The head goes out with the stream's first chunk (or its end), as from Bun: until then the client waits.
+- As from Bun 1.5, the head goes out once the handler's microtasks have run, with what the stream has ready then; the rest follows as it comes.
 - A stream that fails before then drops the connection, so a `fetch` from the program rejects (`ECONNRESET`) and the preview page gets a network error.
 - A later failure ends the body with that error.
 - An HTML page streams into the preview as well: a server-rendered page sent in parts (streamed SSR) shows in parts.
@@ -418,8 +452,6 @@ What Bun adds:
 - `text/plain;charset=utf-8` for a string
 - `application/octet-stream` for bytes and a stream of another body
 - for HEAD, only the content type a handler set itself
-
-No `etag` on static routes.
 
 ### `req.cookies`
 - A `Bun.CookieMap` over the request's Cookie header, in `routes` handlers (a `fetch` handler's request has none, as in Bun).
@@ -436,7 +468,7 @@ No `etag` on static routes.
 - `cookies` in the console lists them all, `cookies clear` deletes them.
 
 ### `development`
-- On unless `development: false` or `NODE_ENV` is `production`.
+- As in Bun 1.5: the `development` option when given; otherwise on only when the program runs with `bun --hot` or `bun --watch` (never under `bun test` or with `NODE_ENV=production`). Pressing Run is not watch mode.
 - When nothing handles an error, a development server prints it, then `GET - /path failed`, and answers 500 with an HTML page showing the stack (Bun's has its error overlay); otherwise it prints the error and answers 500 "Something went wrong!".
 - A handler that returns something other than a Response gets Bun's "Expected a Response object" error and its default answer (200 "Welcome to Bun!", or 204).
 
@@ -482,6 +514,7 @@ Supported:
 
 - `Database`: `query` with Bun's cache of the 20 last used statements, `prepare` with parameters and prepare flags, `run`, `transaction` with `.immediate` and nested savepoints, `serialize`, `Database.deserialize`, `Database.open`, `inTransaction`, `handle`, `close` and `close(true)`, `Symbol.dispose`
 - Its options `strict`, `readonly`, `create` and `safeIntegers`
+- A single `Date`, `Map`, `Promise`, `Set` or `RegExp` argument can't be bound and throws, as in Bun; only a plain object binds by name
 - Statements with `all`, `get`, `values`, `raw`, `run`, a lazy `iterate` (it steps as the loop asks for rows), `as(Class)`, `safeIntegers()`, `columnNames`, `columnTypes`, `declaredTypes`, `paramsCount`, `reader`, `readonly`, `native`, `finalize`, `toString()` and `toJSON()`
 - User-defined functions: `db.function` and `db.aggregate` (window functions with `inverse` too)
 - Update hooks: `onInsert`, `onUpdate` and `onDelete`
@@ -507,32 +540,46 @@ Differs from Bun:
 
 ### `bun:test`
 
+- 🟡 Bun 1.5's Vitest and Jest support: `import … from "vitest"` and `"@jest/globals"` load (the latter is `bun:test` itself). Vitest's `test` passes its context (`task`, `expect`, `skip()`, `signal`, `onTestFinished`, `onTestFailed`) instead of `done`, mocks are cleared before each of its tests, a function its `beforeEach`/`beforeAll` returns runs as teardown, and `test.fails` works.
+  - Test files get the globals without an import (`describe`, `test`, `it`, `expect`, the hooks, `jest`, `vi`, `xit`, `xtest`, `xdescribe`); a file that imports `vitest`, or `bunfig.toml`'s `[test] globals = "vitest"`, gets Vitest's (`suite`, `vitest`, `onTestFailed`, no `jest`). Here they are properties of `globalThis` while `bun test` runs.
+  - Fixtures: `test.extend` (`use`, a builder with `onCleanup`, values, dependencies between fixtures, `{ auto: true }`, `{ scope: "file" | "worker" }`, an extended test extended again), chosen by what a callback destructures, with Bun's messages; Vitest's `beforeEach`/`afterEach` get the test's fixtures. `test.for` passes the row and then the context (also from `bun:test`); Vitest's `.each` spreads only rows of arrays. Not yet: `test.override`, an extended test's own hooks.
+  - `expect.soft` (the test fails and goes on; every failure is reported) and `expect.poll` (`interval`, `timeout`, `message`; on timeout the last failure with "Matcher did not succeed in time." as its cause; with fake timers each wait moves their clock), and `expect(value, message)`, as in Bun 1.5.
+  - DOM environments, as in Bun 1.5: a file whose leading comment says `@vitest-environment jsdom` or `@jest-environment happy-dom` (with `@vitest-environment-options`/`@jest-environment-options` JSON), else `--environment` or `bunfig.toml`'s `[test] environment`, runs with the window of the project's installed jsdom or happy-dom on `globalThis` (`document`, `window`, `location`, `localStorage`, …, and `jsdom` or `happyDOM`). The window lasts into the next file with the same environment, and an error in one of jsdom's event listeners fails the test. Without the package, a comment's environment warns and the file runs without a DOM; the run's fails the file, with Bun's messages. DOM nodes print as markup in snapshots and diffs and compare with `isEqualNode()`. Here jsdom's window shares the worker's globals (`window.Array === Array`), and names the worker already has (`DOMMatrix`, `ImageData`) stay its own.
+  - Not yet: fresh modules for each file (`--isolate`).
 - ✅ `test`/`it`/`describe` with `.skip`, `.only`, `.todo`, `.each`, `.if`, `.skipIf`, `.todoIf`, `.failing` (passes when the test throws, fails with Bun's message when it doesn't), and `.concurrent`/`.serial` (accepted; tests run one after another)
 - ✅ `beforeAll`, `beforeEach`, `afterEach`, `afterAll`, `setDefaultTimeout`. As in Bun, a `beforeAll` or `afterAll` that throws fails as a test of its own, `<describe> > (unnamed)`; after a failed `beforeAll` the rest of its `describe` doesn't run, its `afterAll` hooks do. A `beforeEach` that throws fails the test, and its `afterEach` hooks still run
-- ✅ `bunfig.toml`'s `[test] preload`: run once before the test files (a runtime plugin it registers serves their imports); its hooks are global, as in Bun (`beforeEach`/`afterEach` around every test, `beforeAll`/`afterAll` once). The top-level `preload` is for runs, not `bun test`, as in Bun 1.4
-- ✅ `mock()`, `spyOn()`, `jest.fn`, `jest.spyOn`
-- ✅ `expect` with `.not`, `.resolves`, `.rejects`, asymmetric matchers (`anything`, `any`, `objectContaining`, `arrayContaining`, `stringContaining`, `stringMatching`) and the common matchers (`toBe`, `toEqual`, `toStrictEqual`, `toThrow`, `toMatchObject`, `toHaveProperty`, `toHaveBeenCalledWith`, …), plus Bun's extras (`toBeEmpty`, `toBeOneOf`, `toSatisfy`, `toStartWith`, `toEndWith`, `toInclude`, `toBeArray`, `toBeString`, `toBeNumber`, `toBeFunction`, `toHaveReturned*`, …)
+- ✅ `bunfig.toml`'s `[test] preload`: run once before the test files (a runtime plugin it registers serves their imports); its hooks are global, as in Bun (`beforeEach`/`afterEach` around every test, `beforeAll`/`afterAll` once). The top-level `preload` is for runs, not `bun test`, as in Bun 1.5
+- ✅ `mock()`, `spyOn()`, `jest.fn`, `jest.spyOn`, `clearAllMocks`/`resetAllMocks`/`restoreAllMocks` and `isMockFunction` on `jest` and `vi`; a mock records `settledResults` and `invocationCallOrder`
+- ✅ `expect` with `.not`, `.resolves`, `.rejects`, asymmetric matchers (`anything`, `any`, `objectContaining`, `arrayContaining`, `stringContaining`, `stringMatching`) and the common matchers (`toBe`, `toEqual`, `toStrictEqual`, `toThrow`, `toMatchObject`, `toHaveProperty`, `toHaveBeenCalledWith`, …), plus Bun's extras (`toBeEmpty`, `toBeOneOf`, `toSatisfy`, `toStartWith`, `toEndWith`, `toInclude`, `toBeArray`, `toBeString`, `toBeNumber`, `toBeFunction`, `toHaveReturned*`, …). Also `toThrowError` and the `toBeCalled*`/`lastCalledWith`/`nthCalledWith` aliases, `toBeTypeOf`, `toBePositive`, `toBeNegative`, `toContainKey(s)`, `toContainAllKeys`, `toContainAnyKeys`, `toContainValue(s)`, `toContainAllValues`, `toContainAnyValues`, `toHaveBeenCalledExactlyOnceWith`, `toHaveBeenCalledBefore`/`After`, `toHaveResolved*`, and `expect.not.objectContaining`/`arrayContaining`/`stringContaining`/`stringMatching`, with Bun's messages.
+  - `toEqual` compares URLSearchParams and Headers by their entries and URLs by `href`, as Bun does; `expect.stringMatching` takes a string as a pattern.
+  - `toThrow` on an async function waits for its promise (the test waits too if nothing awaits it).
 - ✅ `expect.extend` (custom matchers with `this.isNot`, `this.promise`, `this.equals` and `this.utils`' `stringify`, `printReceived`, `printExpected`, `matcherHint`; async matchers and the `expect.<name>()` asymmetric form work too), `expect.assertions(n)` and `expect.hasAssertions()`
 - ✅ Fake timers: `jest.useFakeTimers()` (also `{ now }`) and `useRealTimers`, `advanceTimersByTime`, `advanceTimersToNextTimer`, `runOnlyPendingTimers`, `runAllTimers`, `clearAllTimers`, `getTimerCount`, `isFakeTimers` and `now`, on `jest` and `vi`.
-  - `setTimeout`, `setInterval`, `Date` and `Bun.sleep` run on the fake clock; `setImmediate`, `process.nextTick` and `performance.now` stay real.
-  - As in Bun, the timers stay faked into the next test until `useRealTimers()`.
-  - `runAllTimers` stops with an error after 100000 timers (Bun loops on an interval nothing clears).
+  - `setTimeout`, `setInterval`, `Date`, `performance.now()` (from 0; `setSystemTime` doesn't move it), `requestAnimationFrame` (where a DOM library defined it; 16 ms frames) and `Bun.sleep` run on the fake clock; Vitest's `vi` fakes `setImmediate` too. `process.nextTick` and microtasks stay real.
+  - `toFake`, `doNotFake`, `shouldAdvanceTime`/`advanceTimeDelta` and `advanceTimers` choose what is faked and let the clock move with the real time, with Bun's messages for bad values; `nextTick`, `queueMicrotask` and `hrtime` are accepted but stay real.
+  - As in Bun, the timers stay faked into the next test of the file until `useRealTimers()`.
+  - `runAllTimers` stops with an error after 100000 timers, as Bun does (an interval nothing clears).
+  - `advanceTimersToNextFrame`, `advanceTimersByTimeAsync`, `advanceTimersToNextTimerAsync`, `runAllTimersAsync`, `runOnlyPendingTimersAsync`, `getMockedSystemTime`, `getRealSystemTime`.
+  - As in Bun 1.5, a timeout of 0 fires on `advanceTimersByTime(0)`, `useFakeTimers()` again drops pending timers and restarts the clock, and `clearAllTimers()` with real timers does nothing.
 - ✅ `setSystemTime(date | ms)` from `bun:test` or `jest`: `Date` is frozen at that time (or moves from it with fake timers); no argument restores the real time
 - ✅ Snapshots: `toMatchSnapshot` (with a hint and property matchers) writes `__snapshots__/<file>.snap` in the project in Bun's format, byte for byte, and `toMatchInlineSnapshot` compares and fills in the call's snapshot in the test file.
   - New snapshots are written unless the `CI` environment variable is set (in `runbun.json`'s `env`), where they fail as in Bun; `bun test -u` (`--update-snapshots`) rewrites the ones that differ.
   - Serializing follows Bun's for plain values, arrays, Map, Set, Date, RegExp, errors, class instances and typed arrays; odd built-ins (`Math`, `Promise`, getters) can print differently.
+  - A `.snap` file in Jest's or Vitest's format (by its first line) is read and written back in that format, as Bun 1.5 does: keys joined by spaces (Vitest: ` > `), values as pretty-format prints them, the entries sorted; a new file of a Vitest test is Vitest's. `bun test -u` drops the entries no test asked for, but those of tests that didn't pass. Inline snapshots keep Bun's format.
   - The `snapshots:` totals line is approximate.
-- 🟡 `mock.module(specifier, factory)` and `jest.mock`: imports and requires that come after the call get what the factory returns (project files, packages, and `import`s of built-ins like `node:os`, from `import()` or from modules loaded afterwards). The factory runs at the call, not at the first import as in Bun. A module that is imported already can't be mocked (Bun swaps its live bindings; here the call throws and says so), which includes anything a literal `require("./x")` or a static `import` at the top of the test file pulled in: call `mock.module` first and use `await import()`.
+- 🟡 `mock.module()`, `jest.mock()` and `vi.mock()`: top-level `vi.mock`/`jest.mock` and `vi.hoisted` in a test file or preload run before its imports, as in Bun 1.5. A factory gets `importOriginal`; without one, the `__mocks__` file is used, or the module is automocked; `{ spy: true }` spies on its functions. `vi.importActual`, `vi.importMock`, `jest.requireActual`, `jest.requireMock`, `jest.createMockFromModule`, `vi.doMock`, `vi.unmock` and `vi.mockObject` work. Unlike Bun, the factory runs when `vi.mock` is called, and modules aren't evaluated again for each file: a module an earlier test file imported can't be mocked by a later one, mocking a module again needs the export names of its first mock, and when a file's mocks end only the modules the next file imports itself get the original's exports. `vi.resetModules()` changes nothing. A preload's mocks end with the first file.
+- ✅ `vi.stubEnv`, `vi.stubGlobal`, `vi.unstubAllEnvs`, `vi.unstubAllGlobals`, `vi.waitFor`, `vi.waitUntil`, `vi.mocked`, `vi.hoisted`, `vi.setConfig`, and `aroundEach`/`aroundAll`.
+- ✅ As in Bun 1.5, a test file's fake timers, spies, stubbed variables and globals, and module mocks end with it.
 - 🟡 Coverage: `bun test --coverage` (with `--coverage-reporter text|lcov` and `--coverage-dir`) and `bunfig.toml`'s `[test]` `coverage`, `coverageReporter`, `coverageDir`, `coverageThreshold`, `coverageSkipTestFiles` and `coveragePathIgnorePatterns`.
   - It prints Bun's table (`% Funcs`, `% Lines`, uncovered lines) and writes `coverage/lcov.info` in the project.
   - A file below `coverageThreshold` fails the run: Bun prints nothing more and exits with 1, here the status says "Coverage below threshold".
-  - The browser has no coverage API, so for such a run the project's files are served with counters where Bun's JavaScriptCore counts (its basic blocks), and lines map back to the file through the transpiler's source map as in Bun: on the files we compared, the table and `lcov.info` are those of Bun 1.4.4, byte for byte.
+  - The browser has no coverage API, so for such a run the project's files are served with counters where Bun's JavaScriptCore counts (its basic blocks), and lines map back to the file through the transpiler's source map as in Bun: on the files we compared, the table and `lcov.info` are those of Bun 1.5.0, byte for byte.
   - Known differences: a file the coverage parser can't read is left out of the report; a newer Bun can count differently.
   - With Local Bun on, native Bun counts (`@runbun/connect` 0.4.0 or newer) and its `lcov.info` comes back into the project.
 - ✅ A failed `toEqual`, `toStrictEqual`, snapshot or `toBe` of two strings shows Bun's diff: the whole value, its object keys sorted, with `-` lines for what was expected and `+` lines for what was received (over 2 KiB, 5 lines of context around each change under `@@` headers; a line over 2 KiB loses its middle).
   - In the console it is coloured as Bun colours it on a terminal, with the characters that changed within a line highlighted.
   - A spawned `bun test` writes it plain, as Bun does to a pipe.
-- An uncaught error or unhandled rejection fails the test running at the time (whichever test's code threw it), as in Bun, and the run goes on.
+- An uncaught error or unhandled rejection fails the test running at the time (whichever test's code threw it), as in Bun, and the run goes on; in a `.failing` test it is reported as an unhandled error between tests, and the test is judged by what it throws itself.
 - Unknown matchers throw "is not supported here".
 - `bun test` (in the console or spawned) takes file filters, `-u` / `--update-snapshots`, the coverage flags above, `-t` / `--test-name-pattern` (tests whose name, with their `describe` blocks', matches; the rest count as filtered out), `--timeout`, `--bail[=<n>]`, `--rerun-each`, `--todo` (a `test.todo` with a body runs, and fails if it passes) and `--only`, with Bun's messages for bad values; no other flags.
   - As in Bun, in a file with `.only` tests the others neither run nor count, and a test that runs past its timeout fails with "this test timed out".
@@ -565,6 +612,7 @@ describe("add", () => {
 | `import.meta.dir`, `file`, `path`, `main`, `env` | ✅ Works | `env` is `process.env`. In browser code (HTML imports), only `url`, `dirname` and `filename` are filled in. |
 | `import.meta.resolve` | ✅ Works | A package resolves to its `file:///<path>` URL; browser code gets the browser's own. [Details](#importmetaresolve) |
 | `import(expr)` with a computed path | ✅ Works | |
+| `Promise.allKeyed`, `Promise.allSettledKeyed` | ✅ Works | Firefox 155+ has them; the playground adds them where missing, with JavaScriptCore's behavior and errors. |
 | `fetch("file:///…")` | ✅ Works | Reads project files; `http://localhost:<port>` reaches the program's own servers and those of its child processes and threads. Other URLs go to the network. [Details](#fetchfile) |
 | `Headers#toJSON` | ✅ Works | As in Bun: a plain object of lower-cased names, values joined with `, `, Set-Cookie as an array. |
 | `new Request()` headers | ✅ Works | `request.headers` keeps Cookie, Host, Origin, Referer and Content-Length, as in Bun. `fetch()` sends only what browsers allow. [Details](#new-request-headers) |
@@ -582,6 +630,8 @@ describe("add", () => {
 
 ### `fetch("file:///…")`
 - Reads project files. Relative URLs throw.
+- `http://localhost:<port>` (and `127.0.0.1` and, as in Bun 1.5, any `*.localhost` name) reaches a server this program started, `Bun.serve` or `http.createServer`, or one a child process or `worker_threads` thread of it started, and follows its redirects as Bun does (`redirect: "manual"` and `"error"` too; `response.url` and `redirected` are set).
+- Reads project files. Relative URLs throw. A missing file rejects with Bun's `ENOENT` error (`code`, `path`, `syscall`, `errno`); a directory with `EISDIR`.
 - `http://localhost:<port>` (and `127.0.0.1`) reaches a server this program started, `Bun.serve` or `http.createServer`, or one a child process or `worker_threads` thread of it started, and follows its redirects as Bun does (`redirect: "manual"` and `"error"` too; `response.url` and `redirected` are set).
 - A child process's server isn't reachable.
 - Other URLs go to the network, subject to CORS.
@@ -613,7 +663,7 @@ Ending:
 
 - `process.exit()` in a worker ends only that worker.
 - An uncaught error is the `Worker`'s `error` event (an `ErrorEvent` with the error's text in `message` and `error` null, as in Bun) and ends it with code 1.
-- As in Bun 1.4, a worker has no `self.close`.
+- As in Bun 1.5, a worker has no `self.close`.
 - After `terminate()`, `close` has code 0 (Bun gives 0, now and then 1).
 
 Not supported: only project files: `blob:`, `data:` and `http(s):` URLs throw; `preload` and `smol` are ignored.

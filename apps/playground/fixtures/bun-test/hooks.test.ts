@@ -56,7 +56,7 @@ describe("empty", () => {
   afterAll(() => void ran.push("afterAll of an empty suite"));
 });
 
-// In a skipped suite, each beforeAll and afterAll counts as a skipped test.
+// In a skipped suite, beforeAll and afterAll don't run, and since Bun 1.5 don't count as skipped tests.
 describe.skip("skipped suite", () => {
   beforeAll(() => {});
   afterAll(() => {});

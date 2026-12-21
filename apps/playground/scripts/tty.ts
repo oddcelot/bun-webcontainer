@@ -208,6 +208,10 @@ const lines = (out: string, keep?: RegExp) =>
     .filter((l) => (keep ? keep.test(l) : l.trim() !== ""))
     .join("\n");
 
+/** A terminal like the console's: xterm, without the host's color switches (moon runs tasks with NO_COLOR=true and
+ * CLICOLOR=0, a CI sets CI), which would make native Bun's getColorDepth() 1 where the console's is 8. */
+const terminalEnv = () =>
+  nativeEnv({ TERM: "xterm-256color", COLORTERM: undefined, NO_COLOR: undefined, FORCE_COLOR: undefined, NODE_DISABLE_COLORS: undefined, CLICOLOR: undefined, CLICOLOR_FORCE: undefined, CI: undefined });
 const noNative = process.argv.includes("--no-native");
 const expected = new Map<string, string>();
 if (!noNative) {
@@ -223,7 +227,7 @@ if (!noNative) {
         if (sh(["bun", "install", "--no-progress"], cdir).exitCode !== 0) throw new Error("bun install failed");
       }
       let out = "";
-      const proc = Bun.spawn(["bun", c.file], { cwd: cdir, env: nativeEnv({ TERM: "xterm-256color" }), terminal: { cols: 100, rows: 30, data: (_t: unknown, d: Uint8Array) => void (out += new TextDecoder().decode(d)) } });
+      const proc = Bun.spawn(["bun", c.file], { cwd: cdir, env: terminalEnv(), terminal: { cols: 100, rows: 30, data: (_t: unknown, d: Uint8Array) => void (out += new TextDecoder().decode(d)) } });
       const count = (text: string, w: string) => text.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "").split(w).length - 1;
       const wait = async (w: string, n = 1) => {
         for (let i = 0; i < 100 && count(out, w) < n; i++) await Bun.sleep(100);

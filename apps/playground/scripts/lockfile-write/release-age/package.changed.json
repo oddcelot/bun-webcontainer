@@ -1,0 +1,5 @@
+{
+  "name": "release-age",
+  "dependencies": { "@types/node": "^22", "react": "latest", "typescript": "*", "vite": "^7", "zod": "^4", "hono": "^4" },
+  "devDependencies": { "@biomejs/biome": "^2", "esbuild": "^0.25", "solid-js": "next" }
+}

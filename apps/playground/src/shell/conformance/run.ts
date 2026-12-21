@@ -15,6 +15,7 @@ const shims: Record<string, string> = {
   bun: "bun.ts",
   "bun:test": "bun-test.ts",
   harness: "harness.ts",
+  registry: "registry.ts",
   "bun:ffi": "skip.ts",
   "bun:internal-for-testing": "skip.ts",
 };
@@ -58,10 +59,15 @@ const $ = createDollar({
   // Native programs the tests call: the browser has no processes, so those tests are skipped.
   commands: Object.fromEntries(
     // test_builder.ts's own bunExe() is process.execPath (node here).
-    ["/__native_bun__", process.execPath, "bun", "bash", "sh", "grep", "sed", "awk", "head", "tail", "wc", "sort", "uniq", "tr", "env", "printf", "node", "sleep", "onlyintool", "test", "[", "ln", "chmod", "chown"].map((name) => [
+    // `__native_bun__`: bunExe()'s basename, which tests run from $PATH.
+    ["/__native_bun__", "__native_bun__", process.execPath, "bun", "bash", "sh", "grep", "sed", "awk", "head", "tail", "wc", "sort", "uniq", "tr", "env", "printf", "node", "sleep", "onlyintool", "test", "[", "ln", "chmod", "chown"].map((name) => [
       name,
-      async () => {
-        throw new bunTest.SkipError(`runs the native ${name}`);
+      async (ctx: { argv: string[]; env: Record<string, string>; stdout: { write(t: string): unknown } }) => {
+        // `bun -p '<expression over process.env>'`: what the export tests print, the env being the command's own.
+        if (!name.includes("bun") && name !== process.execPath) throw new bunTest.SkipError(`runs the native ${name}`);
+        if (ctx.argv.length !== 3 || ctx.argv[1] !== "-p" || !/^[\w.,[\]() ]*$/.test(ctx.argv[2])) throw new bunTest.SkipError(`runs the native ${name}`);
+        await ctx.stdout.write(`${new Function("process", `return (${ctx.argv[2]})`)({ env: { ...ctx.env } })}\n`);
+        return 0;
       },
     ]),
   ),
@@ -75,7 +81,8 @@ const $ = createDollar({
 (globalThis as any).Bun = {
   $,
   jest: () => bunTest,
-  file: (p: string) => ({
+  // A Blob of the file as it is now (`new Response(Bun.file(p))` reads that), whose own methods read it when called.
+  file: (p: string) => Object.assign(new Blob(nodeFs.stat(p)?.dir === false ? [readFileSync(p)] : []), {
     name: p,
     [Symbol.for("runbun.shell.filePath")]: p,
     text: async () => readFileSync(p, "utf8"),

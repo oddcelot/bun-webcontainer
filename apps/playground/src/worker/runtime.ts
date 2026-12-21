@@ -1,11 +1,14 @@
+// First: the browser's async work holds the program, in what every other module takes from the globals too.
+import "./browserWork";
 import { BASE } from "../base";
 import { loadResolver, parseData, parseDataFile, resolve } from "../resolver";
 import { loadSemver } from "../semver";
 import { dirname, norm, VFS, type FileData } from "@runbun/vfs";
 import { readConfig } from "../projectConfig";
 import { BUN_NAMES, builtinName, builtins, compressionStreams, installAsyncContext, installTimers, setBunFetch, setExit, setFs, setWatchReport, setRawStdio, setRequire, setStdio } from "./node";
-import { BuildPlugins } from "./buildPlugins";
+import { BuildPlugins, type PluginMessage } from "./buildPlugins";
 import { bundle, type BundleConfig, type BundleLog } from "./bundler";
+import { checkBuild, type CheckData, type CheckLog } from "../check";
 import { setHostVfs } from "./hostPackages";
 import { hash } from "./hash";
 import { CryptoHasher } from "./node/crypto";
@@ -14,14 +17,15 @@ import { Glob } from "./glob";
 import { FileSink } from "./fileSink";
 import { FileSystemRouter } from "./fileSystemRouter";
 import { plugin, pluginImportUrl, pluginRequire, setPluginHost } from "./plugins";
-import { pluginModuleHost, setPluginHook } from "./node/module";
+import { pluginModuleHost, setPluginHook, traceImport } from "./node/module";
 import { installConsole, table } from "./console";
 import { bunInspect, formatLog as formatValues, installWebInspect } from "./inspect";
 import { trackBodies } from "./bodies";
 import { keepRequestHeaders, withHeaders } from "./requestHeaders";
 import { fulfilled, tracked, trackedFn } from "./promises";
 import { createS3 } from "./s3";
-import { currentGeneration, hold, holdUntil, release, whenIdle } from "./loop";
+import { currentGeneration, hold, holdUntil, quietTimeout, release, unheld, whenIdle } from "./loop";
+import { installTopLevelAwait, unsettledReport, whileLoading } from "./topLevelAwait";
 import { frameMapper, installStackTraces, previewSource } from "./sourceMaps";
 import { installDebugger, installNoopDebugger } from "./debugger";
 import { json5Stringify, tomlStringify, yamlStringify } from "./dataStringify";
@@ -37,10 +41,12 @@ import { isProxy } from "./proxies";
 import { markdownWasm, xmlWasm } from "../transpiler";
 import { asyncError, codeError, fsError } from "./node/errors";
 import { capture, runIn } from "./node/asyncHooks";
+import { tracedFetch } from "./node/undiciChannels";
 import { MIME, mimeOf } from "./mime";
 import { hooks, type NodeSocket } from "./node/serve";
 import { acceptConnection, netAddresses, netHooks } from "./node/net";
 import { flushDatabases } from "./node/sqlite";
+import { gunzipAll } from "./node/zlib";
 import { SQL, flushSql, sql } from "./sql";
 import nodePath from "./node/path";
 import process, { env } from "./node/process";
@@ -71,16 +77,24 @@ import { cliPreloads, isShellCommand, isTestFile } from "../scripts";
 import { hideXhr, XHR } from "./xhr";
 import { randomUUIDv7 } from "./uuid";
 import { loopbackWebSocket } from "./loopbackSocket";
+import { installPromiseKeyed } from "./promiseKeyed";
+import { installBuiltins } from "./builtins";
+import { makeFetchSession } from "./fetchSession";
+import { diff as bunDiff } from "./diff";
+import { makeArchive } from "./archive";
+import { makeImage } from "./image";
+import { setClientWebSocket } from "./node/ws";
 
 type Handler = (req: Request, server: unknown) => Response | Promise<Response>;
 type HtmlImport = { __htmlImport: string };
-type RouteValue = Response | Handler | HtmlImport | Partial<Record<string, Handler | Response>>;
+type RouteValue = Response | Blob | Handler | HtmlImport | Partial<Record<string, Handler | Response | Blob>>;
 type Routes = Record<string, RouteValue>;
 type WebSocketHandlers = {
   open?(ws: ServerWebSocket): void;
   message?(ws: ServerWebSocket, message: string | Uint8Array): void;
   close?(ws: ServerWebSocket, code: number, reason: string): void;
   drain?(ws: ServerWebSocket): void;
+  error?(error: unknown, ws: ServerWebSocket): unknown;
 };
 type ErrorHandler = (this: unknown, err: unknown) => unknown;
 type ServeOptions = {
@@ -104,6 +118,26 @@ const g = globalThis as unknown as Record<string, unknown>;
 const selfPost = (self as unknown as Worker).postMessage.bind(self);
 const selfClose = self.close.bind(self);
 const post = (msg: unknown, transfer: Transferable[] = []) => selfPost(msg, transfer);
+
+// A page that isn't cross-origin isolated (an embed whose host isn't) has no `SharedArrayBuffer` global, which Bun
+// always has and packages read when they load (webidl-conversions, under whatwg-url and jsdom). Chrome still has the
+// class, as a shared wasm memory's buffer's. Elsewhere, an object with its prototype's `byteLength` (which no value
+// passes), but not a function: the worker's code that blocks with one (halt, sleepSync) leaves it alone.
+if (typeof SharedArrayBuffer !== "function") {
+  let value: unknown;
+  try {
+    value = new WebAssembly.Memory({ initial: 0, maximum: 0, shared: true }).buffer.constructor;
+  } catch {
+    const prototype = Object.defineProperty({}, "byteLength", {
+      get() {
+        throw new TypeError("Receiver is not a SharedArrayBuffer");
+      },
+      configurable: true,
+    });
+    value = { prototype };
+  }
+  Object.defineProperty(g, "SharedArrayBuffer", { value, writable: true, configurable: true });
+}
 
 // The worker's copy of the page VFS (sent with "start"); node:fs and Bun.file read it synchronously, and
 // writes are mirrored to the page.
@@ -160,8 +194,12 @@ const importUrl = (url: string, options?: ImportCallOptions): Promise<unknown> =
     throw await explainImportFailure(err, url);
   });
 
-/** `import(expr)` in served modules (see rewriteMeta): `file:` URLs and paths, as Bun takes them, load from the VFS. */
-g.__dynamicImport = (from: string, spec: unknown, options?: ImportCallOptions) => {
+/**
+ * `import(expr)` in served modules (see rewriteMeta): `file:` URLs and paths, as Bun takes them, load from the VFS. The
+ * program waits for its modules to load as for its other work (loop.ts); once they run, as they do.
+ */
+g.__dynamicImport = (from: string, spec: unknown, options?: ImportCallOptions) => whileLoading(traceImport(from, spec, () => dynamicImport(from, spec, options)));
+const dynamicImport = (from: string, spec: unknown, options?: ImportCallOptions) => {
   const s = String(spec);
   const builtin = builtinName(s);
   if (builtin !== undefined) return importUrl(`${VFS_ROOT}__node/${builtin}`);
@@ -170,10 +208,20 @@ g.__dynamicImport = (from: string, spec: unknown, options?: ImportCallOptions) =
   if (plugged) return plugged.then((url) => importUrl(url, options));
   // A package resolves from the importer's directory (CommonJS the worker runs itself rewrites literal imports to this too).
   const pkg = !/^(file:|\/|\.|[a-z][a-z\d+.-]*:)/i.test(s) && from.startsWith("file:") ? resolve(s, dirname(norm(decodeURIComponent(new URL(from).pathname))), "import", "bun") : null;
-  const path = pkg ?? (/^(file:|\/|\.)/.test(s) && decodeURIComponent(new URL(s, from).pathname));
+  const url = pkg === null && /^(file:|\/|\.)/.test(s) ? new URL(s, from) : undefined;
+  const path = pkg ?? (url && decodeURIComponent(url.pathname));
   if (!path) return importUrl(s, options);
   const file = norm(path);
-  return importUrl(`${VFS_ROOT}${file.endsWith(".css") ? "__css/" : ""}${file}`, options);
+  // Bun 1.5 keeps the query, as node does: `?t=1` and `?t=2` are two instances of the module (the page serves both).
+  return importUrl(`${VFS_ROOT}${file.endsWith(".css") ? "__css/" : ""}${file}${url?.search ?? ""}`, options);
+};
+/** `import.source(expr)` in served modules (see rewriteMeta): the compiled module of a `.wasm` file (moduleServer.ts sourceModule). */
+g.__importSource = (from: string, spec: unknown) => {
+  const s = String(spec);
+  const pkg = !/^(file:|\/|\.|[a-z][a-z\d+.-]*:)/i.test(s) && from.startsWith("file:") ? resolve(s, dirname(norm(decodeURIComponent(new URL(from).pathname))), "import", "bun") : null;
+  const path = pkg ?? (/^(file:|\/|\.)/.test(s) && decodeURIComponent(new URL(s, from).pathname));
+  if (!path) return Promise.reject(new TypeError(`Cannot import the source of ${JSON.stringify(s)}`));
+  return importUrl(`${VFS_ROOT}__source/${norm(path)}`).then((m) => (m as { default: unknown }).default);
 };
 /** `import.meta.resolve` in served modules (see rewriteMeta), bound to the module's path. */
 g.__importMetaResolve = importMetaResolve;
@@ -193,6 +241,10 @@ setProxyCheck(isProxy);
 g.Buffer ??= (builtins.buffer as { Buffer: unknown }).Buffer;
 installTimers();
 installAsyncContext();
+// Promise.allKeyed and Promise.allSettledKeyed, which JavaScriptCore has and browsers don't yet.
+installPromiseKeyed();
+// RegExp.escape, Math.sumPrecise, Map/WeakMap getOrInsert(Computed), Symbol.dispose, where the browser lacks them.
+installBuiltins();
 hideXhr();
 Object.assign(globalThis, compressionStreams); // gzip, deflate-raw and also brotli, zstd
 
@@ -260,7 +312,7 @@ hooks.listen = (fetch, port) => {
  * Requests the worker made for a page's WebSocket: `server.upgrade(req)` accepts them, once, with the Set-Cookie
  * headers Bun's 101 response would carry.
  */
-const upgrades = new WeakMap<Request, (data: unknown, setCookies: string[]) => void>();
+const upgrades = new WeakMap<Request, (data: unknown, setCookies: string[], headers: [string, string][]) => void>();
 /** Requests `server.upgrade` accepted: their handler may return nothing. */
 const upgraded = new WeakSet<Request>();
 
@@ -337,6 +389,34 @@ class ServerWebSocket {
   getBufferedAmount() {
     return 0;
   }
+  #paused = false;
+  /** Messages that came while paused, delivered on `resume()`. */
+  #held: (string | Uint8Array)[] = [];
+  /** Bun 1.5: stops reading from the socket; what the client sends waits until `resume()`. */
+  pause() {
+    if (this.readyState === 1) this.#paused = true;
+  }
+  resume() {
+    if (!this.#paused) return;
+    this.#paused = false;
+    // Read on the next turn, as Bun's socket is: not inside the `resume()` call.
+    if (this.#held.length) setTimeout(() => this.#drainHeld(), 0);
+  }
+  get isPaused() {
+    return this.readyState === 1 && this.#paused;
+  }
+  #drainHeld() {
+    while (this.#held.length && !this.#paused && this.readyState === 1) this.#deliver(this.#held.shift()!);
+  }
+  /** A message from the client: to `websocket.message`, or held while paused. */
+  received(data: string | Uint8Array) {
+    if (this.readyState !== 1) return;
+    if (this.#paused || this.#held.length) this.#held.push(data);
+    else this.#deliver(data);
+  }
+  #deliver(data: string | Uint8Array) {
+    wsCall(this.inst, this, () => this.inst.websocket.message?.call(undefined, this, data));
+  }
   close(code = 1000, reason = "") {
     if (this.readyState !== 1) return;
     this.port.postMessage({ type: "close", code, reason });
@@ -351,8 +431,30 @@ class ServerWebSocket {
     this.readyState = 3;
     for (const t of this.#subs) this.inst.topics.get(t)?.delete(this);
     this.#subs.clear();
+    this.#held = [];
     this.port.close();
-    this.inst.websocket.close?.(this, code, reason);
+    wsCall(this.inst, this, () => this.inst.websocket.close?.call(undefined, this, code, reason));
+  }
+}
+
+/**
+ * Runs a `websocket` handler as Bun does (`this` is undefined in every one): what it throws goes to
+ * `websocket.error(error, ws)` (Bun 1.5), or is an uncaught exception if there is none. What `error` throws is uncaught too.
+ */
+function wsCall(inst: Instance, ws: ServerWebSocket, run: () => unknown, onThrow?: () => void) {
+  try {
+    run();
+  } catch (err) {
+    if (err === EXIT || halted) throw err;
+    onThrow?.();
+    const onError = inst.websocket.error;
+    if (!onError) return uncaught(err, "uncaughtException");
+    try {
+      onError.call(undefined, err, ws);
+    } catch (e) {
+      if (e === EXIT || halted) throw e;
+      uncaught(e, "uncaughtException");
+    }
   }
 }
 
@@ -375,13 +477,43 @@ function listen(opts: ServeOptions): Instance {
   }
   if (opts.unix) {
     if (servers.some((s) => s.unix === opts.unix))
-      throw Object.assign(new Error(`EADDRINUSE: address already in use, listen '${opts.unix}'`), { code: "EADDRINUSE", syscall: "listen", errno: 0 });
+      throw Object.assign(new Error(`EADDRINUSE: address already in use, listen '${opts.unix}'`), { code: "EADDRINUSE", path: opts.unix, syscall: "listen", errno: -48, address: opts.unix });
     return createInstance(opts);
   }
   const port = Number(opts.port ?? env.PORT ?? env.BUN_PORT ?? 3000);
   if (port !== 0 && (taken.has(port) || servers.some((s) => s.port === port)))
-    throw Object.assign(new Error(`Failed to start server. Is port ${port} in use?`), { code: "EADDRINUSE", syscall: "listen", errno: 0 });
+    throw Object.assign(new Error(`Failed to start server. Is port ${port} in use?`), { code: "EADDRINUSE", syscall: "listen", errno: -48, port });
   return createInstance(opts);
+}
+
+/**
+ * What `server.fetch` gives for a `Bun.file` whose file is gone, as Bun's: the Response, whose body fails to read with
+ * Bun's ENOENT for the file (a request to the server gets a 404 instead, see dispatch).
+ */
+function unreadFile(value: unknown): unknown {
+  const file = value instanceof Response ? served.get(value)?.blob : undefined;
+  if (!(file instanceof BunFile) || vfs.files.has(file.name)) return value;
+  const res = value as Response;
+  res.body?.cancel().catch(() => {});
+  const err = fsError("ENOENT", "open", BunFile.givenPath(file));
+  const out = new Response(new ReadableStream({ start: (c) => c.error(err) }), { status: res.status, statusText: res.statusText, headers: res.headers });
+  Object.defineProperty(out, "url", { value: res.url, configurable: true });
+  // The browser's text() & co. reject a failed stream with its own "Failed to fetch": Bun's error instead.
+  for (const m of ["text", "json", "arrayBuffer", "bytes", "blob", "formData"] as const) {
+    const read = NativeResponse.prototype[m] as ((this: Response) => Promise<unknown>) | undefined;
+    if (!read) continue;
+    Object.defineProperty(out, m, {
+      value: function (this: Response) {
+        return read.call(this).then(
+          () => Promise.reject(err),
+          () => Promise.reject(err),
+        );
+      },
+      configurable: true,
+      writable: true,
+    });
+  }
+  return out;
 }
 
 /** `maxRequestBodySize` as Bun takes it: 128 MiB unless a size is given; a negative one is no limit. */
@@ -397,6 +529,13 @@ const localPeer = (hostname: string): SocketAddress => ({
   port: 49152 + Math.floor(Math.random() * 16384),
 });
 
+/**
+ * A server without `development`, as in Bun 1.5: a development one only under `bun --hot` or `--watch`, outside
+ * `bun test` and with NODE_ENV not production (ServerConfig.rs `default_development`).
+ */
+const defaultDevelopment = () =>
+  !testing && env.NODE_ENV !== "production" && (process.execArgv as string[]).some((a) => /^--(hot|watch)(=|$)/.test(a));
+
 function createInstance(opts: ServeOptions): Instance {
   const requested = Number(opts.port ?? env.PORT ?? env.BUN_PORT ?? 3000);
   // Port 0: the next one no process of the run serves.
@@ -411,8 +550,7 @@ function createInstance(opts: ServeOptions): Instance {
     ephemeral: requested === 0,
     topics: new Map(),
     error: opts.error,
-    // As in Bun: on unless asked off, or NODE_ENV is production.
-    development: opts.development === undefined ? env.NODE_ENV !== "production" : !!opts.development,
+    development: opts.development === undefined ? defaultDevelopment() : !!opts.development,
     maxBody: bodyLimit(opts.maxRequestBodySize),
     unix: opts.unix || undefined,
     server: {},
@@ -446,8 +584,9 @@ function createInstance(opts: ServeOptions): Instance {
       if (!accept) return false;
       upgrades.delete(req);
       upgraded.add(req);
-      const setCookies = [...(o?.headers ? new Headers(o.headers).getSetCookie() : []), ...(requestCookies.get(req)?.toSetCookieHeaders() ?? [])];
-      accept(o?.data, setCookies);
+      const given = o?.headers ? new Headers(o.headers) : undefined;
+      const setCookies = [...(given?.getSetCookie() ?? []), ...(requestCookies.get(req)?.toSetCookieHeaders() ?? [])];
+      accept(o?.data, setCookies, given ? [...given].filter(([k]) => k !== "set-cookie") : []);
       return true;
     },
     publish(topic: string, message: WsPayload) {
@@ -455,6 +594,41 @@ function createInstance(opts: ServeOptions): Instance {
       const subs = inst.topics.get(topic);
       for (const ws of subs ?? []) ws.send(message);
       return subs?.size ? size(message) : 0;
+    },
+    /**
+     * Bun 1.5's `server.fetch(input, init?)`: calls the `fetch` handler directly (not the routes, nor `error`) with
+     * a Request for `input`; a path is joined to the server's own origin (`0.0.0.0` without a hostname).
+     */
+    fetch(input: unknown, init?: { method?: string; headers?: HeadersInit; body?: BodyInit | null }) {
+      const handler = inst.handler;
+      if (!handler) return Promise.reject(new Error("fetch() requires the server to have a fetch handler"));
+      let req: Request;
+      try {
+        if (input instanceof Request) req = input.clone();
+        else if (typeof input === "string" || (typeof input === "object" && input !== null)) {
+          const text = String(input);
+          if (!text) return Promise.reject(new Error("fetch() URL must not be a blank string."));
+          const own = `http://${opts.hostname ?? "0.0.0.0"}:${port}`;
+          const url = URL.canParse(text) ? text : own + text;
+          req = new Request(URL.canParse(url) ? new URL(url).href.split("#")[0] : url, { method: init?.method, headers: init?.headers, body: init?.body });
+        } else {
+          const kind = input === undefined ? "Undefined" : input === null ? "Null" : typeof input === "number" ? "Number" : typeof input === "boolean" ? "Boolean" : typeof input === "symbol" ? "Symbol" : typeof input === "bigint" ? "BigInt" : "Object";
+          return Promise.reject(codeError(TypeError, "ERR_INVALID_ARG_TYPE", `fetch() expects a string, but received ${kind}`));
+        }
+      } catch (err) {
+        return Promise.reject(err);
+      }
+      let value: unknown;
+      try {
+        value = runIn<unknown>(inst.context, handler, inst.server, [req, inst.server]);
+      } catch (err) {
+        return Promise.reject(err);
+      }
+      if (value instanceof Error) return Promise.reject(value);
+      if (value === undefined || value === null) return Promise.reject(new Error("fetch() returned an empty value"));
+      if (value instanceof Promise) return value.then(unreadFile);
+      if (value instanceof Response) Object.defineProperty(value, "url", { value: req.url, configurable: true });
+      return Promise.resolve(unreadFile(value));
     },
     subscriberCount: (topic: string) => inst.topics.get(topic)?.size ?? 0,
     get pendingWebSockets() {
@@ -486,12 +660,13 @@ function createInstance(opts: ServeOptions): Instance {
  * standalone `Headers` keeps them, so responses get one built from their init, plus what Response adds itself
  * (a form's boundary). `instanceof Response` still holds for the browser's own responses (`fetch()` results).
  * Content types follow Bun: a string body has none until it is served (then `text/plain;charset=utf-8`, see
- * servedHeaders), bytes and a stream of a body or Blob are served as `application/octet-stream`, and `Response.json()`
- * says `application/json;charset=utf-8`.
+ * servedHeaders), bytes are served as `application/octet-stream`, a stream of a body or Blob with the type of that
+ * body (streamTypes; `application/octet-stream` if it has none), and `Response.json()` says
+ * `application/json;charset=utf-8`.
  */
 const NativeResponse = Response;
 /** What Bun.serve adds to a response it sends: a default content type, and the body's length where it is known. */
-type Served = { type?: string; implicitType?: boolean; length?: number };
+type Served = { type?: string; implicitType?: boolean; length?: number; bodyType?: string; blob?: Blob; ownHeaders?: boolean };
 const served = new WeakMap<Response, Served>();
 const REDIRECT_STATUS = new Set([301, 302, 303, 307, 308]);
 const hasType = (init?: ResponseInit) => new Headers(init?.headers).has("content-type");
@@ -499,6 +674,11 @@ const hasType = (init?: ResponseInit) => new Headers(init?.headers).has("content
 const bodyStreams = new WeakSet<ReadableStream>();
 /** The length of such a stream where its body's is known (a Response's string, bytes or Blob): Bun sends it. */
 const streamLengths = new WeakMap<ReadableStream, number>();
+/**
+ * The content type such a stream carries, as Bun's do: its body's own (a string's `text/plain;charset=utf-8`, a Blob's
+ * type; not the headers'). A Response made from the stream without a Content-Type is served with it.
+ */
+const streamTypes = new WeakMap<ReadableStream, string>();
 for (const [proto, key] of [[NativeResponse.prototype, "body"], [Request.prototype, "body"]] as const) {
   const get = Object.getOwnPropertyDescriptor(proto, key)?.get;
   if (get)
@@ -506,8 +686,9 @@ for (const [proto, key] of [[NativeResponse.prototype, "body"], [Request.prototy
       get() {
         const s = get.call(this) as ReadableStream | null;
         if (s) bodyStreams.add(s);
-        const length = served.get(this as Response)?.length;
-        if (s && length !== undefined && !(this as Response).bodyUsed) streamLengths.set(s, length);
+        const info = served.get(this as Response);
+        if (s && info?.length !== undefined && !(this as Response).bodyUsed) streamLengths.set(s, info.length);
+        if (s && info?.bodyType) streamTypes.set(s, info.bodyType);
         return s;
       },
       configurable: true,
@@ -519,6 +700,7 @@ Blob.prototype.stream = function stream(this: Blob) {
   const s = blobStream.call(this);
   bodyStreams.add(s);
   streamLengths.set(s, blobSize.call(this) as number);
+  if (this.type) streamTypes.set(s, this.type);
   return s;
 };
 const blobSize = Object.getOwnPropertyDescriptor(Blob.prototype, "size")!.get!;
@@ -538,12 +720,25 @@ class ServerResponse extends NativeResponse {
     super(body, init);
     const headers = new Headers(init?.headers);
     for (const [k, v] of super.headers) if (!headers.has(k)) headers.set(k, v);
-    const info: Served = { length: knownLength(body) };
+    // Made with headers of its own: Bun's then has the body's content type among them too (see fileRange).
+    const info: Served = { length: knownLength(body), ownHeaders: init?.headers !== undefined };
+    // The type a stream of this body carries (bodyStreams): the one Bun gives the body itself, whatever the headers say.
+    if (typeof body === "string") info.bodyType = "text/plain;charset=utf-8";
+    else if (body instanceof ReadableStream) info.bodyType = streamTypes.get(body);
+    else if (body instanceof Blob) {
+      info.bodyType = body.type || undefined;
+      // A Bun.file's: sent as a 404 if the file is gone by then (see dispatch).
+      info.blob = body;
+    }
+    else if (body instanceof URLSearchParams) info.bodyType = "application/x-www-form-urlencoded;charset=UTF-8";
+    // A form's boundary, which only the browser's own header has.
+    else if (body instanceof FormData && !hasType(init)) info.bodyType = super.headers.get("content-type") ?? undefined;
     if (!hasType(init)) {
       if (typeof body === "string") {
         headers.delete("content-type");
         info.type = "text/plain;charset=utf-8";
-      } else if (body instanceof ArrayBuffer || ArrayBuffer.isView(body) || (body instanceof ReadableStream && bodyStreams.has(body))) info.type = "application/octet-stream";
+      } else if (body instanceof ReadableStream && streamTypes.has(body)) info.type = streamTypes.get(body);
+      else if (body instanceof ArrayBuffer || ArrayBuffer.isView(body) || (body instanceof ReadableStream && bodyStreams.has(body))) info.type = "application/octet-stream";
       // A Blob's type, a form's boundary: Bun sends them, but not for HEAD.
       else if (headers.has("content-type")) info.implicitType = true;
     }
@@ -554,7 +749,10 @@ class ServerResponse extends NativeResponse {
     return x instanceof NativeResponse;
   }
   static json(data: unknown, init?: ResponseInit) {
-    const r = new ServerResponse(JSON.stringify(data), init);
+    const text = JSON.stringify(data);
+    // Bun 1.5: undefined, a function or a symbol (no JSON text) is an error, not an empty body.
+    if (text === undefined) throw new TypeError("Value is not JSON serializable");
+    const r = new ServerResponse(text, init);
     if (!hasType(init)) r.headers.set("content-type", "application/json;charset=utf-8");
     return r;
   }
@@ -665,25 +863,36 @@ async function openSocket(inst: Instance, port: MessagePort, path: string, heade
   const req = url ? new Request(url.replace(/^ws/, "http"), { headers: all }) : serverRequest(path, {}, all);
   const toJar = (setCookies: string[]) => !url && setCookies.length && post({ type: "cookies", path, setCookies });
   let ws: ServerWebSocket | undefined;
-  let status: number | undefined;
-  upgrades.set(req, (data, setCookies) => {
+  /** The 101's own headers (`server.upgrade`'s), its Set-Cookie headers first. */
+  let upgradeHeaders: [string, string][] = [];
+  /** Not upgraded: the response, which the program's own client (`ws`'s 'unexpected-response') can read. */
+  let refused: { status?: number; statusText?: string; headers?: [string, string][]; body?: ArrayBuffer } = {};
+  upgrades.set(req, (data, setCookies, extra) => {
     ws = new ServerWebSocket(port, inst, data);
     // The page's WebSocket never sees the 101's headers: its cookies go to the preview's cookie jar (runner.ts),
     // before the socket opens, so the page's next request carries them.
     toJar(setCookies);
+    upgradeHeaders = [...setCookies.map((c): [string, string] => ["set-cookie", c]), ...extra];
   });
   try {
     const { res, setCookies } = await dispatch(inst, req);
     // Not upgraded: as in Bun, the handler's Response goes back with its Set-Cookie headers, then those of what it
     // set or deleted in `req.cookies`. The page's socket only fails; the cookies go to the jar all the same.
     if (!ws) toJar([...(res instanceof Response ? res.headers.getSetCookie() : []), ...setCookies]);
-    if (!ws && res instanceof Response) status = res.status;
+    if (!ws && res instanceof Response) {
+      refused.status = res.status;
+      // A body of a known length (not a stream, which might never end) goes along.
+      if (url) {
+        refused = { status: res.status, statusText: res.statusText, headers: [...servedHeaders(res, setCookies), ["date", new Date().toUTCString()]] };
+        if (served.get(res)?.length !== undefined) refused.body = await res.arrayBuffer().catch(() => undefined);
+      }
+    }
   } catch (err) {
     console.error(err);
   }
   upgrades.delete(req);
   if (!ws) {
-    port.postMessage({ type: "close", code: 1006, reason: "", status });
+    port.postMessage({ type: "close", code: 1006, reason: "", ...refused }, refused.body ? [refused.body] : []);
     return port.close();
   }
   const socket = ws;
@@ -695,12 +904,24 @@ async function openSocket(inst: Instance, port: MessagePort, path: string, heade
       socket.closed(m.code, m.reason);
     } else if (m.type === "message" && socket.readyState === 1) {
       const data = typeof m.data === "string" ? m.data : (builtins.buffer as { Buffer: { from(b: ArrayBuffer): Uint8Array } }).Buffer.from(m.data);
-      inst.websocket.message?.(socket, data);
+      socket.received(data);
     }
   };
   const protocol = headers.find(([k]) => k === "sec-websocket-protocol")?.[1].split(",")[0].trim();
-  port.postMessage({ type: "open", protocol });
-  inst.websocket.open?.(socket);
+  // The program's own client gets the 101's headers, as Bun sends them (`ws`'s 'upgrade' event).
+  const head: [string, string][] | undefined = url
+    ? [
+        ...upgradeHeaders,
+        ["upgrade", "websocket"],
+        ["connection", "Upgrade"],
+        ["sec-websocket-accept", new CryptoHasher("sha1").update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest("base64") as string],
+        ...(protocol ? [["sec-websocket-protocol", protocol] as [string, string]] : []),
+        ["date", new Date().toUTCString()],
+      ]
+    : undefined;
+  port.postMessage({ type: "open", protocol, headers: head });
+  // An `open` that throws drops the connection (1006, `close` runs first), then `error` gets it, as in Bun.
+  wsCall(inst, socket, () => inst.websocket.open?.call(undefined, socket), () => socket.close(1006));
 }
 
 const isHtmlImport = (v: unknown): v is HtmlImport => typeof v === "object" && v !== null && "__htmlImport" in v;
@@ -769,7 +990,7 @@ function bundleHtml(imp: HtmlImport): Promise<HtmlBundle> {
   if (p) return p;
   p = (async (): Promise<HtmlBundle> => {
     const plugins = await BuildPlugins.setup(await staticPlugins(), { entrypoints: [imp.__htmlImport], target: "browser" });
-    const res = await bundle(vfs, { cwd: "/", entryPoints: ["/" + norm(imp.__htmlImport)], target: "browser", format: "esm", outdir: "/__bundle", publicPath: ASSET_PREFIX, sourcemap: "inline", minify: false }, plugins);
+    const res = await bundle(vfs, { cwd: "/", entryPoints: ["/" + norm(imp.__htmlImport)], target: "browser", format: "esm", outdir: "/__bundle", publicPath: ASSET_PREFIX, sourcemap: "inline", minify: false, development: true }, plugins);
     for (const l of res.logs) if (l.level === "error" || l.level === "warning") console[l.level === "error" ? "error" : "warn"](`[bundler] ${formatLog(l)}`);
     const page = res.outputs.find((o) => o.loader === "html");
     await plugins?.end({ success: res.success, outputs: [], logs: [] });
@@ -804,18 +1025,27 @@ async function serveBundledHtml(imp: HtmlImport): Promise<Response> {
  * then `end`, or `error` if the body fails. A `cancel` from the other end (the page went away) cancels the body.
  */
 async function sendResponse(port: MessagePort, res: Response, setCookies: string[] = [], head = false) {
-  port.postMessage({ type: "head", status: res.status, statusText: res.statusText, headers: servedHeaders(res, setCookies, head) });
-  if (!res.body) return port.postMessage({ type: "end" });
+  const sendHead = () => port.postMessage({ type: "head", status: res.status, statusText: res.statusText, headers: servedHeaders(res, setCookies, head) });
+  if (!res.body) return sendHead(), port.postMessage({ type: "end" });
   const reader = res.body.getReader();
   port.onmessage = (e) => {
     if (e.data?.type === "cancel") reader.cancel().catch(() => {});
   };
   try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      const data = (value as Uint8Array).slice().buffer;
+    // As in Bun 1.5, the head goes out once the handler's microtasks have run, before the first chunk if that takes
+    // longer; a stream that failed by then gets an error and no head (the service worker drops the connection).
+    let { ready, done, pending } = await readyChunks(reader);
+    sendHead();
+    const send = (value: Uint8Array) => {
+      const data = value.slice().buffer;
       port.postMessage({ type: "chunk", data }, [data]);
+    };
+    ready.forEach(send);
+    while (!done) {
+      const r = await (pending ?? reader.read());
+      pending = undefined;
+      if (r.done) done = true;
+      else send(r.value);
     }
     port.postMessage({ type: "end" });
   } catch (err) {
@@ -856,8 +1086,12 @@ function routeRequest(req: Request, params: Record<string, string>) {
 async function dispatch(inst: Instance, req: Request, bodySize?: number): Promise<{ res: Response; setCookies: string[] }> {
   if (!inst.unix && !peers.has(req)) peers.set(req, localPeer(new URL(req.url).hostname));
   let res: unknown;
+  // A method Bun's server doesn't know gets its 501. Lower case passes too: Bun's own client sends `patch` as `PATCH`,
+  // the browser's fetch as written.
+  if (!SERVER_METHODS.has(req.method.toUpperCase()) || (req.method !== req.method.toUpperCase() && req.method !== req.method.toLowerCase()))
+    res = new Response(null, { status: 501, headers: { connection: "close" } });
   // A body over `maxRequestBodySize` (its size known: the preview's, a loopback fetch's) never reaches the handler.
-  if (bodySize !== undefined && bodySize > inst.maxBody) res = new Response(null, { status: 413, headers: { connection: "close" } });
+  else if (bodySize !== undefined && bodySize > inst.maxBody) res = new Response(null, { status: 413, headers: { connection: "close" } });
   else
     try {
       res = await route(inst, req);
@@ -865,7 +1099,67 @@ async function dispatch(inst: Instance, req: Request, bodySize?: number): Promis
       res = await failed(inst, req, err);
     }
   if (!(res instanceof Response)) res = notAResponse(inst, req, res);
+  // Bun 1.5: a Bun.file whose file doesn't exist is a 404 with no body and none of the response's headers.
+  const blob = served.get(res as Response)?.blob;
+  if (blob instanceof BunFile && !vfs.files.has(blob.name)) {
+    (res as Response).body?.cancel().catch(() => {});
+    res = new Response(null, { status: 404 });
+  } else if (blob instanceof BunFile) {
+    const part = fileRange(req, res as Response, blob);
+    if (part) {
+      (res as Response).body?.cancel().catch(() => {});
+      res = part;
+    }
+  }
   return { res: res as Response, setCookies: requestCookies.get(req)?.toSetCookieHeaders() ?? [] };
+}
+
+/** The methods Bun's server takes (http_types/Method.rs); any other gets a 501. */
+const SERVER_METHODS = new Set(
+  "ACL BIND CHECKOUT CONNECT COPY DELETE GET HEAD LINK LOCK M-SEARCH MERGE MKACTIVITY MKADDRESSBOOK MKCALENDAR MKCOL MOVE NOTIFY OPTIONS PATCH POST PROPFIND PROPPATCH PURGE PUT QUERY REBIND REPORT SEARCH SOURCE SUBSCRIBE TRACE UNBIND UNLINK UNLOCK UNSUBSCRIBE".split(" "),
+);
+
+/**
+ * A GET or HEAD of a file (a `Bun.file` Response, a file route) with one byte range, as Bun 1.5 answers it: a 206 with
+ * that part, or a 416 for a range past the end (with the Response's headers, which have its content type only if it
+ * was made with headers). Several ranges,
+ * another unit, an end before the start, an If-Range that isn't the response's strong ETag or its Last-Modified, or a
+ * Content-Range of the response's own: the whole file (undefined).
+ */
+function fileRange(req: Request, res: Response, file: Blob): Response | undefined {
+  const range = req.headers.get("range");
+  if (!range || (req.method !== "GET" && req.method !== "HEAD") || res.status !== 200 || res.headers.has("content-range")) return;
+  const m = /^\s*bytes\s*=\s*(\d*)\s*-\s*(\d*)\s*$/i.exec(range);
+  if (!m || (!m[1] && !m[2])) return;
+  const ifRange = req.headers.get("if-range")?.trim();
+  if (ifRange) {
+    const etag = res.headers.get("etag")?.trim();
+    const modified = Date.parse(res.headers.get("last-modified") ?? "");
+    const holds = ifRange.startsWith('"') ? etag === ifRange : !ifRange.startsWith("W/") && !Number.isNaN(modified) && Date.parse(ifRange) === modified;
+    if (!holds) return;
+  }
+  const size = blobSize.call(file) as number;
+  let start: number;
+  let end = size - 1;
+  if (!m[1]) start = Number(m[2]) === 0 ? size : Math.max(0, size - Number(m[2]));
+  else {
+    start = Number(m[1]);
+    if (m[2]) {
+      if (Number(m[2]) < start) return;
+      end = Math.min(Number(m[2]), end);
+    }
+  }
+  const headers = new Headers(res.headers);
+  headers.delete("content-length");
+  headers.set("accept-ranges", "bytes");
+  if (start >= size) {
+    const info = served.get(res);
+    if (info?.implicitType && !info.ownHeaders) headers.delete("content-type");
+    headers.set("content-range", `bytes */${size}`);
+    return new Response(null, { status: 416, headers });
+  }
+  headers.set("content-range", `bytes ${start}-${end}/${size}`);
+  return new Response(Blob.prototype.slice.call(file, start, end + 1), { status: 206, headers });
 }
 
 /**
@@ -913,15 +1207,113 @@ async function route(inst: Instance, req: Request): Promise<Response> {
   for (const [pattern, value] of Object.entries(routes)) {
     const params = matchRoute(pattern, path);
     if (!params) continue;
-    if (value instanceof Response) return value.clone();
+    if (value instanceof Response || value instanceof Blob) {
+      const res = await staticRoute(req, value);
+      if (res) return res;
+      continue;
+    }
     if (isHtmlImport(value)) return serveBundledHtml(value);
     if (typeof value === "function") return call(value, routeRequest(req, params), server);
     // A HEAD to a route with only GET gets GET's response, without its body (as Bun answers it).
     const byMethod = value[req.method] ?? (req.method === "HEAD" ? value.GET : undefined);
-    if (byMethod) return byMethod instanceof Response ? byMethod.clone() : call(byMethod, routeRequest(req, params), server);
+    if (byMethod instanceof Response || byMethod instanceof Blob) {
+      const res = await staticRoute(req, byMethod);
+      if (res) return res;
+      continue;
+    }
+    if (byMethod) return call(byMethod, routeRequest(req, params), server);
   }
-  if (handler) return call(handler, req, server);
+  // `this` is the server, as in Bun.
+  if (handler) return runIn<Response | Promise<Response>>(context, handler, server, [req, server]);
   return new Response("Not Found", { status: 404 });
+}
+
+/** A static route's ETag, as Bun makes it: its bytes' xxHash64 as 16 hex digits, quoted; none without bytes. */
+const routeEtags = new WeakMap<Response | Blob, Promise<string | undefined>>();
+function etagOf(value: Response | Blob) {
+  let p = routeEtags.get(value);
+  if (!p) {
+    const bytes = value instanceof Response ? value.clone().arrayBuffer() : value.arrayBuffer();
+    p = bytes.then((b) => (b.byteLength ? `"${hash.xxHash64(new Uint8Array(b)).toString(16).padStart(16, "0")}"` : undefined));
+    routeEtags.set(value, p);
+  }
+  return p;
+}
+
+/**
+ * A route whose value is a `Response`, a Blob (with an ETag) or a `Bun.file()` (read when asked, with its
+ * Last-Modified; a missing file isn't served: the request goes on to the next route or `fetch`). Any method gets it,
+ * and conditional GETs and HEADs get Bun's 304 or 412 (FileRoute.rs `status_for_preconditions`); a file's, a byte
+ * range (fileRange). A static Response or Blob ignores Range, as in Bun.
+ */
+async function staticRoute(req: Request, value: Response | Blob): Promise<Response | undefined> {
+  let res: Response;
+  let etag: string | undefined;
+  let lastModified: number | undefined;
+  // A `new Response(Bun.file(...))` is a file route too: its headers, the file's Last-Modified, no ETag.
+  const given = value instanceof Response ? served.get(value)?.blob : undefined;
+  const file = value instanceof BunFile ? value : given instanceof BunFile ? given : undefined;
+  let bytes: Uint8Array<ArrayBuffer> | undefined;
+  if (file) {
+    if (!vfs.files.has(file.name)) return;
+    lastModified = file.lastModified;
+    const headers = value instanceof Response ? new Headers(value.headers) : new Headers({ "content-type": file.type });
+    if (!headers.has("last-modified")) headers.set("last-modified", new Date(lastModified).toUTCString());
+    bytes = (await file.bytes()) as Uint8Array<ArrayBuffer>;
+    res = new Response(bytes, { status: value instanceof Response ? value.status : 200, headers });
+  } else {
+    res = value instanceof Response ? value.clone() : new Response(value, { headers: value.type ? { "content-type": value.type } : {} });
+    etag = res.headers.get("etag") ?? (await etagOf(value));
+    if (etag && !res.headers.has("etag")) res.headers.set("etag", etag);
+  }
+  const status = precondition(req, res.status, etag, lastModified);
+  if (status === res.status) {
+    const part = bytes && fileRange(req, res, new Blob([bytes]));
+    if (part) res.body?.cancel().catch(() => {});
+    return part || res;
+  }
+  res.body?.cancel().catch(() => {});
+  return new Response(null, { status, headers: servedHeaders(res, []).filter(([k]) => k !== "content-length") });
+}
+
+/** An entity tag of an If-Match or If-None-Match list: its opaque tag and whether it is weak (ETag.rs `parse`). */
+function entityTag(text: string) {
+  let t = text.trim();
+  const weak = t.startsWith("W/");
+  if (weak) t = t.slice(2).trimStart();
+  if (t.length >= 2 && t.startsWith('"') && t.endsWith('"')) t = t.slice(1, -1);
+  return { tag: t, weak };
+}
+/** The entity tags of a list: a comma inside quotes is part of its tag. */
+const entityTags = (list: string) => (list.match(/(?:[^,"]|"[^"]*"?)+/g) ?? []).map(entityTag);
+
+/** RFC 9110's preconditions as Bun checks them for a static or file route: the status to answer with. */
+function precondition(req: Request, status: number, etag: string | undefined, lastModified: number | undefined): number {
+  if ((req.method !== "GET" && req.method !== "HEAD") || status !== 200) return status;
+  const header = (name: string) => req.headers.get(name) || undefined;
+  const date = (name: string) => {
+    const t = Date.parse(header(name) ?? "");
+    return Number.isNaN(t) ? undefined : t;
+  };
+  const seconds = (ms: number) => Math.floor(ms / 1000);
+  const ifMatch = header("if-match");
+  if (ifMatch !== undefined) {
+    const ours = etag === undefined ? undefined : entityTag(etag);
+    const holds = ifMatch.trim() === "*" || (!!ours && !ours.weak && entityTags(ifMatch).some((t) => !t.weak && t.tag === ours.tag));
+    if (!holds) return 412;
+  } else {
+    const since = date("if-unmodified-since");
+    if (since !== undefined && lastModified !== undefined && seconds(lastModified) > seconds(since)) return 412;
+  }
+  const ifNoneMatch = header("if-none-match");
+  if (ifNoneMatch !== undefined) {
+    const star = ifNoneMatch.trim() === "*";
+    if (star || (etag !== undefined && entityTags(ifNoneMatch).some((t) => t.tag === entityTag(etag).tag))) return 304;
+  } else {
+    const since = date("if-modified-since");
+    if (since !== undefined && lastModified !== undefined && seconds(lastModified) <= seconds(since)) return 304;
+  }
+  return status;
 }
 const fmt = (v: unknown): string => {
   if (typeof v === "string") return v;
@@ -1066,6 +1458,8 @@ async function runChildTests(filters: string[], flags: string[], cwd: string) {
   const { failed, coverageFailed } = await runTestFiles([...files].sort(), (f) => importUrl(`${VFS_ROOT}${f}`), (g.Bun as { version: string }).version, {
     ...options,
     preload: () => bunfigPreloads(true),
+    globals: bunfigTestGlobals,
+    bunfigEnvironment: bunfigTestEnvironment,
     coverage: finish,
     // Named as Bun does for a child: relative to its working directory.
     label: (f) => (root && f.startsWith(`${root}/`) ? f.slice(root.length + 1) : f),
@@ -1115,6 +1509,37 @@ function uncaught(v: unknown, kind: "uncaughtException" | "unhandledRejection", 
  */
 function drained() {
   if (halted) return;
+  if (entryPending) return void quiet(end);
+  end();
+}
+
+/**
+ * The browser's async work holds the program (browserWork.ts), but work it doesn't know of could still be under way, and
+ * ending a program that would have gone on is worse than waiting. So one whose entry waits at a top-level await counts
+ * as stuck only after UNSETTLED_AFTER more in which nothing held it, nothing started (the generation stayed), no module
+ * moved on and no task kept the thread busy (each QUIET_TICK came on time). Anything else starts it over; a hold
+ * schedules the next check itself when it lets go (loop.ts).
+ */
+function quiet(then: () => void) {
+  const seen = currentGeneration();
+  const until = performance.now() + UNSETTLED_AFTER;
+  const tick = (due: number) =>
+    quietTimeout(() => {
+      if (halted || !entryPending || !unheld()) return;
+      const now = performance.now();
+      if (currentGeneration() !== seen || now - due > QUIET_LATE) return quiet(then);
+      if (now >= until) return then();
+      tick(now + QUIET_TICK);
+    }, QUIET_TICK);
+  tick(performance.now() + QUIET_TICK);
+}
+const UNSETTLED_AFTER = 1000;
+const QUIET_TICK = 50;
+/** A tick this late means a task ran meanwhile. */
+const QUIET_LATE = 40;
+
+/** `drained`, once the program is out of work. */
+function end() {
   const before = currentGeneration();
   try {
     process.emit("beforeExit", Number(process.exitCode ?? 0) | 0);
@@ -1122,8 +1547,33 @@ function drained() {
     uncaught(err, "uncaughtException");
   }
   if (halted || currentGeneration() !== before) return;
-  exit(Number(process.exitCode ?? 0) | 0);
+  if (!entryPending) return exit(Number(process.exitCode ?? 0) | 0);
+  // A listener can have settled what the entry waits for: it goes on once the microtasks have run (and then ends here
+  // again, or as usual). Otherwise it never settles, and nothing is left that could settle it: as in Bun 1.5 (and
+  // Node), the warning (none in a thread, or with --no-warnings) and code 13, unless the program chose another code.
+  quietTimeout(() => {
+    if (halted || !entryPending || currentGeneration() !== before || !unheld()) return;
+    const code = Number(process.exitCode ?? 0) | 0;
+    if (code === 0 && !inThread && !(process.execArgv as string[]).includes("--no-warnings")) process.stderr.write(unsettledReport(new URL(VFS_ROOT, location.href).href, (g.Bun as { main: string }).main, (path) => vfs.readText(path)));
+    exit(code || 13);
+  }, 0);
 }
+
+/**
+ * The entry (with its preloads) hasn't settled yet. From the first top-level `await` of one of its modules on, the
+ * program can run out of work before it does (`drained`). Not under `bun --watch` or `--hot`, which keep waiting.
+ */
+let entryPending = false;
+let inThread = false;
+let watchedEarly = false;
+installTopLevelAwait(
+  () => {
+    if (!entryPending || watchedEarly || testing || (process.execArgv as string[]).some((a) => /^--(hot|watch)(=|$)/.test(a))) return;
+    watchedEarly = true;
+    whenIdle(drained);
+  },
+  () => new URL(VFS_ROOT, location.href).href,
+);
 
 
 /**
@@ -1195,7 +1645,8 @@ class BunFile extends Blob {
     const at = (i: number | undefined, dflt: number) => (i === undefined ? dflt : i < 0 ? Math.max(size + i, 0) : Math.min(i, size));
     const from = at(start, 0);
     const to = Math.max(at(end, size), from);
-    return new BunFile("/" + this.name, type ?? "", this.#start + from, this.#start + to);
+    // A file's slice keeps its type, as in Bun (a plain Blob's doesn't).
+    return new BunFile("/" + this.name, type ?? this.type, this.#start + from, this.#start + to);
   }
   write(data: unknown) {
     return tracked(writeFile(this, data));
@@ -1285,7 +1736,9 @@ function directData(data: unknown): string | Uint8Array | undefined {
 async function writeFile(dest: string | URL | BunFile, data: unknown): Promise<number> {
   let out = directData(data);
   if (out === undefined) {
-    if (data instanceof BunFile) out = await data.bytes();
+    const archiveBytes = archive.archiveBytes(data);
+    if (archiveBytes) out = await archiveBytes;
+    else if (data instanceof BunFile) out = await data.bytes();
     else if (data instanceof Blob || data instanceof Response) out = new Uint8Array(await data.arrayBuffer());
     else out = String(data);
   }
@@ -1340,10 +1793,111 @@ type BuildOptions = {
   root?: string;
   plugins?: unknown[];
   throw?: boolean;
+  /** A development build (NODE_ENV, the JSX dev runtime, the `development` condition); unset is production (Bun 1.5). */
+  development?: boolean;
+  emitDCEAnnotations?: boolean;
+  ignoreDCEAnnotations?: boolean;
+  splitRequire?: boolean;
+  modulePreload?: boolean;
+  inputSourcemaps?: boolean;
+  lineLimit?: number;
+  legalComments?: "none" | "inline" | "eof" | "linked" | "external";
+  dropLabels?: string[];
+  features?: string[];
+  cssTarget?: string | string[];
+  jsx?: { runtime?: string; factory?: string; fragment?: string; importSource?: string; development?: boolean; sideEffects?: boolean };
+  tsconfig?: string;
+  tsconfigRaw?: string | object;
+  dts?: boolean;
+  check?: boolean | { runExternalCode?: boolean };
 };
 
+/**
+ * Bun 1.5's newer `Bun.build` options as the bundler takes them, checked with `Config::from_js`'s messages (JSBundler.rs).
+ * `dts` needs declaration output from Bun's type checker, which crates/check-wasm doesn't give: it throws, as `Bun.build`
+ * in an executable built without the checker does, instead of building without declarations. `check` is `buildCheck`.
+ */
+function buildOptions(o: BuildOptions): Partial<BundleConfig> {
+  const invalid = (message: string) => codeError(TypeError, "ERR_INVALID_ARG_TYPE", message);
+  if (o.dts) throw invalid("dts: the playground's Bun.build can't write declaration files. Run `bun check` (or `bun --check <file>`) in the console to type check");
+  const loose = (v: unknown) => (v === undefined || v === null ? undefined : !!v);
+  const strings = (name: "dropLabels" | "features") => {
+    const v = o[name];
+    if (v === undefined || v === null) return undefined;
+    if (!Array.isArray(v)) throw invalid(`${name} must be an array`);
+    return v.map(String);
+  };
+  let lineLimit: number | undefined;
+  if (o.lineLimit !== undefined && o.lineLimit !== null) {
+    const n = o.lineLimit as unknown;
+    if (typeof n !== "number") throw invalid(`The "lineLimit" property must be of type number. Received ${typeof n}`);
+    if (!Number.isInteger(n)) throw invalid('The "lineLimit" property must be of type integer. Received number');
+    if (n < 0 || n > 4294967295) throw codeError(RangeError, "ERR_OUT_OF_RANGE", `The value of "lineLimit" is out of range. It must be >= 0 and <= 4294967295. Received ${n}`);
+    lineLimit = n;
+  }
+  const legal = o.legalComments as unknown;
+  if (legal !== undefined && legal !== null) {
+    if (typeof legal !== "string") throw invalid("legalComments must be a string");
+    if (!["none", "inline", "eof", "linked", "external"].includes(legal)) throw invalid('legalComments must be one of "none", "inline", "eof", "linked", "external"');
+  }
+  let cssTarget: string[] | undefined;
+  if (o.cssTarget !== undefined) {
+    const list = Array.isArray(o.cssTarget) ? o.cssTarget : [o.cssTarget];
+    if (Array.isArray(o.cssTarget) && list.length === 0) throw invalid("Expected cssTarget to have at least one target");
+    if (list.some((t) => typeof t !== "string")) throw invalid("Expected cssTarget to be a string or an array of strings");
+    cssTarget = list;
+  }
+  let jsx: BundleConfig["jsx"];
+  if (o.jsx) {
+    if (typeof o.jsx !== "object") throw invalid("jsx must be an object");
+    const j = o.jsx;
+    const text = (v: unknown) => (v === undefined || v === null ? undefined : String(v));
+    const runtime = text(j.runtime);
+    const name = runtime?.toLowerCase();
+    jsx = {
+      runtime:
+        name === undefined ? undefined : name === "classic" || name === "react" ? "classic" : name === "automatic" || name === "react-jsx" || name === "react-jsxdev" ? "automatic" : name === "preserve" ? "preserve" : undefined,
+      factory: text(j.factory),
+      fragment: text(j.fragment),
+      importSource: text(j.importSource),
+      development: loose(j.development),
+      sideEffects: loose(j.sideEffects),
+    };
+    if (runtime !== undefined && !jsx.runtime)
+      throw invalid(`Invalid jsx.runtime: '${runtime}'. Must be one of: 'classic', 'automatic', 'preserve', 'react', 'react-jsx', or 'react-jsxdev'`);
+  }
+  let tsconfigRaw: string | undefined;
+  if (o.tsconfigRaw) {
+    if (o.tsconfig !== undefined) throw invalid("Cannot use both tsconfigRaw and tsconfig");
+    const raw = o.tsconfigRaw;
+    if (typeof raw === "string") tsconfigRaw = raw;
+    else if (typeof raw === "object" && !Array.isArray(raw)) tsconfigRaw = JSON.stringify(raw);
+    else throw invalid("tsconfigRaw must be a string or an object");
+  }
+  return {
+    ignoreDCEAnnotations: loose(o.ignoreDCEAnnotations),
+    splitRequire: loose(o.splitRequire),
+    modulePreload: loose(o.modulePreload),
+    inputSourcemaps: loose(o.inputSourcemaps),
+    lineLimit,
+    legalComments: legal as BundleConfig["legalComments"],
+    dropLabels: strings("dropLabels"),
+    features: strings("features"),
+    cssTarget,
+    jsx,
+    tsconfigRaw,
+    tsconfig: o.tsconfig === undefined ? undefined : "/" + norm(nodePath.resolve(String(o.tsconfig))),
+  };
+}
+
+// `level` as Bun's (`bun_ast::Kind::string`): a warning is "warn".
 const buildLog = (l: BundleLog) =>
-  Object.assign(new Error(l.message), { name: "BuildMessage", level: l.level, message: l.message, position: l.file ? { file: l.file, line: l.line, column: l.column } : null });
+  Object.assign(new Error(l.message), { name: "BuildMessage", level: l.level === "warning" ? "warn" : l.level, message: l.message, position: l.file ? { file: l.file, line: l.line, column: l.column } : null });
+/** What plugin hooks returned in `errors` / `warnings`, as `Bun.build`'s logs (bundler_plugin.rs `to_build_messages`). */
+const pluginLogs = (messages: PluginMessage[]) =>
+  messages.map((m) =>
+    buildLog({ level: m.error ? "error" : "warning", message: m.text, ...(m.location?.file !== undefined && { file: m.location.file, line: m.location.line ?? 0, column: (m.location.column ?? 0) + 1 }) }),
+  );
 const formatLog = (l: BundleLog) => `${l.level}: ${l.message}${l.file ? `\n    at ${l.file}:${l.line}:${l.column}` : ""}`;
 
 /** `Bun.build`'s `env` as the bundler takes it, with the worker's `process.env` as the variables it reads. */
@@ -1371,9 +1925,17 @@ function buildNaming(naming: BuildOptions["naming"]): BundleConfig["naming"] {
  */
 async function build(opts: BuildOptions) {
   // As Bun's `Config::from_js`: the plugins' `setup` runs first and may change the options it reads after.
-  const plugins = await BuildPlugins.setup(opts.plugins, opts as Record<string, unknown>);
-  for (const ext of Object.keys(opts.loader ?? {}))
-    if (ext.length < 2 || !ext.startsWith(".")) throw new TypeError("loader property names must be file extensions, such as '.txt'");
+  const plugins = await BuildPlugins.setup(opts.plugins, opts as Record<string, unknown>, pluginLogs);
+  let newer: Partial<BundleConfig>;
+  try {
+    for (const ext of Object.keys(opts.loader ?? {}))
+      if (ext.length < 2 || !ext.startsWith(".")) throw new TypeError("loader property names must be file extensions, such as '.txt'");
+    newer = buildOptions(opts);
+  } catch (e) {
+    // A build that fails before it starts still disposes its plugins (bundler_plugin.rs `dispose`).
+    plugins?.dispose();
+    throw e;
+  }
   const entryPoints = (opts.entrypoints ?? []).map((e) => "/" + norm(nodePath.resolve(e.startsWith("file:") ? new URL(e).pathname : e)));
   const sm = opts.sourcemap;
   const config: BundleConfig = {
@@ -1396,14 +1958,26 @@ async function build(opts: BuildOptions) {
     drop: opts.drop,
     rootDir: opts.root === undefined ? undefined : "/" + norm(nodePath.resolve(opts.root)),
     ...buildEnv(opts.env),
+    development: opts.development === undefined ? undefined : !!opts.development,
+    emitDCEAnnotations: opts.emitDCEAnnotations === undefined ? undefined : !!opts.emitDCEAnnotations,
+    ...newer,
   };
   const outdir = opts.outdir ? "/" + norm(nodePath.resolve(opts.outdir)) : undefined;
   if (outdir) config.outdir = outdir;
   const res = await bundle(vfs, config, plugins);
+  if (res.invalid !== undefined) {
+    plugins?.dispose();
+    throw codeError(TypeError, "ERR_INVALID_ARG_TYPE", res.invalid);
+  }
   const logs = res.logs.map(buildLog);
+  if (res.success && opts.check) {
+    const checked = await buildCheck(config);
+    logs.push(...checked.logs);
+    res.success = checked.ok;
+  }
   if (!res.success) {
     const result = { success: false, outputs: [] as BuildArtifact[], logs };
-    await plugins?.end(result);
+    await plugins?.end(result, pluginLogs);
     if (opts.throw === false) return result;
     throw Object.assign(new AggregateError(logs, "Bundle failed"), { name: "AggregateError" });
   }
@@ -1417,8 +1991,35 @@ async function build(opts: BuildOptions) {
   for (const o of outputs) o.sourcemap = outputs.find((m) => m.kind === "sourcemap" && m.path === `${o.path}.map`) ?? null;
   if (outdir) for (const o of outputs) await writeFile(o.path, o);
   const result = { success: true, outputs, logs };
-  await plugins?.end(result);
+  // `runOnEndCallbacks`: an onEnd that returns errors fails the build, which then throws unless `throw: false`.
+  const ended = await plugins?.end(result, pluginLogs);
+  if (ended?.newErrors && opts.throw !== false) throw Object.assign(new AggregateError(logs, "Bundle failed"), { name: "AggregateError" });
   return result;
+}
+
+/** A BuildMessage of the type checker, as check_command.rs `log_data_of` fills it: position with the line's text, notes. */
+const checkPosition = (d: CheckData) =>
+  d.file === undefined ? null : { lineText: d.lineText ?? "", file: d.file, namespace: "file", line: d.line, column: d.column, length: d.length, offset: d.offset };
+const checkLog = (l: CheckLog) =>
+  Object.assign(new Error(l.data.text), {
+    name: "BuildMessage",
+    level: l.level === "warning" ? "warn" : l.level,
+    message: l.data.text,
+    position: checkPosition(l.data),
+    notes: l.notes.map((n) => ({ message: n.text, position: checkPosition(n) })),
+  });
+/**
+ * `Bun.build({ check: true })` (bundle_v2.rs `type_check`): once the bundler has read every file, crates/check-wasm checks
+ * the entry points and what they import with the build's `tsconfig` and conditions; its errors fail the build. The
+ * checker reads the files from the VFS, not from the bundle (a plugin's contents aren't checked as such).
+ */
+async function buildCheck(config: BundleConfig) {
+  // Glob entry points as the bundler expands them (check_command.rs `pages_of`: files only).
+  const entryPoints = config.entryPoints.flatMap((e) =>
+    /[*?{[]/.test(e) ? [...new Glob(e.slice(1)).scanSync({ cwd: "/", onlyFiles: true })].sort().map((p) => "/" + norm(p)) : [e],
+  );
+  const checked = await checkBuild(vfs, entryPoints, config.tsconfig, config.conditions);
+  return { ok: checked.ok, logs: checked.logs.map(checkLog) };
 }
 
 /**
@@ -1426,7 +2027,9 @@ async function build(opts: BuildOptions) {
  * A relative URL is invalid, as in Bun: the worker's own URL would make it a request to the playground.
  */
 const networkFetch = globalThis.fetch;
-const loopback = new Set(["localhost", "127.0.0.1", "[::1]", "0.0.0.0"]);
+const loopbackNames = new Set(["localhost", "127.0.0.1", "[::1]", "0.0.0.0"]);
+/** A host name that reaches this machine: as of Bun 1.5 also any `*.localhost` (RFC 6761). */
+const loopback = { has: (hostname: string) => loopbackNames.has(hostname) || hostname.endsWith(".localhost") };
 const fileFetch = async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = input instanceof Request ? input.url : String(input);
   if (!URL.canParse(url)) throw Object.assign(new TypeError("fetch() URL is invalid"), { code: "ERR_INVALID_URL" });
@@ -1455,7 +2058,12 @@ const fileFetch = async (input: RequestInfo | URL, init?: RequestInit) => {
   }
   const path = norm(decodeURIComponent(new URL(url).pathname));
   const data = vfs.readBytes(path);
-  if (data === undefined) throw new TypeError(`fetch failed: no such file /${path}`);
+  if (data === undefined) {
+    // Bun 1.5's error: a TypeError with the system error's fields (node-fetch takes it as a FetchError).
+    const [code, errno, syscall, what] = vfs.isDir(path) ? ["EISDIR", -21, "read", "illegal operation on a directory"] : ["ENOENT", -2, "stat", "no such file or directory"];
+    const shown = `/${path}${vfs.isDir(path) && url.endsWith("/") && path ? "/" : ""}`;
+    throw Object.assign(new TypeError(`${code}: ${what}, ${syscall} '${shown}'`), { code, path: shown, syscall, errno });
+  }
   return new Response(data.slice());
 };
 
@@ -1527,32 +2135,42 @@ const macrotask = () =>
 const connectionReset = () => fetchError("ECONNRESET", "ECONNRESET: The socket connection was closed unexpectedly");
 
 /**
- * A response body as a client of Bun.serve gets it. Bun sends the head with the first chunk, and what the stream has
- * ready without waiting along with it: a stream that fails before then drops the connection (fetch rejects), one that
- * fails later ends the body with the same error. A stream that ended by then has its length sent too, as Bun does.
+ * What a response body has ready once the handler's microtasks have run, as Bun 1.5 looks before it sends the head:
+ * the chunks, whether the stream ended, and the read still waiting if not. Throws if the stream failed by then (Bun
+ * drops the connection); a stream that fails later fails after the head.
  */
-async function eagerBody(stream: ReadableStream<Uint8Array>): Promise<{ body: ReadableStream<Uint8Array>; length?: number }> {
-  const reader = stream.getReader();
+async function readyChunks(reader: ReadableStreamDefaultReader<Uint8Array>) {
   const ready: Uint8Array[] = [];
   let pending: Promise<ReadableStreamReadResult<Uint8Array>> | undefined;
   let done = false;
-  try {
-    for (let r = await reader.read(); ; ) {
-      if (r.done) {
-        done = true;
-        break;
-      }
-      ready.push(r.value);
-      const next = reader.read();
-      const settled = await Promise.race([next, macrotask()]);
-      if (!settled) {
-        pending = next;
-        // Read later; until then a failure is this one's to report.
-        next.catch(() => {});
-        break;
-      }
-      r = settled;
+  for (;;) {
+    const next = reader.read();
+    const settled = await Promise.race([next, macrotask()]);
+    if (!settled) {
+      pending = next;
+      // Read later; until then a failure is this one's to report.
+      next.catch(() => {});
+      break;
     }
+    if (settled.done) {
+      done = true;
+      break;
+    }
+    ready.push(settled.value);
+  }
+  return { ready, done, pending };
+}
+
+/**
+ * A response body as a client of Bun.serve gets it. Bun sends the head with what the stream has ready (readyChunks),
+ * without waiting for more: a stream that failed before then drops the connection (fetch rejects), one that fails
+ * later ends the body with the same error. A stream that ended by then has its length sent too, as Bun does.
+ */
+async function eagerBody(stream: ReadableStream<Uint8Array>): Promise<{ body: ReadableStream<Uint8Array>; length?: number }> {
+  const reader = stream.getReader();
+  let ready: Uint8Array[], done: boolean, pending: Promise<ReadableStreamReadResult<Uint8Array>> | undefined;
+  try {
+    ({ ready, done, pending } = await readyChunks(reader));
   } catch {
     throw connectionReset();
   }
@@ -1614,11 +2232,27 @@ async function loopbackFetch(inst: Instance, req: Request): Promise<Response> {
     req = new Request(next, nextInit);
   }
 }
+// What it publishes to node:diagnostics_channel's undici:* channels, as Bun's does.
+const undiciFetch = tracedFetch(fileFetch, BUN_VERSION);
 globalThis.fetch = trackedFn(function fetch(input: RequestInfo | URL, init?: RequestInit) {
-  return fileFetch(input, init);
+  const badSession = fetchSession.checkSession(init);
+  if (badSession) return Promise.reject(badSession);
+  return undiciFetch(input, init);
 }) as typeof fetch;
 // undici, node-fetch & co. (node/bunPackages.ts) keep this one even after a program replaces the global.
 setBunFetch(globalThis.fetch);
+// Bun.FetchSession: checks its options, then hands requests to this fetch (the browser owns the connections).
+const fetchSession = makeFetchSession(globalThis.fetch);
+// Bun.Archive over the project's files; Bun.write takes one too (writeFile).
+const archive = makeArchive({ fs: () => builtins.fs as never, isBunFile: (v): v is BunFile => v instanceof BunFile });
+
+// Bun.Image over the browser's codecs, and Blob#image() (Bun.file(…).image() too).
+const image = makeImage({
+  readPath: (path) => (builtins.fs as { readFileSync(p: string): Uint8Array }).readFileSync(path),
+  isLazyBlob: (v) => v instanceof BunFile || s3.isS3File(v),
+  write: (dest, data) => (globalThis as unknown as { Bun: { write(d: unknown, b: Uint8Array): Promise<number> } }).Bun.write(dest, data),
+});
+Object.defineProperty(Blob.prototype, "image", { value: image.image, writable: true, enumerable: true, configurable: true });
 
 /** The browser's WebSocket client, holding the program while it is connecting or open (loop.ts), as Bun's does. */
 if (typeof globalThis.WebSocket === "function") {
@@ -1634,6 +2268,8 @@ if (typeof globalThis.WebSocket === "function") {
     const inst = ownServer(url.href.replace(/^ws/, "http"));
     return inst && ((headers, port) => void openSocket(inst, port, url.pathname + url.search, headers, url.href));
   });
+  // `ws`'s client wraps this one, even after a program replaces the global.
+  setClientWebSocket(globalThis.WebSocket);
 }
 
 const HTML_ESCAPES: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#x27;" };
@@ -1811,7 +2447,7 @@ async function main() {
     hash,
     // Bun's deflate is raw (no zlib header), like its inflate.
     gzipSync: (d: Compressible, o?: { level?: number }) => fflate.gzipSync(compressible(d), level(o)),
-    gunzipSync: (d: Compressible) => fflate.gunzipSync(compressible(d)),
+    gunzipSync: (d: Compressible) => gunzipAll(compressible(d)),
     deflateSync: (d: Compressible, o?: { level?: number }) => fflate.deflateSync(compressible(d), level(o)),
     inflateSync: (d: Compressible) => fflate.inflateSync(compressible(d)),
     // zstd runs in compress-wasm, instantiated on first use.
@@ -1825,6 +2461,10 @@ async function main() {
     Glob,
     FileSystemRouter,
     plugin,
+    diff: bunDiff,
+    Archive: archive.Archive,
+    Image: image.Image,
+    FetchSession: fetchSession.FetchSession,
     S3Client: s3.S3Client,
     s3: s3.s3,
     sql,
@@ -1999,6 +2639,27 @@ function bunfigPreloadSpecs(test: boolean): string[] {
   return typeof list === "string" ? [list] : Array.isArray(list) ? list.filter((s): s is string => typeof s === "string") : [];
 }
 
+/** bunfig.toml's `[test] globals` (in the working directory): `"vitest"` gives test files Vitest's globals. */
+function bunfigTestGlobals(): string | undefined {
+  const dir = norm(process.cwd());
+  const text = vfs.readText(dir ? `${dir}/bunfig.toml` : "bunfig.toml");
+  if (text === undefined) return undefined;
+  const globals = (parseData(text, "toml") as { test?: { globals?: unknown } } | null)?.test?.globals;
+  return typeof globals === "string" ? globals : undefined;
+}
+
+/** bunfig.toml's `[test] environment` (in the working directory): the DOM of test files without a comment naming one. */
+function bunfigTestEnvironment(): string | undefined {
+  const dir = norm(process.cwd());
+  const text = vfs.readText(dir ? `${dir}/bunfig.toml` : "bunfig.toml");
+  if (text === undefined) return undefined;
+  const environment = (parseData(text, "toml") as { test?: { environment?: unknown } } | null)?.test?.environment;
+  if (environment === undefined) return undefined;
+  if (typeof environment !== "string") throw new Error(`expected string but received ${typeof environment}`);
+  if (!["node", "jsdom", "happy-dom"].includes(environment)) throw new Error(`expected "environment" to be "node", "jsdom" or "happy-dom" but received ${JSON.stringify(environment)}`);
+  return environment;
+}
+
 /**
  * `bun test --coverage` (the flags, bunfig.toml's `[test]`): the files that load from now on count, and what reports
  * them once the tests are done (whether that fails the run). Undefined without coverage; throws Bun's error for an
@@ -2029,7 +2690,7 @@ async function testCoverage(flags: string[], print: (table: string) => void = (t
 /** A preload's VFS path, resolved from the working directory (a bare name is a package); throws Bun's error if none. */
 function resolvePreload(spec: string): string {
   const path = resolve(spec, norm(process.cwd()), "import", "bun");
-  if (path === null) throw new Error(`preload not found "${spec}"`);
+  if (path === null) throw new Error(`preload not found: "${spec}"`);
   return path;
 }
 
@@ -2111,7 +2772,7 @@ self.addEventListener("message", async (e: MessageEvent) => {
       post({ type: "ready", failed: 1 });
       return;
     }
-    const { failed, results, coverageFailed } = await runTestFiles(e.data.tests, (f) => importUrl(`${VFS_ROOT}${f}`), (g.Bun as { version: string }).version, { ...options, preload: () => bunfigPreloads(true), coverage: finish }).catch((err) => (post({ type: "console", level: "error", text: fmt(err) }), { failed: 1, results: undefined, coverageFailed: undefined }));
+    const { failed, results, coverageFailed } = await runTestFiles(e.data.tests, (f) => importUrl(`${VFS_ROOT}${f}`), (g.Bun as { version: string }).version, { ...options, preload: () => bunfigPreloads(true), globals: bunfigTestGlobals, bunfigEnvironment: bunfigTestEnvironment, coverage: finish }).catch((err) => (post({ type: "console", level: "error", text: fmt(err) }), { failed: 1, results: undefined, coverageFailed: undefined }));
     post({ type: "ready", failed, results, coverageFailed });
     return;
   }
@@ -2123,6 +2784,8 @@ self.addEventListener("message", async (e: MessageEvent) => {
   (g.Bun as { main: string }).main = process.argv[1] = `/${e.data.entry}`;
   // A package's bin run from a script (`"dev": "vite --port 3000"`) reads its arguments here.
   process.argv.splice(2, Infinity, ...((e.data.args as string[] | undefined) ?? []));
+  inThread = !!e.data.thread;
+  entryPending = true;
   try {
     const code = (e.data.thread as ThreadInfo | undefined)?.eval;
     // bunfig.toml's `preload`, then the command line's (`bun -r ./p.ts main.ts`; with `bun run`, bunfig.toml's
@@ -2158,12 +2821,14 @@ self.addEventListener("message", async (e: MessageEvent) => {
     // A program that a preloaded plugin's onLoad takes is loaded through it, as Bun loads its entry (plugins.ts).
     const plugged = htmlEntry || code !== undefined ? undefined : await pluginImportUrl(`/${e.data.entry}`, `/${e.data.entry}`);
     const mod = (htmlEntry ? serveHtmlEntry(e.data.entry, process.argv.slice(2)) : code !== undefined ? evalThread(code) : await importUrl(plugged ?? entryUrl)) as { default?: ServeOptions };
+    entryPending = false;
     // Bun serves an entry whose default export has a fetch handler (Hono's `export default app`), unless that
     // port is already served (Elysia's `export default app.listen(3000)`).
     const def = mod.default;
     const port = Number(def?.port ?? env.PORT ?? env.BUN_PORT ?? 3000);
     if (typeof def?.fetch === "function" && !servers.some((s) => s.server === def || s.port === port)) listen(def);
   } catch (err) {
+    entryPending = false;
     // Ends the program (the "exit" message ends the start too), unless an uncaughtException listener takes it; Bun
     // passes it as the entry's rejection.
     uncaught(err, "uncaughtException", "unhandledRejection");

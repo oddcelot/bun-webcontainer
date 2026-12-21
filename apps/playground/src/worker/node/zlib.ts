@@ -6,6 +6,7 @@ import { brotliCompress, brotliDecompress, BROTLI_TRUNCATED, zstdCompress, zstdD
 import { brotliConstants, zstdConstants } from "./zlibConstants";
 import { codeError } from "./errors";
 import stream from "./stream";
+import zip from "./zip";
 
 type Data = string | ArrayBuffer | ArrayBufferView;
 type Options = { level?: number; memLevel?: number; dictionary?: Data; info?: boolean; finishFlush?: number; params?: Record<number, number> };
@@ -131,12 +132,13 @@ function brotliInflate(d: Uint8Array, o?: Options): Uint8Array {
   throw Object.assign(new Error("Decompression failed"), { code: `ERR_${name.slice("BROTLI_DECODER".length)}`, errno: r });
 }
 
-/** zstd's statuses as node:zlib's errors under Bun. Input that ends inside a frame gives no error there, just no output. */
+/** zstd's statuses as node:zlib's errors under Bun. Since Bun 1.5, input that is empty or ends inside a frame is a
+ * Z_BUF_ERROR, as in Node (Bun.zstdDecompressSync of empty input still returns an empty buffer). */
 function zstdInflate(d: Uint8Array, o?: Options): Uint8Array {
   paramEntries(o, (k) => ZSTD_DECOMPRESS_KEYS.has(k), "zstd");
-  const r = zstdDecompress(d);
+  const r = d.byteLength === 0 ? ZSTD.TRUNCATED : zstdDecompress(d);
   if (typeof r !== "number") return r;
-  if (r === ZSTD.TRUNCATED) return new Uint8Array(0);
+  if (r === ZSTD.TRUNCATED) throw Object.assign(new Error("unexpected end of file"), { code: "Z_BUF_ERROR", errno: constants.Z_BUF_ERROR });
   const [code, errno, message] =
     r === ZSTD.BAD_FRAME
       ? ["ZSTD_error_prefix_unknown", zstdConstants.ZSTD_error_prefix_unknown, "Unknown frame descriptor"]
@@ -150,7 +152,7 @@ function zstdInflate(d: Uint8Array, o?: Options): Uint8Array {
 
 const SYNC: Record<Kind, (d: Uint8Array, o?: Options) => Uint8Array> = {
   gzip: (d, o) => fflate.gzipSync(d, deflateOpts(o)),
-  gunzip: (d) => fflate.gunzipSync(d),
+  gunzip: (d) => gunzipAll(d),
   deflate: (d, o) => fflate.zlibSync(d, deflateOpts(o)),
   inflate: (d, o) => fflate.unzlibSync(d, inflateOpts(o)),
   deflateRaw: (d, o) => fflate.deflateSync(d, deflateOpts(o)),
@@ -273,6 +275,49 @@ function crc32(data: Data, value = 0): number {
   return ~c >>> 0;
 }
 
+/** Where the gzip member at the start of `d` ends: after the first trailer (CRC-32, size) that matches `out`, or -1. */
+function memberEnd(d: Uint8Array, out: Uint8Array, header: number): number {
+  const size = out.length >>> 0;
+  let crc: number | undefined;
+  const at = (i: number) => (d[i] | (d[i + 1] << 8) | (d[i + 2] << 16) | (d[i + 3] << 24)) >>> 0;
+  for (let i = header + 10; i <= d.length; i++) {
+    if (at(i - 4) !== size) continue;
+    if (i === d.length || at(i - 8) === (crc ??= crc32(out))) return i;
+  }
+  return -1;
+}
+
+/** The length of the gzip header at the start of `d` (RFC 1952: flags FEXTRA, FNAME, FCOMMENT, FHCRC), or -1. */
+function headerLength(d: Uint8Array): number {
+  if (d.length < 10 || d[0] !== 0x1f || d[1] !== 0x8b || d[2] !== 8) return -1;
+  const flags = d[3];
+  let at = 10;
+  if (flags & 4) at += 2 + (d[10] | (d[11] << 8));
+  for (const bit of [8, 16]) if (flags & bit) while (at < d.length && d[at++]);
+  if (flags & 2) at += 2;
+  return at <= d.length ? at : -1;
+}
+
+/** Every member of gzip data, as node and Bun 1.5 decode a concatenated gzip file (fflate's gunzipSync stops after the
+ *  first, and sizes its output by the last four bytes). Bytes after a member that don't start another one are ignored. */
+export function gunzipAll(data: Uint8Array): Uint8Array {
+  // Not gzip: fflate's error, as before.
+  if (headerLength(data) < 0) return fflate.gunzipSync(data);
+  const parts: Uint8Array[] = [];
+  for (let rest = data, h = headerLength(rest); h >= 0; h = headerLength(rest)) {
+    const out = fflate.inflateSync(rest.subarray(h));
+    parts.push(out);
+    const end = memberEnd(rest, out, h);
+    if (end < 0) break;
+    rest = rest.subarray(end);
+  }
+  if (parts.length === 1) return parts[0];
+  const all = new Uint8Array(parts.reduce((n, c) => n + c.length, 0));
+  let at = 0;
+  for (const c of parts) (all.set(c, at), (at += c.length));
+  return all;
+}
+
 const zlib: Record<string, unknown> = {
   constants,
   codes: { Z_OK: 0, Z_STREAM_END: 1, Z_NEED_DICT: 2, Z_ERRNO: -1, Z_STREAM_ERROR: -2, Z_DATA_ERROR: -3, Z_MEM_ERROR: -4, Z_BUF_ERROR: -5, Z_VERSION_ERROR: -6 },
@@ -290,5 +335,7 @@ for (const kind of Object.keys(SYNC) as Kind[]) {
     return createStream(kind, opts);
   };
 }
+// Bun 1.5's ZIP archives: ZipEntry, ZipBuffer, ZipFile, createZipArchive(Sync), zipFiles, get/setMaxZipContentSize.
+Object.assign(zlib, zip);
 
 export default zlib;

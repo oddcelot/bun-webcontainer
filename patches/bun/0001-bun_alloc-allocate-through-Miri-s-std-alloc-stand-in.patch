@@ -1,0 +1,201 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Stefan Kopco <hey@oddcelot.dev>
+Date: Sat, 19 Dec 2026 12:09:04 +0100
+Subject: [PATCH] bun_alloc: allocate through Miri's std::alloc stand-in on
+ wasm
+
+wasm64-unknown-unknown has no OS backend for bun_malloc (mmap, threads, TLS) and an empty libc crate. bun_alloc takes miri.rs, which implements the mi_* functions on std::alloc with per-heap block lists, and drops the bun_malloc dependency there; miri.rs defines the few items it otherwise borrows from bun_malloc as no-ops. wasm_libc.rs is mounted as crate::libc for malloc/realloc/free, page_size() is the 64 KiB wasm page, and 64-bit layout asserts are gated on target_pointer_width.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/bun_alloc/Cargo.toml   |  4 ++-
+ src/bun_alloc/arena_box.rs |  3 ++
+ src/bun_alloc/baby_vec.rs  |  2 ++
+ src/bun_alloc/lib.rs       | 14 +++++++--
+ src/bun_alloc/miri.rs      | 59 ++++++++++++++++++++++++++++++++++++++
+ src/bun_alloc/wasm_libc.rs | 16 +++++++++++
+ 6 files changed, 95 insertions(+), 3 deletions(-)
+ create mode 100644 src/bun_alloc/wasm_libc.rs
+
+diff --git a/src/bun_alloc/Cargo.toml b/src/bun_alloc/Cargo.toml
+index 3717b9dab..12b3cf975 100644
+--- a/src/bun_alloc/Cargo.toml
++++ b/src/bun_alloc/Cargo.toml
+@@ -12,5 +12,7 @@ workspace = true
+ [dependencies]
+ libc.workspace = true
+ bun_dispatch.workspace = true
+-bun_malloc.workspace = true
+ bun_wyhash.workspace = true
++
++[target.'cfg(not(target_family = "wasm"))'.dependencies]
++bun_malloc.workspace = true
+diff --git a/src/bun_alloc/arena_box.rs b/src/bun_alloc/arena_box.rs
+index 5129dd21f..b0f390e33 100644
+--- a/src/bun_alloc/arena_box.rs
++++ b/src/bun_alloc/arena_box.rs
+@@ -53,8 +53,11 @@ unsafe impl Allocator for FreesOnly<'_> {
+ /// See the module doc.
+ pub struct ArenaBox<'a, T: ?Sized>(Box<T, FreesOnly<'a>>);
+ 
++#[cfg(target_pointer_width = "64")] // wasm-experiment
+ const _: () = assert!(size_of::<ArenaBox<'static, u64>>() == 8);
++#[cfg(target_pointer_width = "64")] // wasm-experiment
+ const _: () = assert!(size_of::<ArenaBox<'static, [u64]>>() == 16);
++#[cfg(target_pointer_width = "64")] // wasm-experiment
+ const _: () = assert!(size_of::<Option<ArenaBox<'static, [u64]>>>() == 16);
+ 
+ impl<'a, T: ?Sized> ArenaBox<'a, T> {
+diff --git a/src/bun_alloc/baby_vec.rs b/src/bun_alloc/baby_vec.rs
+index 0a4b7509b..cc6c16ff8 100644
+--- a/src/bun_alloc/baby_vec.rs
++++ b/src/bun_alloc/baby_vec.rs
+@@ -24,7 +24,9 @@ pub struct BabyVec<T, A: Allocator + Copy = Global> {
+     alloc: A,
+ }
+ 
++#[cfg(target_pointer_width = "64")] // wasm-experiment
+ const _: () = assert!(size_of::<BabyVec<u8>>() == 16);
++#[cfg(target_pointer_width = "64")] // wasm-experiment
+ const _: () = assert!(size_of::<ArenaVec<'static, u8>>() == 24);
+ 
+ // SAFETY: same as `Vec<T, A>` — `Send`/`Sync` follow `T` and the allocator
+diff --git a/src/bun_alloc/lib.rs b/src/bun_alloc/lib.rs
+index ce5768b93..d8387aeac 100644
+--- a/src/bun_alloc/lib.rs
++++ b/src/bun_alloc/lib.rs
+@@ -22,12 +22,15 @@ pub enum LinkedSignatures {}
+ // Re-exports
+ // ──────────────────────────────────────────────────────────────────────────
+ 
+-#[cfg(not(miri))]
++#[cfg(not(any(miri, target_family = "wasm")))] // wasm-experiment: wasm takes Miri's stand-in
+ pub use bun_malloc as mimalloc;
+ pub mod c_thunks;
+-#[cfg(miri)]
++#[cfg(any(miri, target_family = "wasm"))] // wasm-experiment
+ #[path = "miri.rs"]
+ pub mod mimalloc;
++#[cfg(target_family = "wasm")] // wasm-experiment
++#[path = "wasm_libc.rs"]
++mod libc;
+ 
+ // PORTING.md §Allocators: AST crates thread an `Arena`; non-AST use Vec/Box
+ // (global mimalloc). `Arena` is the real per-heap `MimallocArena` — unlike
+@@ -102,6 +105,8 @@ pub mod stack_fallback;
+ /// Raw alloc/free matching the `#[global_allocator]` (`mi_*` normally, libc under ASAN).
+ pub mod default_alloc {
+     use core::ffi::c_void;
++    #[cfg(target_family = "wasm")] // wasm-experiment
++    use crate::libc;
+ 
+     #[inline]
+     pub fn malloc(size: usize) -> *mut c_void {
+@@ -577,6 +582,11 @@ pub fn page_size() -> usize {
+             GetSystemInfo(&mut info);
+             info.dw_page_size as usize
+         }
++        // wasm-experiment: WASM linear memory grows in 64 KiB pages.
++        #[cfg(target_family = "wasm")]
++        {
++            65536
++        }
+     })
+ }
+ 
+diff --git a/src/bun_alloc/miri.rs b/src/bun_alloc/miri.rs
+index cd73cbe1d..c3801982a 100644
+--- a/src/bun_alloc/miri.rs
++++ b/src/bun_alloc/miri.rs
+@@ -10,10 +10,69 @@ use core::sync::atomic::{AtomicPtr, AtomicUsize};
+ 
+ #[cfg(bun_locked_environment)]
+ pub use bun_malloc::mi_is_read_from_environment;
++#[cfg(not(target_family = "wasm"))] // wasm-experiment
+ pub use bun_malloc::{
+     MI_MAX_ALIGN_SIZE, Opt, mi_collect, mi_on_thread_idle, mi_on_thread_idle_end,
+     mi_on_thread_idle_start, mi_process_info, mi_stats,
+ };
++#[cfg(target_family = "wasm")] // wasm-experiment: bun_malloc has no wasm backend
++pub use wasm::*;
++
++#[cfg(target_family = "wasm")] // wasm-experiment
++mod wasm {
++    use core::fmt;
++
++    pub const MI_MAX_ALIGN_SIZE: usize = 16;
++
++    #[derive(Clone, Copy)]
++    pub enum Opt {
++        ShowErrors,
++        PurgeDelay,
++    }
++
++    impl Opt {
++        pub fn set(self, _value: i64) {}
++    }
++
++    pub fn mi_collect(_force: bool) {}
++    pub fn mi_on_thread_idle() {}
++    pub unsafe fn mi_on_thread_idle_start() -> bool {
++        false
++    }
++    pub fn mi_on_thread_idle_end() {}
++
++    #[allow(clippy::too_many_arguments)]
++    pub fn mi_process_info(
++        elapsed_msecs: Option<&mut usize>,
++        user_msecs: Option<&mut usize>,
++        system_msecs: Option<&mut usize>,
++        current_rss: Option<&mut usize>,
++        peak_rss: Option<&mut usize>,
++        current_commit: Option<&mut usize>,
++        peak_commit: Option<&mut usize>,
++        page_faults: Option<&mut usize>,
++    ) {
++        for out in [
++            elapsed_msecs,
++            user_msecs,
++            system_msecs,
++            current_rss,
++            peak_rss,
++            current_commit,
++            peak_commit,
++            page_faults,
++        ]
++        .into_iter()
++        .flatten()
++        {
++            *out = 0;
++        }
++    }
++
++    pub fn mi_stats() -> impl fmt::Display {
++        ""
++    }
++}
+ 
+ /// Miri's memory is never refused for a while.
+ pub mod patient {
+diff --git a/src/bun_alloc/wasm_libc.rs b/src/bun_alloc/wasm_libc.rs
+new file mode 100644
+index 000000000..4221ac6cf
+--- /dev/null
++++ b/src/bun_alloc/wasm_libc.rs
+@@ -0,0 +1,16 @@
++//! wasm-experiment: the `libc` items this crate names, for `target_family = "wasm"` where the
++//! `libc` crate has none. Mounted as `crate::libc`; the allocation functions are the stand-in allocator.
++
++use core::ffi::c_void;
++
++pub(crate) unsafe fn malloc(size: usize) -> *mut c_void {
++    crate::mimalloc::mi_malloc(size)
++}
++
++pub(crate) unsafe fn realloc(p: *mut c_void, size: usize) -> *mut c_void {
++    unsafe { crate::mimalloc::mi_realloc(p, size) }
++}
++
++pub(crate) unsafe fn free(p: *mut c_void) {
++    unsafe { crate::mimalloc::mi_free(p) }
++}

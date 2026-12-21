@@ -159,7 +159,7 @@ if (process.argv.includes("--native")) {
   process.stdout.write(JSON.stringify(runAll(B.markdown, B.XML)));
 } else {
   const wasm = readFileSync(new URL("../../target/wasm64-unknown-unknown/release/bun_transpile_wasm.wasm", import.meta.url));
-  const { instance } = await WebAssembly.instantiate(wasm, { env: { resolve_specifier: () => 0n } });
+  const { instance } = await WebAssembly.instantiate(wasm, { env: { resolve_specifier: () => 0n }, bun_sys: new Proxy({}, { get: () => () => -38n }) /* ENOSYS: no file system */ });
   const w = instance.exports as Record<string, Function> & { memory: WebAssembly.Memory };
   const call = (fn: string, input: Uint8Array, ...args: number[]): string | { error: string } => {
     const len = BigInt(input.length);

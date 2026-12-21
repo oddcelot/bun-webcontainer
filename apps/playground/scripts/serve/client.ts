@@ -22,7 +22,7 @@ export async function client(http: string, ws: string): Promise<string[]> {
   log("body of 17", await get("/body", { method: "POST", body: "x".repeat(17) }));
   log("requestIP", await get("/ip"));
 
-  // A stream's head goes out with its first chunk (or its end); one that fails before it resets the connection.
+  // Bun 1.5 sends a stream's head without waiting for its first chunk; one that has failed by then resets the connection.
   let t0 = performance.now();
   const late = await fetch(http + "/late");
   log("late: head waits for the first chunk", performance.now() - t0 >= 300, late.status, JSON.stringify(await late.text()));
@@ -79,6 +79,20 @@ export async function client(http: string, ws: string): Promise<string[]> {
   a.close(4001, "bye");
   log("a closed:", await aClosed, "c:", await next(c));
   c.close();
+  // Bun 1.5: websocket.error gets what a handler throws; pause() holds what the client sends until resume().
+  const t = await open("/ws?name=t");
+  log("t:", await next(t));
+  t.send("throw");
+  log("t:", await next(t));
+  const o = await open("/ws?name=open-throws").catch((e: Error) => e.message);
+  if (typeof o !== "string") log("open-throws:", await closed(o));
+  else log("open-throws:", o);
+  log("t:", await next(t), await next(t), await next(t));
+  t.send("pause");
+  log("t:", await next(t));
+  t.send("while paused");
+  log("t:", await next(t), await next(t), await next(t));
+  t.close(4003);
   log("no upgrade:", await open("/nows").then(() => "opened", (e: Error) => e.message));
   return lines;
 }
@@ -111,6 +125,11 @@ export async function nodeClient(ws: string): Promise<string[]> {
   log("a:", await next(a), "b:", await next(b));
   a.send(new Uint8Array([1, 2, 3]));
   log("a:", await next(a));
+  // Sent once the server has paused: frames it had read already would still come (as from one TCP segment).
+  a.send("pause");
+  const paused = await next(a);
+  a.send("held");
+  log("a paused:", paused, "|", await next(a), "|", await next(a), "b:", await next(b));
   const bClosed = new Promise<string>((r) => b.addEventListener("close", (e) => r(`${e.code} ${JSON.stringify(e.reason)}`)));
   a.close(4001, "bye");
   log("b:", await next(b));

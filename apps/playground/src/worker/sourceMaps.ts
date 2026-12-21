@@ -6,6 +6,7 @@
 //   registered with its mappings and the lines V8 puts before a function's body.
 import { decodeMappings, originalPosition, type Mappings } from "../sourceMap";
 import { XHR } from "./xhr";
+import { WORKER_ORIGIN } from "./workerLocation";
 
 const MAP_PREFIX = "\n//# sourceMappingURL=data:application/json;base64,";
 
@@ -101,7 +102,7 @@ export function mapLocation(root: string, url: string, line: number, column: num
     locate = servedLocator(url);
     if (facades.has(url)) return "";
   } else if ((locate = evaluatedLocator(url))) path = decode(new URL(url).pathname);
-  else return url.startsWith(self.location.origin + "/") ? "" : null;
+  else return url.startsWith(WORKER_ORIGIN + "/") ? "" : null;
   const pos = locate?.(line - 1, column - 1);
   if (pos) mapped.add(path);
   return pos ? { path, line: pos[0] + 1, column: pos[1] + 1, mapped: true } : { path, line, column, mapped: false };

@@ -1,11 +1,16 @@
 import { BASE } from "../base";
 import { XHR } from "../worker/xhr";
+import type { VFS } from "@runbun/vfs";
+import { createSysImports } from "@runbun/vfs/sysHost";
+import { globAlias } from "../resolver";
 import { FLAGS, LOADER_NUMBERS, type RuntimeOptions } from "./options";
 
 // Bun's own transpiler (bun_js_parser + bun_js_printer) compiled to wasm64; see crates/transpile-wasm.
 // Output matches `bun build --no-bundle --target=browser`.
 
-const { RUNTIME_TRANSPILER, IMPORT_META_REQUIRE, PACKAGE_TYPE_COMMONJS, PACKAGE_TYPE_MODULE, SYNC_ESM, SOURCE_MAP, DEBUG, NO_DEAD_CODE_ELIMINATION } = FLAGS;
+const { RUNTIME_TRANSPILER, IMPORT_META_REQUIRE, PACKAGE_TYPE_COMMONJS, PACKAGE_TYPE_MODULE, SYNC_ESM, SOURCE_MAP, DEBUG, NO_DEAD_CODE_ELIMINATION, IMPORT_META_GLOB, COMMONJS } = FLAGS;
+/** transpile-wasm's `KIND_GLOB_ALIAS`: the parser asks where an aliased `import.meta.glob` pattern is. */
+const KIND_GLOB_ALIAS = 512;
 
 type Exports = {
   memory: WebAssembly.Memory;
@@ -70,8 +75,11 @@ const tsFlags = (t: TsconfigFlags) => (t.experimentalDecorators ? 1 : 0) | (t.em
 /** Import kinds the resolver is asked about (bun_ast::ImportKind): `import`/`export ... from`, and `import("literal")`. */
 export type ImportKind = "stmt" | "dynamic";
 
-/** Returns the specifier to print instead, or null to keep it. */
-export type Resolver = (specifier: string, kind: ImportKind) => string | null;
+/**
+ * Returns the specifier to print instead, or null to keep it. `source`: a source phase import (`import source x from`,
+ * `import.source(x)`), printed as a plain one: the module it names must have the source as its default export.
+ */
+export type Resolver = (specifier: string, kind: ImportKind, source?: boolean) => string | null;
 
 let ready: Promise<Exports> | undefined;
 /** The instance, once loaded (by `load` or `loadSync`). */
@@ -79,6 +87,9 @@ let loaded: Exports | undefined;
 // The wasm import is global to the instance; calls are synchronous, so the current call's resolver lives here.
 let current: Resolver | undefined;
 let resolveError: unknown;
+/** The file system `import.meta.glob` walks during the current call (its `bun_sys` imports); none: ENOSYS. */
+let currentSys: Record<string, (...args: never[]) => bigint> | undefined;
+const sysOf = new WeakMap<VFS, Record<string, (...args: never[]) => bigint>>();
 /** SHA-256 of the wasm, set once it loads: output from another build of the transpiler can differ. */
 let wasmId = "";
 
@@ -91,7 +102,8 @@ function instantiate(module: WebAssembly.Module): Exports {
     resolve_specifier(ptr: bigint, len: bigint, kind: number): bigint {
       try {
         const spec = dec.decode(new Uint8Array(w.memory.buffer, Number(ptr), Number(len)));
-        const r = current?.(spec, kind === 4 ? "dynamic" : "stmt");
+        // `importer dir \0 pattern` in, `dir \0 pattern` out (Bun's resolver, through tsconfig `paths` and `imports`).
+        const r = kind === KIND_GLOB_ALIAS ? globAlias(...(spec.split("\0") as [string, string]))?.join("\0") : current?.(spec, (kind & 255) === 4 ? "dynamic" : "stmt", (kind & 256) !== 0);
         if (r == null || r === spec) return 0n;
         const b = enc.encode(r);
         const p = w.alloc(BigInt(8 + b.length));
@@ -105,7 +117,9 @@ function instantiate(module: WebAssembly.Module): Exports {
       }
     },
   };
-  w = new WebAssembly.Instance(module, { env }).exports as unknown as Exports;
+  // Bun's syscalls (crates/sys-host), which only `import.meta.glob` makes: on the VFS of the call in progress.
+  const bun_sys = new Proxy({}, { get: (_, name: string) => (...args: never[]) => (currentSys ? currentSys[name](...args) : -38n) });
+  w = new WebAssembly.Instance(module, { env, bun_sys }).exports as unknown as Exports;
   return w;
 }
 
@@ -147,19 +161,38 @@ const dec = new TextDecoder();
  * modules for its runtime. With `sourceMap`, the JS is followed by a NUL and its source map's `mappings` (see
  * src/sourceMap.ts). With `debug`, instrumented for the step debugger, then a NUL and the probe table (debugProtocol.ts).
  * With `keepDeadCode`, unused expressions stay, as Bun keeps them in a `bun test --coverage` run (coverage/instrument.ts).
+ * `test`: FLAGS.TEST_ENTRY (and VITEST_GLOBALS) for a `bun test` file or preload, FLAGS.COMMONJS for a CommonJS
+ * function body (see transpileSync), else 0.
+ * With `glob`, `import.meta.glob(...)` calls are expanded over that VFS, as Bun's runtime does (`path` from its root);
+ * an aliased pattern (`@/pages/*`) goes through the resolver loaded in this context (resolver.ts `globAlias`).
  */
-export async function transpile(source: string, path: string, tsconfig: TsconfigFlags = {}, resolve?: Resolver, metaRequire = false, sourceMap = false, debug = false, keepDeadCode = false): Promise<string> {
+export async function transpile(source: string, path: string, tsconfig: TsconfigFlags = {}, resolve?: Resolver, metaRequire = false, sourceMap = false, debug = false, keepDeadCode = false, test = 0, glob?: VFS): Promise<string> {
   const w = await (ready ??= load());
-  const flags = tsFlags(tsconfig) | (metaRequire ? IMPORT_META_REQUIRE : 0) | (sourceMap ? SOURCE_MAP : 0) | (debug ? DEBUG : 0) | (keepDeadCode ? NO_DEAD_CODE_ELIMINATION : 0);
+  const flags = tsFlags(tsconfig) | (metaRequire ? IMPORT_META_REQUIRE : 0) | (sourceMap ? SOURCE_MAP : 0) | (debug ? DEBUG : 0) | (keepDeadCode ? NO_DEAD_CODE_ELIMINATION : 0) | test | (glob ? IMPORT_META_GLOB : 0);
   const loader = loaderOf(path);
   current = resolve;
   resolveError = undefined;
   try {
-    return call(w, resolve ? "transpile_resolve_c" : "transpile_flags_c", path, source, loader, flags, jsxKey(tsconfig), NO_OPTIONS, () => {
-      if (resolveError !== undefined) throw resolveError;
-    });
+    return withGlob(w, glob, () =>
+      call(w, resolve ? "transpile_resolve_c" : "transpile_flags_c", path, source, loader, flags, jsxKey(tsconfig), NO_OPTIONS, () => {
+        if (resolveError !== undefined) throw resolveError;
+      }),
+    );
   } finally {
     current = undefined;
+  }
+}
+
+/** Runs `f` with `glob` (if any) as the file system `import.meta.glob` walks (the `bun_sys` imports). */
+function withGlob<T>(w: Exports, glob: VFS | undefined, f: () => T): T {
+  if (!glob) return f();
+  let sys = sysOf.get(glob);
+  if (!sys) sysOf.set(glob, (sys = createSysImports(glob, () => w.memory).bun_sys as unknown as Record<string, (...args: never[]) => bigint>));
+  currentSys = sys;
+  try {
+    return f();
+  } finally {
+    currentSys = undefined;
   }
 }
 
@@ -261,10 +294,13 @@ export function runtimeTranspile(op: RuntimeOp, source: string | null, loader: s
 /**
  * `transpile` without a resolver, synchronous (in the worker, loading the module on first use): for CommonJS the
  * worker loads at run time, which Bun's runtime transpiles as `bun build --no-bundle` does (the JSX runtime imported).
- * `sourceMap`, `debug` and `keepDeadCode` as for `transpile`.
+ * `sourceMap`, `debug` and `keepDeadCode` as for `transpile`. With `glob`, parsed as Bun's runtime parses CommonJS
+ * (FLAGS.COMMONJS: `import.meta` left for the caller to provide) and `import.meta.glob(...)` expanded over that VFS.
  */
-export function transpileSync(source: string, path: string, tsconfig: TsconfigFlags = {}, sourceMap = false, debug = false, keepDeadCode = false): string {
-  return call(loadSync(), "transpile_flags_c", path, source, loaderOf(path), tsFlags(tsconfig) | (sourceMap ? SOURCE_MAP : 0) | (debug ? DEBUG : 0) | (keepDeadCode ? NO_DEAD_CODE_ELIMINATION : 0), jsxKey(tsconfig), NO_OPTIONS);
+export function transpileSync(source: string, path: string, tsconfig: TsconfigFlags = {}, sourceMap = false, debug = false, keepDeadCode = false, glob?: VFS): string {
+  const w = loadSync();
+  const flags = tsFlags(tsconfig) | (sourceMap ? SOURCE_MAP : 0) | (debug ? DEBUG : 0) | (keepDeadCode ? NO_DEAD_CODE_ELIMINATION : 0) | (glob ? IMPORT_META_GLOB | COMMONJS : 0);
+  return withGlob(w, glob, () => call(w, "transpile_flags_c", path, source, loaderOf(path), flags, jsxKey(tsconfig), NO_OPTIONS));
 }
 
 /** Loads the transpiler, so that `moduleKind` can run synchronously on the page too. */
@@ -287,10 +323,12 @@ export function moduleKind(source: string, path: string, tsconfig: TsconfigFlags
 /**
  * An ES module as the body of a function of `hmr` (transpile-wasm's SYNC_ESM): for `require()` of one the worker
  * hasn't imported, which it runs synchronously (worker/node/module.ts). Throws Bun's error for top-level await.
- * `sourceMap`, `debug` and `keepDeadCode` as for `transpile`.
+ * `sourceMap`, `debug`, `keepDeadCode` and `glob` as for `transpile`.
  */
-export function transpileSyncEsm(source: string, path: string, tsconfig: TsconfigFlags = {}, sourceMap = false, debug = false, keepDeadCode = false): string {
-  return call(loadSync(), "transpile_flags_c", path, source, loaderOf(path), tsFlags(tsconfig) | SYNC_ESM | (sourceMap ? SOURCE_MAP : 0) | (debug ? DEBUG : 0) | (keepDeadCode ? NO_DEAD_CODE_ELIMINATION : 0), jsxKey(tsconfig), NO_OPTIONS);
+export function transpileSyncEsm(source: string, path: string, tsconfig: TsconfigFlags = {}, sourceMap = false, debug = false, keepDeadCode = false, glob?: VFS): string {
+  const w = loadSync();
+  const flags = tsFlags(tsconfig) | SYNC_ESM | (sourceMap ? SOURCE_MAP : 0) | (debug ? DEBUG : 0) | (keepDeadCode ? NO_DEAD_CODE_ELIMINATION : 0) | (glob ? IMPORT_META_GLOB : 0);
+  return withGlob(w, glob, () => call(w, "transpile_flags_c", path, source, loaderOf(path), flags, jsxKey(tsconfig), NO_OPTIONS));
 }
 
 type DataEntry = "markdown_html_c" | "markdown_ansi_c" | "markdown_events_c" | "xml_parse_c";

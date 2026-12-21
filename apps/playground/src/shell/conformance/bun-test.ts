@@ -41,7 +41,12 @@ const fmt = (name: string, row: unknown) => {
 export function test(name: string, fn: () => unknown, _timeout?: unknown) {
   cases.push({ name: [...prefix, name].join(" > "), file: currentFile, fn, skip: skipping });
 }
-const skipTest = (reason: string) => (name: string, fn: () => unknown) => cases.push({ name: [...prefix, name].join(" > "), file: currentFile, fn, skip: reason });
+const skipTest = (reason: string) =>
+  Object.assign((name: string, fn: () => unknown) => void cases.push({ name: [...prefix, name].join(" > "), file: currentFile, fn, skip: reason }), {
+    // `test.concurrent.skipIf(c).each([...])(name, fn)`
+    each: (rows: unknown[]) => (name: string, fn: (...a: any[]) => unknown) =>
+      rows.forEach((r) => cases.push({ name: [...prefix, fmt(name, r)].join(" > "), file: currentFile, fn: () => fn(...(Array.isArray(r) ? r : [r])), skip: reason })),
+  });
 test.todo = skipTest("todo");
 test.skip = skipTest("skip");
 test.failing = skipTest("failing");
@@ -84,6 +89,9 @@ function matchers(actual: any, not: boolean) {
     toBeGreaterThan: (n: number) => check(actual > n, () => `expected ${actual} > ${n}`),
     toBeGreaterThanOrEqual: (n: number) => check(actual >= n, () => `expected ${actual} >= ${n}`),
     toBeLessThan: (n: number) => check(actual < n, () => `expected ${actual} < ${n}`),
+    // Each of the expected properties, compared deeply (nested objects as a whole).
+    toMatchObject: (e: Record<string, unknown>) =>
+      check(actual != null && Object.entries(e).every(([k, v]) => isDeepStrictEqual(actual[k], v)), () => `expected ${str(actual)} to match ${JSON.stringify(e)}`),
     toHaveLength: (n: number) => check(actual?.length === n, () => `expected length ${n}, got ${actual?.length}`),
     toThrow: (e?: unknown) => {
       let threw: unknown;

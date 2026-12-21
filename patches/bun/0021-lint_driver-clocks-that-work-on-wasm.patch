@@ -1,0 +1,81 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Stefan Kopco <hey@oddcelot.dev>
+Date: Fri, 30 Oct 2026 18:19:15 +0100
+Subject: [PATCH] lint_driver: clocks that work on wasm
+
+std::time::Instant::now panics on wasm64-unknown-unknown (there is no
+clock there). bun fmt reads it on every run for the summary's timing;
+like bun_core's timers on wasm, it reads 0 there. bun lint's driver
+(lint.rs, run.rs) times every run too; on wasm it uses
+bun_core::wasm_instant::Instant, the host's monotonic clock.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/lint/driver/fmt/mod.rs | 20 +++++++++++++++++++-
+ src/lint/driver/lint.rs    |  4 ++++
+ src/lint/driver/run.rs     |  4 ++++
+ 3 files changed, 27 insertions(+), 1 deletion(-)
+
+diff --git a/src/lint/driver/fmt/mod.rs b/src/lint/driver/fmt/mod.rs
+index 9ef7dab3f..95c74ec2d 100644
+--- a/src/lint/driver/fmt/mod.rs
++++ b/src/lint/driver/fmt/mod.rs
+@@ -53,7 +53,25 @@ use std::borrow::Cow;
+ use std::io::Write;
+ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+ use std::thread::ThreadId;
+-use std::time::{Duration, Instant};
++use std::time::Duration;
++#[cfg(not(target_family = "wasm"))]
++use std::time::Instant;
++
++// wasm-experiment: no clock on wasm (std's Instant::now panics there); like bun_core's timers, times read 0.
++#[cfg(target_family = "wasm")]
++#[derive(Clone, Copy)]
++struct Instant;
++
++#[cfg(target_family = "wasm")]
++impl Instant {
++    fn now() -> Instant {
++        Instant
++    }
++
++    fn elapsed(&self) -> Duration {
++        Duration::ZERO
++    }
++}
+ 
+ macro_rules! pretty {
+     ($($arg:tt)*) => {
+diff --git a/src/lint/driver/lint.rs b/src/lint/driver/lint.rs
+index 9c0848300..046468de4 100644
+--- a/src/lint/driver/lint.rs
++++ b/src/lint/driver/lint.rs
+@@ -29,7 +29,11 @@ use bun_sema::resolve::{ScriptKind, SummaryOptions};
+ use bun_sema::session::Session;
+ use bun_threading::Guarded;
+ use std::sync::Arc;
++#[cfg(not(target_family = "wasm"))]
+ use std::time::Instant;
++// wasm-experiment: `std::time::Instant::now` panics on wasm64-unknown-unknown; bun_core's reads the host's clock.
++#[cfg(target_family = "wasm")]
++use bun_core::wasm_instant::Instant;
+ 
+ /// State shared by all files in a run.
+ pub(crate) struct Context<'c, 'm> {
+diff --git a/src/lint/driver/run.rs b/src/lint/driver/run.rs
+index 2ffa4fe80..c895dbd49 100644
+--- a/src/lint/driver/run.rs
++++ b/src/lint/driver/run.rs
+@@ -30,7 +30,11 @@ use std::num::NonZeroUsize;
+ use std::sync::Arc;
+ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+ use std::thread::ThreadId;
++#[cfg(not(target_family = "wasm"))]
+ use std::time::Instant;
++// wasm-experiment: `std::time::Instant::now` panics on wasm64-unknown-unknown; bun_core's reads the host's clock.
++#[cfg(target_family = "wasm")]
++use bun_core::wasm_instant::Instant;
+ 
+ macro_rules! pretty {
+     ($($arg:tt)*) => {

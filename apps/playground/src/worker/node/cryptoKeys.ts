@@ -327,10 +327,10 @@ function digestName(algorithm: unknown, kty: Asymmetric["kty"]): string {
 
 type Keyish = unknown;
 
-function keyAndOptions(key: Keyish, wantPrivate: boolean): { key: KeyObject; opts: { padding?: number; saltLength?: number; dsaEncoding?: string; oaepHash?: string; oaepLabel?: Data } } {
+function keyAndOptions(key: Keyish, wantPrivate: boolean): { key: KeyObject; opts: { padding?: number; saltLength?: number; dsaEncoding?: string; oaepHash?: string; oaepLabel?: Data; mgf1Hash?: unknown } } {
   if (key instanceof KeyObject) return { key, opts: {} };
   if (key && typeof key === "object" && !ArrayBuffer.isView(key) && !(key instanceof ArrayBuffer)) {
-    const o = key as KeyOptions & { padding?: number; saltLength?: number; dsaEncoding?: string; oaepHash?: string; oaepLabel?: Data };
+    const o = key as KeyOptions & { padding?: number; saltLength?: number; dsaEncoding?: string; oaepHash?: string; oaepLabel?: Data; mgf1Hash?: unknown };
     const k = o.key instanceof KeyObject ? importKey(o.key, wantPrivate) : importKey(o, wantPrivate);
     return { key: k, opts: o };
   }
@@ -455,7 +455,14 @@ function rsaCrypt(encrypt: boolean, key: Keyish, data: Data): Buffer {
   if (padding !== constants.RSA_PKCS1_OAEP_PADDING && padding !== constants.RSA_PKCS1_PADDING) throw unsupported(`RSA padding ${padding}`);
   const hash = String(opts.oaepHash ?? "sha1").toLowerCase().replace(/^sha-(\d)/, "sha$1");
   const label = opts.oaepLabel === undefined ? new Uint8Array(0) : bytes(opts.oaepLabel);
-  const [out] = wcall(encrypt ? 40 : 41, d.der, padding === constants.RSA_PKCS1_PADDING ? "pkcs1" : "oaep", hash, label, bytes(data));
+  // MGF1's digest: the OAEP digest's unless `mgf1Hash` names another (Bun 1.5).
+  let mgf1 = "";
+  if (opts.mgf1Hash !== undefined) {
+    if (typeof opts.mgf1Hash !== "string") throw codeError(TypeError, "ERR_INVALID_ARG_TYPE", `The "key.mgf1Hash" property must be of type string.${received(opts.mgf1Hash)}`);
+    mgf1 = opts.mgf1Hash.toLowerCase().replace(/^sha-(\d)/, "sha$1");
+    if (!HASH_NAMES.includes(mgf1)) throw codeError(Error, "ERR_OSSL_EVP_INVALID_DIGEST", "Invalid digest used");
+  }
+  const [out] = wcall(encrypt ? 40 : 41, d.der, padding === constants.RSA_PKCS1_PADDING ? "pkcs1" : "oaep", hash, label, bytes(data), mgf1);
   return Buffer.from(out);
 }
 

@@ -90,11 +90,13 @@ The service loads with the first TypeScript file you open (~2.2 MB compressed, B
 
 ### `bun check`
 
-Type `bun check` in the console to run Bun's own type checker (TypeScript 7.0 ported into Bun, compiled to WebAssembly). It prints what Bun prints: the errors with the lines in question, then a summary.
+Type `bun check` in the console to run Bun's own type checker (TypeScript 7.1 ported into Bun, compiled to WebAssembly). It prints what Bun prints: the errors with the lines in question, then a summary.
 
 It reads the project like Bun reads the disk. It loads the first time (~3.3 MB compressed) and takes a fraction of a second on a small project.
 
-- ✅ `bun check` with the project's `tsconfig.json`, `bun check <file…>` without one, `-p <tsconfig>`, `--all`, `--no-pretty`, and compiler options as flags (`--strict`, `--noImplicitAny`)
+- ✅ `bun check` with the project's `tsconfig.json`, `bun check <file…>` without one, `-p <tsconfig>`, `--all`, `--no-pretty`, `--timing`, and compiler options as flags (`--strict`, `--noImplicitAny`)
+- ✅ `-i` (`--incremental`): saves `tsconfig.bun-check.tsbuildinfo` in the project, as Bun does, and the next check rechecks only what a change affects; `-f` (`--force`) checks everything again
+- ✅ `--no-follow-imports <file…>` (or an `@file` list): only the errors of the files you name
 - <details>
   <summary>✅ <strong><code>bun --check</code></strong>: type-checks a file and what it imports, and runs the program only if there are no errors.</summary>
 
@@ -108,7 +110,8 @@ It reads the project like Bun reads the disk. It loads the first time (~3.3 MB c
 
   </details>
 - ✅ TypeScript's `lib.*.d.ts` files built in, those of the version Bun's checker is a port of
-- ❌ `--watch`, `--threads`, `--cwd`, and a `check` script in `package.json` (`bun check` always runs the checker)
+- ✅ A `check` script in `package.json` runs instead, as in Bun; `bun check --no-script` runs the checker
+- ❌ `--watch`, `--threads`, `--cwd`
 
 ## Formatter (`bun fmt`)
 
@@ -128,8 +131,30 @@ Use **Format** (top right of the code, on hover) or <kbd>Shift</kbd>+<kbd>Alt</k
 - ✅ The editor's Format is one undoable edit, and the cursor stays where the text didn't change
 - 🟡 In a folder, files that `.prettierignore` lists count as unchanged instead of being left out of the count
 - ❌ Configs written in JavaScript (`prettier.config.js`) and Prettier plugins
-- ❌ No import sorting or Tailwind class sorting
-- ❌ No `--staged` or `--changed` (no git)
+- ✅ Import sorting, as in Bun
+- ✅ An `fmt` script in `package.json` runs instead, as in Bun; `bun fmt --no-script` runs the formatter
+- ❌ No Tailwind class sorting
+- ❌ No `--staged` or `--changed`
+
+## Linter (`bun lint`)
+
+Bun 1.5's own linter, compiled to WebAssembly: ESLint's, typescript-eslint's and oxlint's rules, run natively. Type
+`bun lint` in the console. It prints what Bun prints and exits with Bun's codes (0 clean, 1 problems, 2 failed). It loads
+the first time you lint (~7.5 MB compressed), and reads the project from the console's current folder.
+
+- ✅ `bun lint [path…]` with no config (Bun's defaults), `.oxlintrc.json`, `.eslintrc.json` (and `.eslintrc.yaml`,
+  `package.json` `eslintConfig`) or `bunfig.toml` `[lint]`; `.gitignore` and ignore patterns apply
+- ✅ `--fix`, `--fix-dry-run`, `--fix-suggestions`, `--rule`, `--quiet`, `--max-warnings`, `--cwd`, `--stdin`
+- ✅ `-f` formats: stylish, compact, unix, json, github, checkstyle, junit
+- ✅ `--type-aware`: the rules that need types, with the project's `tsconfig.json` and TypeScript's built-in libraries
+- ✅ JSON and Markdown files, with the rules Bun has for them
+- ✅ `--help`, `--help --all`, `--rules`, `--init`
+- ✅ A `lint` script in `package.json` runs instead, as in Bun; one that is just `bun lint …` is the linter, and
+  `bun lint --no-script` always is
+- ❌ Configs written in JavaScript (`eslint.config.js`, `oxlint.config.ts`) and JavaScript plugins: `bun lint` says they
+  can't run here and exits with 2 (a plugin: 1, as oxlint does)
+- ❌ `--explain` and `--rules -f json`: the rules' documentation isn't built in
+- ❌ No `--staged` or `--changed`
 
 ## Module resolution
 
@@ -137,7 +162,7 @@ Bun's own resolver, compiled to WebAssembly (~900 KB, loaded with the first modu
 
 - ✅ Relative and absolute imports, with Bun's extension order (`.tsx` and `.ts` before `.js`) and `index.*`
 - ✅ Packages from `node_modules`, walking up folders: `exports` (nested conditions, arrays, `./*` patterns), then the main fields (`module`, `main` for server code; `browser`, `module`, `main` for the page)
-- ✅ Conditions: `bun`, `node`, `import` or `require`, `development`, `default` for server code; `browser`, `module`, `import`, `development`, `default` for code in the preview page
+- ✅ Conditions: `bun`, `node`, `module-sync` (Bun 1.5), `import` or `require`, `development`, `default` for server code; `browser`, `module`, `import`, `development`, `default` for code in the preview page
 - ✅ `#imports` from the nearest `package.json`
 - ✅ `tsconfig.json` `paths` and `baseUrl`
 - <details>
@@ -148,11 +173,15 @@ Bun's own resolver, compiled to WebAssembly (~900 KB, loaded with the first modu
   </details>
 - ✅ `require` of a data file returns the parsed value, or its namespace once the file has been imported, as in Bun (a file required first stays its value)
 - ✅ Markdown imports (`.md`, `.markdown`) with Bun's renderer, as Bun has them: the HTML is the default export; `require` returns the module's namespace
+- ✅ `import.meta.glob` (Bun 1.5), expanded with Bun's own code over the project's files: lazy and `eager` imports, `import`, `query`/`as`, `base`, `exhaustive` and `!` patterns, path aliases from `tsconfig.json` `paths`/`baseUrl` and package.json `imports`, with Bun's errors; in CommonJS files (where `eager` throws Bun's error) and in ES modules loaded with `require()` too
+- ✅ Vite's import suffixes (Bun 1.5): `?raw`, `?url`, `?inline`, `?init` (WebAssembly), `?worker`/`?sharedworker` and `?worker&url`, as Bun has them at run time (server code). In a page, Bun's dev server takes none of them; the playground refuses `?init` and `?worker` there as well, but keeps `?raw`, `?url` and `?inline`
+- ✅ `import source` for WebAssembly (Bun 1.5): `import source m from "./a.wasm"` and `import.source()` give the file's compiled `WebAssembly.Module`, the same one each time, in server code and in pages (compiled with JS string builtins, as Bun's dev server does)
+- ✅ `import("./m.ts?t=1")` and `?t=2` load two instances of the module, as in Bun 1.5. The module's own `import.meta.url` doesn't show the query
 - ✅ CSS imported from code that goes through an HTML import (bundled), or through Vite
 - <details>
-  <summary>✅ <strong>CSS from server code</strong>: <code>import "./x.css"</code> (also <code>.module.css</code>) is <code>{}</code>, as in Bun's runtime.</summary>
+  <summary>✅ <strong>CSS from server code</strong>: <code>import "./x.css"</code> is <code>{}</code>, as in Bun's runtime; a <code>.module.css</code> gives its class names as Bun 1.5 does (<code>{ button: "button_6E65eQ" }</code>, <code>composes</code> included), by <code>import</code> and by <code>require</code>.</summary>
 
-  In a page served without bundling, it is linked as a stylesheet and CSS module class names map to themselves.
+  The names are the ones `Bun.build` makes, worked out by Bun's bundler and hashed from the file's path in the project. Unlike Bun, a `require` of a CSS module that was imported first returns its class names, not the module's namespace. In a page served without bundling, a stylesheet is linked and CSS module class names map to themselves.
 
   </details>
 - <details>
@@ -160,8 +189,9 @@ Bun's own resolver, compiled to WebAssembly (~900 KB, loaded with the first modu
 
   The list: `ws` (`ws/lib/websocket`), `undici`, `node-fetch`, `isomorphic-fetch` and `@vercel/fetch` over `fetch`, `abort-controller` (`abort-controller/polyfill`) as the global `AbortController`, `utf-8-validate`, and Next.js's copies (`next/dist/compiled/ws`, `node-fetch`, `undici`). `import`, `require`, `import.meta.resolve` and `Bun.resolveSync` give them, by their names.
 
-  - Like Bun's, `undici` has `request` (its body a stream with `json()`/`text()`) and `fetch`; its `Agent`, `Pool` and `MockAgent` are empty stand-ins.
-  - `node-fetch` responses have node stream bodies and `buffer()`, `headers.raw()`.
+  - As in Bun, `ws` has a client: `new WebSocket(url)` reaches the program's own servers in-process and other hosts through the browser, with ws's events, `binaryType`, `pause()`/`resume()`, close codes (1005 for `close()` without one) and errors (an `'error'` without a listener is an uncaught exception), and `createWebSocketStream`. To the program's own servers it sends the `headers` option and has the `'upgrade'` (the 101 as an `IncomingMessage`) and `'unexpected-response'` events; `extension` and `subprotocol` are exported, and a `WebSocketServer`'s sockets have `pause()`/`resume()`. Unlike Bun's: to other hosts (the browser's WebSocket) no handshake headers and neither event, no pings sent, no `ws+unix:`, no permessage-deflate.
+  - Like Bun's, `undici` has `request` (its body a stream with `json()`, `text()`, `bytes()` and `dump()`) and `fetch`; its `Agent`, `Pool` and `MockAgent` are empty stand-ins.
+  - `node-fetch` responses have node stream bodies and `buffer()`, `headers.raw()`. A failed request rejects with `FetchError`, as in Bun; a network error the browser reports has no `code`.
   - Unlike Bun's, a request with a string body gets `content-type: text/plain;charset=UTF-8`, as `fetch` in a browser does.
 
   </details>
@@ -211,15 +241,15 @@ Bun's CommonJS rules, `require` and `createRequire` work in modules and in pages
   </details>
 - ✅ `require.resolve`, `require.cache` (deleting an entry loads the file again), `require.main`
 - <details>
-  <summary>🟡 <strong>Strict mode</strong>: it follows the file, as in Bun; a function's own <code>"use strict"</code> in a sloppy file stays strict here.</summary>
+  <summary>✅ <strong>Strict mode</strong>: it follows the file, as in Bun.</summary>
 
-  A CommonJS file (TypeScript too) that starts with `"use strict"` runs strict, one without it sloppy. Bun's transpiler also drops a function's own `"use strict"` in a sloppy file, so in Bun that function runs sloppy; the playground runs plain JavaScript as written, where it stays strict.
+  A CommonJS file (TypeScript too) that starts with `"use strict"` runs strict, one without it sloppy. A function's own `"use strict"` in a sloppy file keeps that function strict, as in Bun 1.5.
 
   </details>
 - <details>
-  <summary>✅ <strong>CommonJS with JSX, decorators and <code>using</code></strong>: the playground's extra; Bun's runtime fails on such a file with a SyntaxError.</summary>
+  <summary>✅ <strong>CommonJS with JSX, decorators and <code>using</code></strong>, as in Bun 1.5.</summary>
 
-  CommonJS in TypeScript or JSX, required or imported, may use the automatic JSX runtime, legacy decorators and `using`: the imports the transpiler adds for them become requires (an ES module that `require()` loads gets them too). Bun's runtime fails on such a file (a SyntaxError); this is the playground's extra.
+  CommonJS in TypeScript or JSX, required or imported, may use the automatic JSX runtime, legacy decorators and `using`: the imports the transpiler adds for them become requires (an ES module that `require()` loads gets them too). Bun 1.5 runs such a file too.
 
   </details>
 - <details>
@@ -237,7 +267,6 @@ Bun's CommonJS rules, `require` and `createRequire` work in modules and in pages
   - In a page (a preview's `<script type="module">`), literal `require()`s of ES modules are imported up front.
 
   </details>
-- 🟡 An ES module that imports CommonJS also sees `__cjs` and `__cjsModule` in its namespace (`import * as ns`), the playground's own exports
 - ❌ Native `.node` addons
 
 ```js playground group=cjs title="counter.cjs"
@@ -356,6 +385,20 @@ Runs in the console (`bun install`, `bun add`, `bun remove`) and automatically w
   - A line that uses `${VAR}` is skipped and reported.
 
   </details>
+- <details>
+  <summary>✅ <strong><code>packageExtensions</code></strong>: rules in the root <code>package.json</code> add dependencies to registry packages, as in Bun.</summary>
+
+  Keys are `name` or `name@range`; a rule's `dependencies`, `optionalDependencies` and `peerDependencies` are added to each matching package, and `peerDependenciesMeta` makes a peer optional. A package's own dependency of that name wins. `bun.lock` lists what each rule added (`packageExtensions`) as Bun writes it, and a changed rule updates it. Rules Bun ignores are ignored here with its warning.
+
+  </details>
+- <details>
+  <summary>✅ <strong><code>minimumReleaseAge</code></strong>: bunfig.toml's <code>[install] minimumReleaseAge</code> holds back versions published too recently.</summary>
+
+  Seconds or a duration (`"3d"`), with `minimumReleaseAgeExcludes` (`"name"` or `"name@1.2.3 || 1.2.4"`). Versions are chosen as Bun chooses them, from the registry's full package documents, which are fetched instead of the abbreviated ones. The `--minimum-release-age` flags aren't supported.
+
+  </details>
+- ✅ A deprecated version that `package.json` (the root's or a workspace's) asks for gets Bun's warning
+- ❌ Migration from `package-lock.json`, `yarn.lock` and `pnpm-lock.yaml`: those files are ignored, and the install resolves `package.json` afresh
 - ❌ Binary `bun.lockb`
 
 Missing packages install before the first run:
@@ -382,10 +425,12 @@ console.log(pc.red("invalid:"), User.safeParse({ name: "Ada", age: "old" }).succ
 - HTML imports in `Bun.serve` (and `bun ./index.html`) are built for the browser, without minification or source maps, with `bunfig.toml`'s `[serve.static] plugins`
 - If a build fails, errors go to the console and the page is served unbundled
 - <details>
-  <summary>✅ <strong><code>Bun.build</code> plugins</strong>: <code>onResolve</code>, <code>onLoad</code>, <code>onStart</code> and <code>onEnd</code> work, with Bun's errors and messages.</summary>
+  <summary>✅ <strong><code>Bun.build</code> plugins</strong>: <code>onResolve</code>, <code>onLoad</code>, <code>onStart</code>, <code>onEnd</code> and <code>onDispose</code> work, with Bun's errors and messages.</summary>
 
-  - `onResolve` (virtual modules, aliases, `external`, namespaces) and `onLoad` (`contents` as a string or `Uint8Array`, any loader, `loader: "object"`) with `filter` and `namespace`.
-  - `onStart`, and `onEnd` (it sees the result, failed builds too).
+  - `onResolve` (virtual modules, aliases, `external`, namespaces, `suffix`, `sideEffects`, `with`) and `onLoad` (`contents` as a string or `Uint8Array`, any loader including `binary`, `empty`, `copy`, `local-css` and `global-css`, `loader: "object"`, a returned `resolveDir`) with `filter` and `namespace`. An `onResolve` without a namespace runs for imports from any namespace, as in Bun 1.5.
+  - `pluginData`, from `onResolve` to `onLoad` and from `onLoad` to its imports' `onResolve`.
+  - The `errors` and `warnings` that hooks return go to the build's `logs`; an error fails the build.
+  - `onStart`, `onEnd` (it sees the result, failed builds too) and `onDispose`.
   - `build.config` and `initialOptions`, sync and async `setup`.
 
   </details>
@@ -395,6 +440,7 @@ console.log(pc.red("invalid:"), User.safeParse({ name: "Ada", age: "old" }).succ
   The bundler waits for each hook in place. Without JSPI, only hooks that answer synchronously work.
 
   </details>
+- 🟡 `build.resolve()` (Bun 1.5) checks its arguments as Bun does, then rejects: plugins can't call the bundler's resolver yet
 - ❌ `onLoad`'s `.defer()` throws: hooks run one at a time, so there are no other files to wait for. No `onBeforeParse` (native plugins)
 
 The first run downloads the bundler:

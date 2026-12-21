@@ -387,7 +387,7 @@ const EXPECTED = [
   "preload run: pre-b | child  - /  / 0",
   'preload bunfig: pre/a | pre/b | pre/main ["--import","./b.ts"] /  / 0',
   'preload bunfig run: pre/a | pre/main ["-r","./b.ts"] /  / 0',
-  'preload missing: pre-b / error: preload not found "./nope.ts" / 1',
+  'preload missing: pre-b / error: preload not found: "./nope.ts" / 1',
   "preload script: pre-b | child ps - /  / 0",
   "nested: child grand -",
   "wt main: true 0 null",
@@ -415,7 +415,7 @@ const EXPECTED = [
   "ww exit: 4 Worker exited abnormally",
   "ww terminate: undefined close",
   "ww end: 0 Worker terminated normally bye",
-  "in use: EADDRINUSE listen 0 Failed to start server. Is port 3002 in use? 0",
+  "in use: EADDRINUSE listen -48 Failed to start server. Is port 3002 in use? 0",
   "in use here: EADDRINUSE",
   ...EXPECTED_SYNC,
   "__end__",
@@ -559,23 +559,32 @@ try {
     // Preview port picks the child's.
     const mark2 = (await page.evaluate(() => (window as unknown as { lines: string[] }).lines)).length;
     await page.evaluate(() => (window as unknown as { rpc: (m: string, p?: unknown) => Promise<unknown> }).rpc("run", { entry: "two.ts" }));
-    await page.waitForFunction((n: number) => (window as unknown as { lines: string[] }).lines.slice(n).includes("listening"), { timeout: 30_000 }, mark2).catch(() => {});
+    const listening = await page.waitForFunction((n: number) => (window as unknown as { lines: string[] }).lines.slice(n).includes("listening"), { timeout: 30_000 }, mark2).then(() => true, () => false);
     const fetchPreview = () => frame.evaluate(() => fetch("/__preview/hello").then(async (r) => `${r.status} ${await r.text()}`)).catch(String);
     const before2 = await fetchPreview();
     // By keyboard: a click doesn't open it in the content origin's frame, a process of its own in headless Chrome.
     await embed.focus(".more");
     await page.keyboard.press("Enter");
+    // Both servers listed (the child's port is reported after its "listening" line can show), and the menu's own focus
+    // on its first item settled: that one can land after ours, and Enter would then pick it instead.
     const item = await embed
-      .waitForFunction(() => [...document.querySelectorAll('[role="menuitem"]')].find((el) => el.textContent?.trim().startsWith(":3001")), { timeout: 5000 })
+      .waitForFunction(() => {
+        const items = [...document.querySelectorAll('[role="menuitem"]')];
+        const label = (p: string) => items.find((el) => el.textContent?.trim().startsWith(p));
+        return label(":3003") && document.activeElement?.getAttribute("role") === "menuitem" && label(":3001");
+      }, { timeout: 10_000 })
       .then((h) => h.asElement() as import("puppeteer-core").ElementHandle<Element> | null)
       .catch(() => null);
-    await item?.focus();
-    if (item) await page.keyboard.press("Enter");
-    await Bun.sleep(300);
-    const picked = [before2, await fetchPreview()];
+    const focused = item && (await item.focus().then(() => embed.waitForFunction((el) => document.activeElement === el, { timeout: 5000 }, item)).then(() => true, () => false));
+    if (focused) await page.keyboard.press("Enter");
+    // The pick reloads the preview: wait for it to answer from the child's server rather than for a fixed time.
+    let after2 = await fetchPreview();
+    for (const until = Date.now() + 5000; focused && after2 !== "200 child server /hello" && Date.now() < until; after2 = await fetchPreview()) await Bun.sleep(100);
+    const picked = [before2, after2];
     const wantPicked = ["200 program /hello", "200 child server /hello"];
+    const why = !listening ? " (no \"listening\" from two.ts's child)" : !item ? " (no :3001 and :3003 in the ⋯ menu)" : !focused ? " (:3001 didn't take focus)" : "";
     if (JSON.stringify(picked) === JSON.stringify(wantPicked)) console.log("✓ preview port picked");
-    else (bad++, console.error(`✗ preview port picked${item ? "" : " (no :3001 in the ⋯ menu)"}\n  got  ${JSON.stringify(picked)}\n  want ${JSON.stringify(wantPicked)}`));
+    else (bad++, console.error(`✗ preview port picked${why}\n  got  ${JSON.stringify(picked)}\n  want ${JSON.stringify(wantPicked)}`));
     for (const c of crashes) (bad++, console.error(`✗ page error: ${c}`));
   } finally {
     await browser.close();

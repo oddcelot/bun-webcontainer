@@ -3,7 +3,10 @@
 // before a plugin registered in it could see them, but namespaced (`ns:x`) ones.
 export async function plugins(log: (line: string) => void) {
   const root = import.meta.dir === "/" ? "" : import.meta.dir;
-  const clean = (s: string) => s.replace(new RegExp(`${RegExp.escape(root)}/(?=data/|plugin)`, "g"), "<root>/");
+  const clean = (s: string) =>
+    s
+      .replace(new RegExp(`${RegExp.escape(root)}/(?=data/|plugin)`, "g"), "<root>/")
+      .replaceAll(`"resolveDir":${JSON.stringify(root || "/")}`, `"resolveDir":"<root>"`);
   const imp = (s: string) => import(s);
   const req = (s: string) => require(s);
   const show = (m: unknown) => clean(JSON.stringify(m));

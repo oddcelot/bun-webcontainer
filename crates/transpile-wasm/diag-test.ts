@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 
 const wasm = readFileSync(new URL("../../target/wasm64-unknown-unknown/release/bun_transpile_wasm.wasm", import.meta.url));
-const { instance } = await WebAssembly.instantiate(wasm, { env: { resolve_specifier: () => 0n } });
+const { instance } = await WebAssembly.instantiate(wasm, { env: { resolve_specifier: () => 0n }, bun_sys: new Proxy({}, { get: () => () => -38n }) /* ENOSYS: no file system */ });
 type Wasm = { memory: WebAssembly.Memory; [fn: string]: any };
 const w = instance.exports as Wasm;
 const enc = new TextEncoder(), dec = new TextDecoder();

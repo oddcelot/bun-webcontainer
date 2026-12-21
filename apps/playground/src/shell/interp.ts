@@ -23,6 +23,8 @@ export interface Writer {
   write(chunk: Uint8Array | string): Promise<boolean>;
   /** Why the last write failed, when it did for a reason a command reports (`ENOSPC`: a full buffer). */
   error?: string;
+  /** Bun keeps this output in memory, with no file descriptor behind it (`$(…)`, `.quiet()`, `> ${buffer}`): `which` words its misses differently then. */
+  memory?: boolean;
 }
 
 export const EMPTY: Reader = { read: async () => null, close() {} };
@@ -31,6 +33,10 @@ export const DISCARD: Writer = { write: async () => true };
 /** Bytes in memory: what `$(…)`, a redirect into a file or a buffer, and `Bun.$` collect. */
 export class Collect implements Writer {
   chunks: Uint8Array[] = [];
+  memory?: boolean;
+  constructor(memory?: boolean) {
+    this.memory = memory;
+  }
   async write(chunk: Uint8Array | string) {
     this.chunks.push(typeof chunk === "string" ? enc.encode(chunk) : chunk.slice());
     return true;
@@ -53,6 +59,7 @@ export class Collect implements Writer {
 export class BufferSink implements Writer {
   private at = 0;
   error?: string;
+  memory = true;
   private view: () => Uint8Array;
   constructor(view: () => Uint8Array) {
     this.view = view;
@@ -86,6 +93,37 @@ export function readerOf(bytes: Uint8Array): Reader {
   return {
     read: async () => (done || !bytes.length ? null : ((done = true), bytes)),
     close: () => void (done = true),
+  };
+}
+
+/**
+ * A Response's body as stdin (`< ${response}`), read as the command reads, so only a command that runs uses it. Bun takes
+ * string chunks as UTF-8, as its Response does; a failing body rejects the read (and the script with the body's error);
+ * `close()` cancels what is left.
+ */
+export function responseReader(response: Response): Reader {
+  if (response.bodyUsed) throw Object.assign(new TypeError("Body already used"), { code: "ERR_BODY_ALREADY_USED" });
+  const reader = response.body?.getReader();
+  let done = !reader;
+  return {
+    async read() {
+      while (!done) {
+        const r = await reader!.read();
+        if (r.done) break;
+        const v: unknown = r.value;
+        if (typeof v === "string") return enc.encode(v);
+        if (!isBufferLike(v)) throw new TypeError("Received non-Uint8Array chunk");
+        const bytes = viewOf(v);
+        if (bytes.length) return bytes;
+      }
+      done = true;
+      return null;
+    },
+    close() {
+      if (!reader) return;
+      done = true;
+      reader.cancel().catch(() => {});
+    },
   };
 }
 
@@ -202,8 +240,8 @@ export class ShellEnv {
     this.argv = argv;
   }
   get(name: string): string | undefined {
-    // $PWD is the shell's folder, whatever the process's env said.
-    if (name === "PWD") return this.cwd;
+    // $PWD is the shell's folder, whatever the process's env said, until the script assigns it (`cd` resets it).
+    if (name === "PWD") return this.vars.get(name) ?? this.cwd;
     return this.vars.get(name) ?? this.exported.get(name);
   }
   copy() {
@@ -217,6 +255,8 @@ export type CommandCtx = Io & {
   shell: ShellEnv;
   /** The exported variables plus this command's `x=1` prefix. */
   env: Record<string, string>;
+  /** This command's `x=1` prefix alone. */
+  local?: Record<string, string>;
   fs: ShellFs;
   /** A path resolved against the cwd: absolute and normalized. */
   path(p: string): string;
@@ -317,13 +357,25 @@ export class Shell {
     this.opts = opts;
   }
 
+  /** Response bodies commands are reading (`< ${response}`): what the script leaves unread when it fails is cancelled. */
+  private bodies = new Set<Reader>();
+  /** run() calls in progress: `$(…)` runs a script inside the script. */
+  private depth = 0;
+
   /** Runs a script; the exit code of its last command. `objs` are the template's values (`> ${buffer}`). */
   async run(script: Script, io: Io, env: ShellEnv, objs: unknown[] = []): Promise<number> {
+    this.depth++;
     try {
       return await this.script(script, io, env, objs);
     } catch (e) {
       if (e instanceof ExitSignal) return e.code;
       throw e;
+    } finally {
+      // A failing stage of a pipeline ends the script while another may still wait on its body.
+      if (--this.depth === 0) {
+        for (const body of this.bodies) body.close();
+        this.bodies.clear();
+      }
     }
   }
 
@@ -452,7 +504,11 @@ export class Shell {
   /** `x=1 y=2` alone: the shell's variables (expanded without splitting). */
   private async assign(list: Assign[], io: Io, env: ShellEnv, objs: unknown[]): Promise<number> {
     try {
-      for (const a of list) env.vars.set(a.label, (await this.expand(a.value, io, env, objs, true)).words.join(" "));
+      // assign_var: an exported name stays exported with the new value ($PWD excepted: get() reads it from vars).
+      for (const a of list) {
+        const value = (await this.expand(a.value, io, env, objs, true)).words.join(" ");
+        (env.exported.has(a.label) && a.label !== "PWD" ? env.exported : env.vars).set(a.label, value);
+      }
       return 0;
     } catch (e) {
       return this.fail(io, e);
@@ -479,6 +535,18 @@ export class Shell {
     if ("jsbuf" in target) {
       const value = objs[target.jsbuf.idx];
       if (flags.stdin) {
+        if (typeof Response !== "undefined" && value instanceof Response) {
+          const stdin = responseReader(value);
+          this.bodies.add(stdin);
+          out.stdin = stdin;
+          return {
+            io: out,
+            done: async () => {
+              this.bodies.delete(stdin);
+              stdin.close();
+            },
+          };
+        }
         out.stdin = readerOf(await bytesOf(value));
         return { io: out, done: async () => {} };
       }
@@ -580,6 +648,7 @@ export class Shell {
         argv,
         shell: env,
         env: { ...Object.fromEntries(env.exported), ...local },
+        local,
         fs: this.opts.fs,
         path: (p) => resolvePath(env.cwd, p),
         known: (n) => (Object.hasOwn(this.opts.builtins, n) ? "builtin" : (this.opts.commands && Object.hasOwn(this.opts.commands, n)) || this.opts.external?.(n, env.cwd, env.get("PATH")) ? "command" : undefined),
@@ -626,7 +695,7 @@ export class Shell {
       else if ("comma" in a) meta.add(cur.length), (cur += ",");
       else if ("tilde" in a) cur += home;
       else if ("cmd_subst" in a) {
-        const sink = new Collect();
+        const sink = new Collect(true);
         const code = await this.run(a.cmd_subst.script, { stdin: io.stdin, stdout: sink, stderr: io.stderr }, env.copy(), objs);
         if (code && atoms.length === 1) exitCode = code;
         let out = sink.text().replaceAll("\0", "");
@@ -693,6 +762,5 @@ export const isBufferLike = (v: unknown): v is ArrayBufferLike | ArrayBufferView
 async function bytesOf(value: unknown): Promise<Uint8Array> {
   if (isBufferLike(value)) return viewOf(value).slice();
   if (typeof Blob !== "undefined" && value instanceof Blob) return new Uint8Array(await value.arrayBuffer());
-  if (typeof Response !== "undefined" && value instanceof Response) return new Uint8Array(await value.arrayBuffer());
   return enc.encode(String(value));
 }

@@ -17,6 +17,9 @@ function changeCwd(ctx: CommandCtx, target: string): "ok" | "ENOENT" | "ENAMETOO
   const next = abs ? target : ctx.path(target);
   if (!ctx.fs.stat(next)?.dir) return "ENOENT";
   prevCwd.set(shell, shell.cwd);
+  // export_var: a shell variable of the same name (`PWD=x`) moves to the exported ones, so this value is what $PWD gives.
+  shell.vars.delete("OLDPWD");
+  shell.vars.delete("PWD");
   shell.exported.set("OLDPWD", shell.cwd);
   shell.cwd = next;
   shell.exported.set("PWD", next);

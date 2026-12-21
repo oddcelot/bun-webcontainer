@@ -33,7 +33,7 @@ fn md_options(bits: u32) -> md::Options {
     let on = |b: u32| bits & b != 0;
     let mut o = md::Options::default();
     o.tables = on(TABLES);
-    o.strikethrough = on(STRIKETHROUGH);
+    o.strikethrough = if on(STRIKETHROUGH) { md::Strikethrough::OneOrTwoTildes } else { md::Strikethrough::Off };
     o.tasklists = on(TASKLISTS);
     o.permissive_url_autolinks = on(AUTOLINK_URL);
     o.permissive_www_autolinks = on(AUTOLINK_WWW);
@@ -274,7 +274,7 @@ pub unsafe extern "C" fn xml_parse_c(ptr: *const u8, len: usize, flags: u32) -> 
         }
         Err(_) => {
             let mut message = b"XML Parse error: ".to_vec();
-            match log.msgs.first() {
+            match log.msgs.get_mut().first() {
                 Some(msg) => message.extend_from_slice(&msg.data.text),
                 None => message.extend_from_slice(b"Unable to parse XML"),
             }

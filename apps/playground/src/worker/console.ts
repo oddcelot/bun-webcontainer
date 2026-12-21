@@ -1,5 +1,6 @@
 import { formatCell, formatLog, setFrameMapper, type Level } from "./inspect";
 import { ttyState } from "./node/tty";
+import dc from "./node/diagnosticsChannel";
 
 /** `partial`: text without a line end after it (the console keeps it on its row). */
 type Emit = (level: Level, text: string, partial?: boolean) => void;
@@ -72,13 +73,22 @@ export function table(data: object, properties?: string[], depth = 0): string {
 /**
  * Forwards the global console to the playground's console pane (`emit`), keeping the browser's own output. Values
  * print in Bun's format (inspect.ts), without colors since stdout isn't a TTY. Quirks follow Bun's: `group` indents
- * formatted values but not the lines inside a string and `groupCollapsed` doesn't indent; `table`, `count` and
+ * formatted values but not the lines inside a string, and `groupCollapsed` indents as `group` does (Bun 1.5); `table`, `count` and
  * `time*` aren't indented; unknown `countReset`/`timeEnd` labels are ignored.
  * `frame` rewrites a stack frame's location (`console.trace` and printed errors); `source` gives the file text for an
  * error's source preview (see setFrameMapper).
  */
 export function installConsole(emit: Emit, frame: (line: string) => string, source?: (path: string) => string | undefined) {
   setFrameMapper(frame, "/", source);
+  /**
+   * Bun 1.5's `console.<level>` diagnostics channels: the arguments as an array, which a subscriber may change before
+   * they print. The other methods publish what Node would print for them, as Bun's do.
+   */
+  const channels = { log: dc.channel("console.log"), info: dc.channel("console.info"), debug: dc.channel("console.debug"), warn: dc.channel("console.warn"), error: dc.channel("console.error") };
+  const publish = (level: keyof typeof channels, args: unknown[]) => {
+    if (channels[level].hasSubscribers) channels[level].publish(args);
+    return args;
+  };
   const c = console as unknown as Record<string, (...args: unknown[]) => void>;
   const orig = (name: string) => (c[name] ?? (() => {})).bind(console);
   let depth = 0;
@@ -93,7 +103,7 @@ export function installConsole(emit: Emit, frame: (line: string) => string, sour
     };
   };
 
-  for (const level of ["log", "info", "warn", "error", "debug"] as const) wrap(level, (...args) => emit(level, out(args, level)));
+  for (const level of ["log", "info", "warn", "error", "debug"] as const) wrap(level, (...args) => emit(level, out(publish(level, args), level)));
   // As in Bun: the screen clears when stdout is a terminal (the main program's console), and nothing is written to a pipe.
   wrap("clear", () => {
     if (ttyState.on) emit("log", CLEAR_SCREEN, true);
@@ -107,13 +117,16 @@ export function installConsole(emit: Emit, frame: (line: string) => string, sour
     emit("log", out([args[0]], "log", { depth: dirDepth, colors: typeof colors === "boolean" ? colors : undefined }));
   });
   wrap("assert", (cond, ...args) => {
+    if (!cond) publish("warn", typeof args[0] === "string" ? [`Assertion failed: ${args[0]}`, ...args.slice(1)] : ["Assertion failed", ...args]);
     if (!cond) emit("error", out(args.length ? args : ["Assertion failed"], "error"));
   });
   wrap("table", (...args) => {
     if (!args.length) return;
     const [data, properties] = args;
     if (args.length > 1 && !Array.isArray(properties)) throw new TypeError('The "properties" argument must be an instance of Array.');
-    emit("log", isObject(data) ? table(data, properties as string[] | undefined) : fmt(data));
+    const text = isObject(data) ? table(data, properties as string[] | undefined) : fmt(data);
+    publish("log", [text]);
+    emit("log", text);
   });
 
   const counts = new Map<string, number>();
@@ -121,12 +134,17 @@ export function installConsole(emit: Emit, frame: (line: string) => string, sour
     const k = String(label);
     const n = (counts.get(k) ?? 0) + 1;
     counts.set(k, n);
+    publish("log", [`${k}: ${n}`]);
     emit("log", `${k}: ${n}`);
   });
   wrap("countReset", (label = "default") => void counts.delete(String(label)));
 
   const timers = new Map<string, number>();
-  const elapsed = (k: string, extra: unknown[]) => emit("log", [`[${(performance.now() - timers.get(k)!).toFixed(2)}ms] ${k}`, ...(extra.length ? [formatLog(extra)] : [])].join(" "));
+  const elapsed = (k: string, extra: unknown[]) => {
+    const ms = performance.now() - timers.get(k)!;
+    publish("log", ["%s: %s", k, formatTime(ms), ...extra]);
+    emit("log", [`[${ms.toFixed(2)}ms] ${k}`, ...(extra.length ? [formatLog(extra)] : [])].join(" "));
+  };
   wrap("time", (label = "default") => {
     const k = String(label);
     if (!timers.has(k)) timers.set(k, performance.now());
@@ -141,11 +159,14 @@ export function installConsole(emit: Emit, frame: (line: string) => string, sour
   });
 
   wrap("group", (...labels) => {
+    publish("log", labels);
     if (labels.length) emit("log", out(labels));
     depth++;
   });
   wrap("groupCollapsed", (...labels) => {
+    publish("log", labels);
     if (labels.length) emit("log", out(labels));
+    depth++;
   });
   wrap("groupEnd", () => void (depth = Math.max(0, depth - 1)));
 
@@ -160,6 +181,32 @@ export function installConsole(emit: Emit, frame: (line: string) => string, sour
       .map(frame)
       .filter(Boolean)
       .map((l) => "      at " + l);
+    if (channels.error.hasSubscribers) publish("error", [[`Trace${args.length ? `: ${formatLog(args)}` : ""}`, ...stack].join("\n")]);
     emit("log", [...(args.length ? [out(args)] : []), ...stack].join("\n"));
   });
+}
+
+/** Node's `formatTime` (internal/util/debuglog), which `console.time*` publish their time in. */
+function formatTime(ms: number): string {
+  let hours = 0;
+  let minutes = 0;
+  let seconds = 0;
+  if (ms >= 1000) {
+    if (ms >= 60_000) {
+      if (ms >= 3_600_000) {
+        hours = Math.floor(ms / 3_600_000);
+        ms %= 3_600_000;
+      }
+      minutes = Math.floor(ms / 60_000);
+      ms %= 60_000;
+    }
+    seconds = ms / 1000;
+  }
+  if (hours !== 0 || minutes !== 0) {
+    const [s, m] = seconds.toFixed(3).split(".");
+    const pad = (n: number | string) => String(n).padStart(2, "0");
+    return `${hours !== 0 ? `${hours}:${pad(minutes)}` : minutes}:${pad(s)}.${m} (${hours !== 0 ? "h:m" : ""}m:ss.mmm)`;
+  }
+  if (seconds !== 0) return `${seconds.toFixed(3)}s`;
+  return `${Number(ms.toFixed(3))}ms`;
 }

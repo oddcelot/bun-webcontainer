@@ -167,8 +167,14 @@ type NuxtWindow = Window & { __NUXT_DEVTOOLS_HOST__?: object; __NUXT_DEVTOOLS_VI
 
 /**
  * Nuxt's devtools for the page in the active preview tab: their client (`<preview>/__nuxt_devtools__/client/`) in a
- * frame, handed the page's devtools host as Nuxt's own panel hands it (`__NUXT_DEVTOOLS_VIEW__.setClient`), and again
- * whenever the page comes with another one (a reload, another tab). Same origin, so no messages in between.
+ * frame, connected to the page's devtools host (`__NUXT_DEVTOOLS_HOST__`), and again whenever the page comes with
+ * another one (a reload, another tab). Same origin, so no messages in between.
+ *
+ * DevTools 3 take the host as their own panel hands it (`__NUXT_DEVTOOLS_VIEW__.setClient`), at any time. DevTools 4
+ * (Nuxt 4.7+, `@nuxt/devtools` ^4) have no such door: their client sits in Vite DevTools' dock in the page and reads
+ * `window.parent.__NUXT_DEVTOOLS_HOST__` as it starts and once more a second later. Here its parent is this window,
+ * which answers with the active page's host; a host the client didn't get (a page that came later, a reload) loads
+ * the client again.
  */
 function NuxtDevtools() {
   const app = useContext(AppContext);
@@ -182,7 +188,25 @@ function NuxtDevtools() {
   // afresh instead (DevtoolsBody).
   const src = () => (app.session.ports().length ? previewUrl("/__nuxt_devtools__/client/") : undefined);
   onSettled(() => {
+    const pageHost = () => {
+      try {
+        return (app.previews.frames.get(app.previews.state.active)?.contentWindow as NuxtWindow | null | undefined)?.__NUXT_DEVTOOLS_HOST__;
+      } catch {
+        return undefined; // a page on another origin
+      }
+    };
+    // DevTools 4's reads of this window's host since the client was (re)loaded, and the host the last one got.
+    let reads = 0;
+    let got: object | undefined;
+    Object.defineProperty(window, "__NUXT_DEVTOOLS_HOST__", {
+      configurable: true,
+      get() {
+        reads++;
+        return (got = pageHost());
+      },
+    });
     let handed: object | undefined;
+    let reloaded = 0;
     const hand = () => {
       try {
         // The client's router knows paths under its base (`/__nuxt_devtools__/client/`), not the preview's prefix in
@@ -191,12 +215,19 @@ function NuxtDevtools() {
         const root = frame.contentDocument?.getElementById("__nuxt") as (HTMLElement & { __vue_app__?: { config: { globalProperties: { $router?: Router } } } }) | null;
         const router = root?.__vue_app__?.config.globalProperties.$router;
         if (router?.currentRoute.value.path.includes("__preview")) void router.replace("/modules/overview");
+        const host = pageHost();
         const view = (frame.contentWindow as NuxtWindow | null)?.__NUXT_DEVTOOLS_VIEW__;
-        const page = app.previews.frames.get(app.previews.state.active)?.contentWindow as NuxtWindow | null | undefined;
-        const host = page?.__NUXT_DEVTOOLS_HOST__;
-        if (!view || !host || host === handed) return;
-        view.setClient(host);
-        handed = host;
+        if (view) {
+          // DevTools 3.
+          if (!host || host === handed) return;
+          view.setClient(host);
+          handed = host;
+        } else if (reads >= 2 && host && host !== got && Date.now() - reloaded > 3000) {
+          // DevTools 4, done looking for a host, and not this one.
+          reads = 0;
+          reloaded = Date.now();
+          frame.contentWindow?.location.reload();
+        }
       } catch {
         // A page on another origin, or one still loading.
       }
@@ -208,6 +239,7 @@ function NuxtDevtools() {
     return () => {
       clearInterval(timer);
       frame.removeEventListener("load", reset);
+      delete (window as NuxtWindow).__NUXT_DEVTOOLS_HOST__;
     };
   });
   return (

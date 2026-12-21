@@ -116,4 +116,45 @@ check("nothing leaks to the next macrotask", await new Promise((r) => setTimeout
   }
 }
 
+// With a module's URL (moduleServer.ts), top-level awaits are marked for worker/topLevelAwait.ts and each `import()`
+// holds the program: how many marks and holds each module gets, and the output still parses and is the source without
+// the inserts.
+{
+  const TOP: [string, number, number][] = [
+    ["await x;", 1, 0],
+    ["const a = await f(await g());", 2, 0],
+    ["async function f() { await x; }\nawait y;", 1, 0],
+    ["const f = async () => await x, b = await y;", 1, 0],
+    ["const f = async () => (await x); await z;", 1, 0],
+    ["const f = async (a) => { await a; }; if (c) { await d; } else { await e; }", 2, 0],
+    ["class A { async m() { await x; } static async s() { await y; } }\nawait z;", 1, 0],
+    ["const o = { async m() { await x; }, v: await y, get g() { return 1; } };", 1, 0],
+    ["for (const x of xs) { await x; }\nwhile (c) { await d; }\ntry { await e; } catch (err) { await f; } finally { await g; }", 5, 0],
+    ["const f = async (a) => c ? await a : await b; await q;", 1, 0],
+    ["setTimeout(async () => { await x; }, 1); await y;", 1, 0],
+    ["const v = `${await x}`; const w = [async () => await y, await z];", 2, 0],
+    ["function* g() {} const h = async function () { await x; }; label: { await y; }", 1, 0],
+    ["const { a } = await import('./x.ts'); await Promise.all([import('y'), 1]);", 2, 2],
+    ["for await (const x of it) { await y; }", 1, 0],
+    ["const m = (await import('x')).default; const n = await import('y').then((r) => r); await x?.y;", 3, 2],
+    ["const r = /await import(x)/.test(s); const t = 'import(x)'; await f(import.meta.url);", 1, 0],
+    // A method named import is no import() call: vite's module runner (`async import(url) { … }`).
+    ["class R { async import(url) { return import(url); } static import(a) {} }\nconst o = { import(x) { return x; }, async *import2() {} };\nawait new R().import('x');", 1, 1],
+    ["const o = { import: (x) => import(x) }; o.import('a').then(() => {});", 0, 1],
+  ];
+  for (const [src, marks, holds] of TOP) {
+    const printed = transpiler.transformSync(src);
+    const { code } = restoreContextMapped(printed, "/__vfs/a.ts");
+    const got = [(code.match(/__tlaMark\(/g) ?? []).length, (code.match(/__tlaHold\(/g) ?? []).length];
+    let parses = true;
+    try {
+      transpiler.transformSync(unmarked(code));
+    } catch (e) {
+      parses = false;
+      check(`top level, parses: ${src}`, false, String(e));
+    }
+    check(`top level: ${src}`, parses && got[0] === marks && got[1] === holds && withoutContext(code) === printed, { got, want: [marks, holds], code });
+  }
+}
+
 process.exit(bad ? 1 : 0);

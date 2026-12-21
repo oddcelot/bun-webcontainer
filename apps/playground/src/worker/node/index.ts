@@ -14,7 +14,7 @@ import http, { https } from "./http";
 import net from "./net";
 import sqlite from "./sqlite";
 import nodeSqlite from "./nodeSqlite";
-import test from "./test";
+import test, { vitestModule } from "./test";
 import nodeTest from "./nodeTest";
 import ws from "./ws";
 import { BUN_PACKAGE_ALIASES, bunPackages } from "./bunPackages";
@@ -28,6 +28,7 @@ import punycode from "./punycode";
 import readline, { promises as readlinePromises } from "./readline";
 import querystring from "./querystring";
 import stream, { promises as streamPromises } from "./stream";
+import streamConsumers from "./streamConsumers";
 import string_decoder from "./string_decoder";
 import timers, { promises as timersPromises } from "./timers";
 import tty from "./tty";
@@ -52,7 +53,7 @@ if (typeof CompressionStream !== "undefined") compressionStreams.CompressionStre
 if (typeof DecompressionStream !== "undefined") compressionStreams.DecompressionStream = streamWeb.DecompressionStream = withBrotliZstd(DecompressionStream, false);
 
 /** What `Bun` has; runtime.ts types the global against this list. */
-export const BUN_NAMES = ["version", "env", "gc", "main", "argv", "stdout", "stderr", "stdin", "inspect", "deepEquals", "escapeHTML", "which", "spawn", "spawnSync", "sleep", "nanoseconds", "semver", "file", "write", "serve", "build", "CryptoHasher", "gzipSync", "gunzipSync", "deflateSync", "inflateSync", "zstdCompress", "zstdCompressSync", "zstdDecompress", "zstdDecompressSync", "hash", "Transpiler", "resolveSync", "resolve", "Glob", "YAML", "TOML", "JSONC", "JSON5", "password", "Cookie", "CookieMap", "sleepSync", "revision", "JSONL", "XML", "markdown", "$", "S3Client", "s3", "sql", "SQL", "randomUUIDv7", "FileSystemRouter", "plugin"] as const;
+export const BUN_NAMES = ["version", "env", "gc", "main", "argv", "stdout", "stderr", "stdin", "inspect", "deepEquals", "escapeHTML", "which", "spawn", "spawnSync", "sleep", "nanoseconds", "semver", "file", "write", "serve", "build", "CryptoHasher", "gzipSync", "gunzipSync", "deflateSync", "inflateSync", "zstdCompress", "zstdCompressSync", "zstdDecompress", "zstdDecompressSync", "hash", "Transpiler", "resolveSync", "resolve", "Glob", "YAML", "TOML", "JSONC", "JSON5", "password", "Cookie", "CookieMap", "sleepSync", "revision", "JSONL", "XML", "markdown", "$", "S3Client", "s3", "sql", "SQL", "randomUUIDv7", "FileSystemRouter", "plugin", "diff", "Archive", "FetchSession", "Image"] as const;
 /** `import ... from "bun"`: the worker copies the `Bun` global in once it exists; the page only needs the names. */
 const bun: Record<string, unknown> = Object.fromEntries(BUN_NAMES.map((k) => [k, undefined]));
 
@@ -97,6 +98,7 @@ export const builtins: Record<string, object> = {
   "readline/promises": readlinePromises,
   repl,
   stream,
+  "stream/consumers": streamConsumers,
   "stream/promises": streamPromises,
   "stream/web": streamWeb,
   string_decoder,
@@ -117,6 +119,9 @@ export const builtins: Record<string, object> = {
   "bun:sqlite": sqlite,
   test: nodeTest,
   "bun:test": test,
+  // Bun 1.5's own, installed or not: `vitest` behaves as Vitest where it and Jest differ; `@jest/globals` is bun:test.
+  vitest: vitestModule,
+  "@jest/globals": test,
   ws,
   ...bunPackages,
   worker_threads,
@@ -126,7 +131,7 @@ export const builtins: Record<string, object> = {
 export const NODE_PREFIXED = ["sqlite", "test"];
 
 /** npm packages Bun serves from its own modules, installed or not (bunPackages.ts): their keys in `builtins`. */
-const BUN_PACKAGES = new Set(["ws", ...Object.keys(bunPackages)]);
+const BUN_PACKAGES = new Set(["ws", "vitest", "@jest/globals", ...Object.keys(bunPackages)]);
 
 /**
  * The key in `builtins` of specifier `spec` (`fs`, `node:fs`, `bun:sqlite`, `node:sqlite`, and the packages Bun has

@@ -18,7 +18,6 @@ use bun_ast::ImportKind;
 use bun_resolver::fs::FileSystem;
 use bun_resolver::options::{self, BundleOptions, Conditions, ExtensionOrder, ExtensionOrderGroup, Packages};
 use bun_resolver::{Resolver, package_json::ConditionsMap};
-use core::ptr::NonNull;
 
 fn list(s: &[&[u8]]) -> Box<[Box<[u8]>]> {
     options::owned_string_list(s)
@@ -43,7 +42,7 @@ fn make_options(target: Target, extra_conditions: &[&[u8]]) -> BundleOptions {
         Target::Bun => (bun_ast::Target::Bun, &[b"bun", b"node"], MAIN_FIELDS_BUN),
         Target::Node => (bun_ast::Target::Node, &[b"node"], MAIN_FIELDS_NODE),
     };
-    // 1. defaults, 2. node-addons, 3. user conditions (as `ESMConditions::init`)
+    // 1. defaults, 2. module-sync, 3. node-addons, 4. user conditions (as `ESMConditions::init`)
     let mut import = ConditionsMap::default();
     let mut require = ConditionsMap::default();
     let mut style = ConditionsMap::default();
@@ -54,10 +53,12 @@ fn make_options(target: Target, extra_conditions: &[&[u8]]) -> BundleOptions {
         import.insert(*c, ());
         require.insert(*c, ());
     }
-    for c in defaults.iter().copied().chain([b"node-addons".as_slice()]) {
+    // "module-sync" goes with "node" (Bun 1.5): the file is an ES module that `require()` can load.
+    let module_sync: &[&[u8]] = if defaults.contains(&b"node".as_slice()) { &[b"module-sync"] } else { &[] };
+    for c in defaults.iter().copied().chain(module_sync.iter().copied()).chain([b"node-addons".as_slice()]) {
         import.insert(c, ());
         require.insert(c, ());
-        if c != b"node-addons" {
+        if c != b"node-addons" && c != b"module-sync" {
             style.insert(c, ());
         }
     }
@@ -85,7 +86,6 @@ fn make_options(target: Target, extra_conditions: &[&[u8]]) -> BundleOptions {
         extra_cjs_extensions: Box::default(),
         framework: None,
         global_cache: Default::default(),
-        install: None,
         load_package_json: true,
         load_tsconfig_json: true,
         main_field_extension_order: list(&[b".js", b".cjs", b".cts", b".tsx", b".ts", b".jsx", b".json"]),
@@ -95,18 +95,18 @@ fn make_options(target: Target, extra_conditions: &[&[u8]]) -> BundleOptions {
         polyfill_node_globals: false,
         install_preference: Default::default(),
         preserve_symlinks: false,
+        preserve_symlinks_in_results: false,
         rewrite_jest_for_tests: false,
         tsconfig_override: None,
+        tsconfig_raw: None,
         tsconfig_override_json: None,
         production: false,
         force_node_env: Default::default(),
         output_dir: Box::default(),
         root_dir: Box::default(),
-        public_path: Box::default(),
         compile: false,
         supports_multiple_outputs: false,
         tree_shaking: false,
-        allow_runtime: false,
     }
 }
 
@@ -133,10 +133,9 @@ pub fn resolve(
     conditions: &[&[u8]],
 ) -> Result<Vec<u8>, Vec<u8>> {
     install_panic_hook();
-    let fs = FileSystem::init(Some(b"/")).map_err(|e| format!("fs init: {e:?}").into_bytes())?;
-    let mut log = Box::new(bun_ast::Log::init());
-    let log_ptr = NonNull::from(&mut *log);
-    let mut resolver = Resolver::init1(log_ptr, fs, make_options(target, conditions));
+    FileSystem::init(Some(b"/")).map_err(|e| format!("fs init: {e:?}").into_bytes())?;
+    let log = bun_ast::Log::init();
+    let mut resolver = Resolver::init1(&log, make_options(target, conditions));
     let out = match resolver.resolve(source_dir, specifier, kind) {
         Ok(r) => Ok(r.path_const().map_or_else(Vec::new, |p| p.text.to_vec())),
         Err(e) => {
@@ -146,7 +145,8 @@ pub fn resolve(
                 String::from_utf8_lossy(specifier),
                 String::from_utf8_lossy(source_dir)
             );
-            for m in &log.msgs {
+            drop(resolver);
+            for m in log.msgs.take() {
                 msg.push_str("\n");
                 msg.push_str(&String::from_utf8_lossy(&m.data.text));
             }
@@ -156,14 +156,29 @@ pub fn resolve(
     out
 }
 
+/// Where an aliased `import.meta.glob` pattern (`@/pages/*.ts` through tsconfig `paths` or `baseUrl`, `#pages/*.ts`
+/// through package.json `imports`) is, as Bun's runtime asks its resolver (`import_meta_glob_alias`): the absolute
+/// directory and the pattern relative to it, or None if no alias applies. `importer_dir` is absolute.
+pub fn glob_alias(importer_dir: &[u8], glob: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
+    install_panic_hook();
+    FileSystem::init(Some(b"/")).ok()?;
+    let log = bun_ast::Log::init();
+    let mut resolver = Resolver::init1(&log, make_options(Target::Bun, &[]));
+    let (dir, glob) = resolver.import_meta_glob_alias(importer_dir, glob)?;
+    // The directory of the root's package.json (`#pages/*` in package.json `imports`) is empty here.
+    Some((if dir.is_empty() { b"/".to_vec() } else { dir }, glob))
+}
+
 /// Forgets the cached listing and `package.json`/`tsconfig.json` of directory `path` (absolute), so
 /// files added, removed or edited there are seen. Returns whether anything was cached. Call it for
 /// each directory the VFS changed (a created file: its parent; a changed package.json: its dir).
 pub fn invalidate(path: &[u8]) -> bool {
     install_panic_hook();
-    let Ok(fs) = FileSystem::init(Some(b"/")) else { return false };
-    let mut log = Box::new(bun_ast::Log::init());
-    let mut resolver = Resolver::init1(NonNull::from(&mut *log), fs, make_options(Target::Browser, &[]));
+    if FileSystem::init(Some(b"/")).is_err() {
+        return false;
+    }
+    let log = bun_ast::Log::init();
+    let mut resolver = Resolver::init1(&log, make_options(Target::Browser, &[]));
     resolver.bust_dir_cache(path)
 }
 
@@ -216,6 +231,23 @@ pub unsafe extern "C" fn resolve_c(
     let (status, bytes) = match resolve(slice(spec, spec_len), slice(dir, dir_len), import_kind(kind), target, &conds) {
         Ok(b) => (0, b),
         Err(b) => (1, b),
+    };
+    let mut bytes = bytes.into_boxed_slice();
+    let (ptr, len) = (bytes.as_mut_ptr(), bytes.len());
+    core::mem::forget(bytes);
+    Box::into_raw(Box::new(Output { status, ptr, len }))
+}
+
+/// `glob_alias`: status 0 with the directory, a NUL byte and the pattern; status 1 (empty) if no alias applies.
+///
+/// # Safety
+/// Both input ranges must be readable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn glob_alias_c(dir: *const u8, dir_len: usize, glob: *const u8, glob_len: usize) -> *mut Output {
+    let slice = |p: *const u8, n: usize| if n == 0 { &[][..] } else { unsafe { core::slice::from_raw_parts(p, n) } };
+    let (status, bytes) = match glob_alias(slice(dir, dir_len), slice(glob, glob_len)) {
+        Some((dir, glob)) => (0, [&dir[..], b"\0", &glob[..]].concat()),
+        None => (1, Vec::new()),
     };
     let mut bytes = bytes.into_boxed_slice();
     let (ptr, len) = (bytes.as_mut_ptr(), bytes.len());
@@ -286,20 +318,14 @@ pub const GLOB_ERROR_ON_BROKEN_SYMLINKS: u32 = 16;
 /// walk order. Err = `code\0syscall\0path` of the failing syscall, or a message.
 pub fn glob_scan(pattern: &[u8], cwd: &[u8], flags: u32) -> Result<Vec<Box<[u8]>>, Vec<u8>> {
     install_panic_hook();
-    let mut walker = match bun_glob::BunGlobWalker::init_with_cwd(
-        pattern,
-        cwd,
-        flags & GLOB_DOT != 0,
-        flags & GLOB_ABSOLUTE != 0,
-        flags & GLOB_FOLLOW_SYMLINKS != 0,
-        flags & GLOB_ERROR_ON_BROKEN_SYMLINKS != 0,
-        flags & GLOB_ONLY_FILES != 0,
-        None,
-    ) {
-        Ok(Ok(w)) => w,
-        Ok(Err(e)) => return Err(sys_error(&e)),
-        Err(e) => return Err(format!("{e:?}").into_bytes()),
+    let options = bun_glob::walk::Options {
+        dot: flags & GLOB_DOT != 0,
+        absolute: flags & GLOB_ABSOLUTE != 0,
+        follow_symlinks: flags & GLOB_FOLLOW_SYMLINKS != 0,
+        error_on_broken_symlinks: flags & GLOB_ERROR_ON_BROKEN_SYMLINKS != 0,
+        only_files: flags & GLOB_ONLY_FILES != 0,
     };
+    let mut walker = bun_glob::BunGlobWalker::init_with_cwd(pattern, cwd, options, None);
     match walker.walk() {
         Ok(Ok(())) => Ok(walker.matched_paths.keys().to_vec()),
         Ok(Err(e)) => Err(sys_error(&e)),

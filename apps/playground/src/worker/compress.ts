@@ -3,8 +3,10 @@
 // Compressed bytes differ from native Bun's encoders'; they decode with any zstd or brotli decoder.
 import { BASE } from "../base";
 import { XHR } from "./xhr";
+import * as fflate from "fflate";
 import { Buffer } from "./node/buffer";
 import { brotliConstants } from "./node/zlibConstants";
+import { WORKER_HREF } from "./workerLocation";
 
 type Exports = {
   memory: WebAssembly.Memory;
@@ -25,7 +27,7 @@ let exports: Exports | undefined;
 function wasm(): Exports {
   if (exports) return exports;
   const xhr = new XHR();
-  xhr.open("GET", new URL(`${BASE}bun_compress_wasm.wasm`, location.href).href, false);
+  xhr.open("GET", new URL(`${BASE}bun_compress_wasm.wasm`, WORKER_HREF).href, false);
   xhr.responseType = "arraybuffer";
   xhr.send();
   if (xhr.status !== 200) throw new Error(`could not load bun_compress_wasm.wasm (${xhr.status})`);
@@ -146,7 +148,7 @@ for (const [fn, name] of [[bunZstdCompressSync, "zstdCompressSync"], [bunZstdDec
 const BROTLI_OR_ZSTD = ["brotli", "zstd"];
 
 /** What a stream of `format` does at its end: Brotli's and zstd's codecs only run on a whole input, so those streams hold it until then. */
-function wholeStream(format: "brotli" | "zstd", compress: boolean): TransformStream<unknown, Uint8Array> {
+function wholeStream(format: "brotli" | "zstd", compress: boolean, level?: number): TransformStream<unknown, Uint8Array> {
   const chunks: Uint8Array[] = [];
   return new TransformStream({
     transform(chunk) {
@@ -159,19 +161,55 @@ function wholeStream(format: "brotli" | "zstd", compress: boolean): TransformStr
         input.set(c, at);
         at += c.byteLength;
       }
-      const out = compress ? (format === "brotli" ? brotliCompress(input) : zstdCompress(input, 3)) : format === "brotli" ? brotliDecompress(input) : zstdDecompress(input);
+      const out = compress ? (format === "brotli" ? brotliCompress(input, { quality: level }) : zstdCompress(input, level ?? 3)) : format === "brotli" ? brotliDecompress(input) : zstdDecompress(input);
       if (typeof out === "number") throw new TypeError("Decompression failed");
       controller.enqueue(out);
     },
   });
 }
 
+/** `CompressionStream`'s `level` range per format, as Bun 1.5 checks it. */
+const LEVELS: Record<string, [number, number]> = { gzip: [0, 9], deflate: [0, 9], "deflate-raw": [0, 9], brotli: [0, 11], zstd: [1, 22] };
+
+/** The `level` option as Bun reads it: undefined when absent, else a number in the format's range or a RangeError. */
+function levelOf(format: string, options: unknown): number | undefined {
+  const range = LEVELS[format];
+  if (!range || options === null || typeof options !== "object") return undefined;
+  const v = (options as { level?: unknown }).level;
+  if (v === undefined) return undefined;
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < range[0] || n > range[1]) throw new RangeError(`The compression level must be an integer between ${range[0]} and ${range[1]} for ${format}`);
+  return n;
+}
+
+/** gzip, deflate (zlib) or raw deflate at a level, which the browser's own CompressionStream doesn't take: fflate's. */
+function deflateStream(format: string, level: number): TransformStream<unknown, Uint8Array> {
+  const opts = { level: level as fflate.DeflateOptions["level"] };
+  let codec!: fflate.Gzip | fflate.Zlib | fflate.Deflate;
+  return new TransformStream({
+    start(controller) {
+      const ondata = (chunk: Uint8Array) => chunk.length && controller.enqueue(chunk);
+      codec = format === "gzip" ? new fflate.Gzip(opts, ondata) : format === "deflate" ? new fflate.Zlib(opts, ondata) : new fflate.Deflate(opts, ondata);
+    },
+    transform(chunk) {
+      codec.push(toBytes(chunk));
+    },
+    flush() {
+      codec.push(new Uint8Array(0), true);
+    },
+  });
+}
+
 /**
  * `CompressionStream` and `DecompressionStream` that also take "brotli" and "zstd", as Bun's do (Chrome's take gzip,
- * deflate and deflate-raw only, until it adds them; then its own is used first).
+ * deflate and deflate-raw only, until it adds them; then its own is used first), and `CompressionStream`'s `level`
+ * (Bun 1.4): checked as Bun does, and applied by the playground's own encoders.
  */
 export function withBrotliZstd<T extends typeof CompressionStream | typeof DecompressionStream>(Native: T, compress: boolean): T {
-  const Wrapped = function (format: string) {
+  const Wrapped = function (format: string, options?: unknown) {
+    const level = compress && Object.hasOwn(LEVELS, format) ? levelOf(format, options) : undefined;
+    if (level !== undefined && !BROTLI_OR_ZSTD.includes(format)) return deflateStream(format, level);
+    if (level !== undefined) return wholeStream(format as "brotli" | "zstd", compress, level);
     try {
       return new (Native as new (f: string) => object)(format);
     } catch (e) {

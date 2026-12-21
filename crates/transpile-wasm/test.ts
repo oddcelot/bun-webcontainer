@@ -6,7 +6,7 @@ import { spawnSync } from "node:child_process";
 
 const wasm = readFileSync(new URL("../../target/wasm64-unknown-unknown/release/bun_transpile_wasm.wasm", import.meta.url));
 const t0 = performance.now();
-const { instance } = await WebAssembly.instantiate(wasm, { env: { resolve_specifier: () => 0n } });
+const { instance } = await WebAssembly.instantiate(wasm, { env: { resolve_specifier: () => 0n }, bun_sys: new Proxy({}, { get: () => () => -38n }) /* ENOSYS: no file system */ });
 console.log(`instantiate ${(performance.now() - t0).toFixed(1)} ms, imports: ${WebAssembly.Module.imports(new WebAssembly.Module(wasm)).length}`);
 type Wasm = { memory: WebAssembly.Memory; [fn: string]: any };
 const w = instance.exports as Wasm;
@@ -72,6 +72,8 @@ if (spawnSync("bun", ["--version"]).status === 0) {
 }
 
 // tsconfig JSX options (`jsx_c`), vs `bun build --no-bundle` with that tsconfig.json and Bun.Transpiler's `tsconfig`.
+// `--development`: since Bun 1.5 a build is for production unless told otherwise; the playground transpiles as the
+// runtime does.
 function setJsx(o: Record<string, string>) {
   const b = enc.encode([o.jsx, o.jsxImportSource, o.jsxFactory, o.jsxFragmentFactory].map((s) => s ?? "").join("\0"));
   const n = BigInt(b.length), p = w.alloc(n);
@@ -101,7 +103,7 @@ if (spawnSync("bun", ["--version"]).status === 0) {
       const label = `tsconfig ${JSON.stringify(opts)} ${file}`;
       writeFileSync(join(tmp, "tsconfig.json"), JSON.stringify({ compilerOptions: opts }));
       writeFileSync(join(tmp, file), code);
-      const expected = spawnSync("bun", ["build", "--no-bundle", file], { cwd: tmp, encoding: "utf8" }).stdout;
+      const expected = spawnSync("bun", ["build", "--no-bundle", "--development", file], { cwd: tmp, encoding: "utf8" }).stdout;
       setJsx(opts);
       const r = transpile(file, code);
       const ext = file.split(".").pop()!;
@@ -127,7 +129,7 @@ if (spawnSync("bun", ["--version"]).status === 0) {
   try {
     for (const [file, code] of requireCases) {
       writeFileSync(join(tmp, file), code);
-      const expected = spawnSync("bun", ["build", "--no-bundle", "--target=bun", file], { cwd: tmp, encoding: "utf8" }).stdout;
+      const expected = spawnSync("bun", ["build", "--no-bundle", "--development", "--target=bun", file], { cwd: tmp, encoding: "utf8" }).stdout;
       const got = call("transpile_flags_c", file, code, 16);
       if (got.trim() !== expected.trim()) { fail++; console.log(`require ${file}: MISMATCH\n--- wasm\n${got}\n--- bun\n${expected}`); }
       else console.log(`require ${file}: identical to bun build --no-bundle --target=bun`);
@@ -193,16 +195,26 @@ if (spawnSync("bun", ["--version"]).status === 0) {
 
 // SYNC_ESM (16384): an ES module as a function of `hmr` (Bun's dev-server output, imports as `hmr.importSync`), run
 // here with a stand-in `hmr`: imports load first and in order, bindings stay live, `export *` spreads.
+/** The exports, as worker/node/module.ts reads them: `hmr.namespace`, plus the names of `hmr.exportStar`'s modules. */
+function exportsOf(hmr: { namespace?: object; exportStar?: string[]; importSync: (s: string) => any }): Record<string, any> {
+  const descs: Record<string, PropertyDescriptor> = Object.getOwnPropertyDescriptors(hmr.namespace ?? {});
+  for (const spec of hmr.exportStar ?? []) {
+    const star = hmr.importSync(spec);
+    for (const k of Object.keys(star)) if (k !== "default" && !(k in descs)) descs[k] = { get: () => star[k], enumerable: true };
+  }
+  return Object.defineProperties({}, descs);
+}
 {
   const src = 'import d, { a as b } from "./dep";\nimport * as ns from "./ns";\nexport * from "./star";\nimport "./side";\nexport let n = b;\nexport function inc() { n++; }\nexport default d + ns.x;\nexport const r = require("./req");\n';
   const code = call("transpile_flags_c", "m.ts", src, 16384);
   const order: string[] = [];
   const mods: Record<string, object> = { "./dep": { default: 1, a: 2 }, "./ns": { x: 10 }, "./star": { s: 3 }, "./side": {} };
-  const hmr = { exports: {} as Record<string, unknown>, importSync: (s: string) => (order.push(s), mods[s]), require: (s: string) => `required ${s}`, importMeta: { require: () => {} } };
+  const hmr = { importSync: (s: string) => (order.push(s), mods[s]), require: (s: string) => `required ${s}`, importMeta: { require: () => {} } };
   new Function("hmr", code)(hmr);
-  const e = hmr.exports;
+  const imported = order.join();
+  const e = exportsOf(hmr);
   (e.inc as () => void)();
-  const ok = order.join() === "./dep,./ns,./star,./side" && e.n === 3 && e.default === 11 && e.s === 3 && e.r === "required ./req";
+  const ok = imported === "./dep,./ns,./star,./side" && e.n === 3 && e.default === 11 && e.s === 3 && e.r === "required ./req";
   const tla = call("transpile_flags_c", "t.ts", "await 1;\nexport {};\n", 16384);
   if (!ok || !tla.includes("require() async module")) { fail++; console.log(`SYNC_ESM: MISMATCH\n${code}\n${JSON.stringify(e)} ${order}\n${tla}`); }
   else console.log("SYNC_ESM: imports in order, live exports, export *, require, top-level await refused");
@@ -227,11 +239,11 @@ if (spawnSync("bun", ["--version"]).status === 0) {
   let bad = 0;
   for (const [name, src, mods, ok, flags = 16384] of cases) {
     const code = call("transpile_flags_c", "m.mjs", src, flags);
-    const hmr = { exports: {} as Record<string, any>, importSync: (s: string) => mods[s], importMeta: {} };
+    const hmr = { importSync: (s: string) => mods[s], importMeta: {} };
     let passed: boolean, why = "";
     try {
       new Function("hmr", code)(hmr);
-      passed = ok(hmr.exports);
+      passed = ok(exportsOf(hmr));
     } catch (e) {
       passed = false;
       why = String(e);
@@ -369,6 +381,15 @@ if (spawnSync("bun", ["--version"]).status === 0) {
     if (!ok) { fail++; console.log(`SOURCE_MAP ${token}: MISMATCH (maps to ${JSON.stringify(at)})\n${code}\n${mappings}`); }
   }
   if (!fail) console.log("SOURCE_MAP: tokens map back to the source");
+}
+// A served module (transpile_resolve_c) leaves import attributes out, as the module server serves JSON and CSS as
+// JavaScript modules; Bun.Transpiler's output (transpile_flags_c) keeps them, as Bun 1.5 prints them.
+{
+  const src = 'import p from "./p.json" with { type: "json" };\nexport { default as s } from "./s.css" with { type: "css" };\nconsole.log(p);\n';
+  const served = call("transpile_resolve_c", "a.js", src, 0), kept = call("transpile_flags_c", "a.js", src, 8);
+  const ok = !served.startsWith("ERR") && !served.includes("with {") && served.includes('"./p.json"') && kept.split("with {").length === 3;
+  if (!ok) { fail++; console.log(`IMPORT_ATTRIBUTES: MISMATCH\n--- served\n${served}\n--- Bun.Transpiler\n${kept}`); }
+  else console.log("IMPORT_ATTRIBUTES: dropped from served modules, kept by Bun.Transpiler");
 }
 // Bun.markdown and Bun.XML.parse (apis-test.ts exits 1 on a mismatch).
 if (fail) process.exit(1);

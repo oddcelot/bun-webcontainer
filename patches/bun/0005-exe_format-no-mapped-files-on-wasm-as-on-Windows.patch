@@ -1,0 +1,91 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Stefan Kopco <hey@oddcelot.dev>
+Date: Sat, 19 Dec 2026 12:40:06 +0100
+Subject: [PATCH] exe_format: no mapped files on wasm, as on Windows
+
+MappedFile (Bun 1.5) maps executables with mmap. On wasm it takes the Windows branches: open_with_room returns None and the pages are never mapped.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/exe_format/mapped_file.rs | 18 +++++++++---------
+ 1 file changed, 9 insertions(+), 9 deletions(-)
+
+diff --git a/src/exe_format/mapped_file.rs b/src/exe_format/mapped_file.rs
+index 47c197eac..eb7111fed 100644
+--- a/src/exe_format/mapped_file.rs
++++ b/src/exe_format/mapped_file.rs
+@@ -9,7 +9,7 @@ pub struct MappedFile {
+     file: bun_sys::File,
+     length: usize,
+     /// `move_down` moves pages of this size whole: a multiple of the system's.
+-    #[cfg(not(windows))]
++    #[cfg(not(any(windows, target_family = "wasm")))] // wasm-experiment: as on Windows
+     page: usize,
+ }
+ 
+@@ -19,7 +19,7 @@ impl MappedFile {
+     }
+ 
+     /// `room` is told the size of the file and says how many bytes `grow` can add behind its end.
+-    #[cfg(not(windows))]
++    #[cfg(not(any(windows, target_family = "wasm")))] // wasm-experiment: as on Windows
+     pub fn open_with_room(path: &ZStr, room: impl FnOnce(usize) -> usize) -> Option<MappedFile> {
+         use bun_sys::{Fd, Mmap};
+         let file = bun_sys::File::open(path, bun_sys::O::RDONLY | bun_sys::O::CLOEXEC, 0).ok()?;
+@@ -49,7 +49,7 @@ impl MappedFile {
+         })
+     }
+ 
+-    #[cfg(windows)]
++    #[cfg(any(windows, target_family = "wasm"))] // wasm-experiment
+     pub fn open_with_room(_path: &ZStr, _room: impl FnOnce(usize) -> usize) -> Option<MappedFile> {
+         None
+     }
+@@ -94,7 +94,7 @@ impl core::ops::DerefMut for MappedFile {
+     }
+ }
+ 
+-#[cfg(not(windows))]
++#[cfg(not(any(windows, target_family = "wasm")))] // wasm-experiment: as on Windows
+ impl MappedFile {
+     pub fn page_size() -> usize {
+         // SAFETY: sysconf has no precondition.
+@@ -285,7 +285,7 @@ impl core::ops::Deref for ReadOnce<'_> {
+ 
+ impl Drop for ReadOnce<'_> {
+     fn drop(&mut self) {
+-        #[cfg(not(windows))]
++        #[cfg(not(any(windows, target_family = "wasm")))] // wasm-experiment: as on Windows
+         if let Part::OfMapping(bytes) = &mut self.bytes {
+             let page = MappedFile::page_size();
+             let start = bytes.as_ptr().align_offset(page);
+@@ -359,7 +359,7 @@ impl<'a> Iterator for Blocks<'a> {
+ 
+ impl ExactSizeIterator for Blocks<'_> {}
+ 
+-#[cfg(not(windows))]
++#[cfg(not(any(windows, target_family = "wasm")))] // wasm-experiment: as on Windows
+ impl crate::image::ImageBytes for MappedFile {
+     // Pages that nothing wrote stay pages of the file.
+     fn move_down(&mut self, source: core::ops::Range<usize>, target: usize) {
+@@ -399,7 +399,7 @@ impl crate::image::ImageBytes for MappedFile {
+     }
+ }
+ 
+-#[cfg(not(windows))]
++#[cfg(not(any(windows, target_family = "wasm")))] // wasm-experiment: as on Windows
+ impl MappedFile {
+     /// `source`, `target` and `length` are multiples of the size of a page.
+     fn move_pages_down(&mut self, source: usize, target: usize, length: usize) {
+@@ -522,9 +522,9 @@ impl FileBytes {
+     fn as_image_bytes(&mut self) -> &mut dyn crate::image::ImageBytes {
+         match self {
+             FileBytes::Vector(vector) => vector,
+-            #[cfg(not(windows))]
++            #[cfg(not(any(windows, target_family = "wasm")))] // wasm-experiment: as on Windows
+             FileBytes::Mapping(mapping) => mapping,
+-            #[cfg(windows)]
++            #[cfg(any(windows, target_family = "wasm"))] // wasm-experiment
+             FileBytes::Mapping(_) => unreachable!("no file is mapped on Windows"),
+         }
+     }

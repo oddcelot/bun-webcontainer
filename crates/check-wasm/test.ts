@@ -15,17 +15,20 @@ const module = await WebAssembly.compile(wasm);
 const enc = new TextEncoder(), dec = new TextDecoder();
 console.log(`compile ${(performance.now() - t0).toFixed(1)} ms, ${(wasm.length / 1e6).toFixed(1)} MB, bun ${execFileSync("bun", ["--version"], { encoding: "utf8" }).trim()}`);
 
-/** A fresh instance per project, as the playground makes one per check. `entry`: `bun --check <entry>` instead. */
-async function check(files: Record<string, string>, args: string[], entry?: string) {
-  vfs = new VFS();
+/**
+ * A fresh instance per check, as the playground makes one per check; a fresh VFS unless `keep` (a later run of the same
+ * project). `entry`: `bun --check <entry>` instead; `build`: `check_build_c` with that input.
+ */
+async function check(files: Record<string, string>, args: string[], entry?: string, keep = false, build?: string) {
+  if (!keep) vfs = new VFS();
   for (const [path, text] of Object.entries(files)) vfs.write(path, text);
   let w!: Wasm;
   const instance = await WebAssembly.instantiate(module, createSysImports(vfs, () => w.memory, () => new Uint8Array(0)) as any);
   w = instance.exports as Wasm;
-  const bytes = enc.encode(entry ?? args.join("\0")), n = BigInt(bytes.length), p = w.alloc(n);
+  const bytes = enc.encode(build ?? entry ?? args.join("\0")), n = BigInt(bytes.length), p = w.alloc(n);
   new Uint8Array(w.memory.buffer, Number(p), bytes.length).set(bytes);
   const t = performance.now();
-  const out = entry === undefined ? w.run_c(p, n, 0) : w.check_entry_c(p, n, 0);
+  const out = build !== undefined ? w.check_build_c(p, n) : entry === undefined ? w.run_c(p, n, 0) : w.check_entry_c(p, n, 0);
   const ms = performance.now() - t;
   const view = new DataView(w.memory.buffer);
   const at = (i: number) => view.getBigUint64(Number(out) + 8 * i, true);
@@ -88,7 +91,115 @@ const cases: { name: string; files: Record<string, string>; args?: string[]; ent
   { name: "--check, JavaScript", files: { "tsconfig.json": tsconfig, "a.js": "let n = 1;\nn = \"no checkJs, no error\";\nconsole.log(n);\n" }, entry: "a.js" },
 ];
 
+// Bun 1.5's flags: `--no-follow-imports` reports only the named files (an `@file` list too), `-f`/`--force` ignores
+// what an incremental check saved.
+const imports = {
+  "tsconfig.json": tsconfig,
+  "index.ts": 'import { add } from "./math";\nconst s: string = add(1, 2);\nconsole.log(s);\n',
+  "math.ts": 'export function add(a: number, b: number) {\n  return a + b;\n}\nconst bad: number = "x";\n',
+  "list.txt": "index.ts\n",
+};
+cases.push(
+  { name: "--no-follow-imports", files: imports, args: ["--no-follow-imports", "index.ts"] },
+  { name: "--no-follow-imports @list", files: imports, args: ["--no-follow-imports", "@list.txt"] },
+  { name: "--no-follow-imports, no files", files: imports, args: ["--no-follow-imports"] },
+  { name: "--no-follow-imports -b", files: imports, args: ["--no-follow-imports", "-b"] },
+  { name: "--force", files: imports, args: ["--force"] },
+  { name: "-f", files: imports, args: ["-f"] },
+);
+
 let failed = 0;
+// `-i`: the first run saves tsconfig.bun-check.tsbuildinfo, the next reuses it (`--timing` says how many files are up
+// to date), an edit rechecks, `--force` ignores it. The timings, query counts and slowest files differ between runs.
+const timing = (s: string) =>
+  norm(s)
+    .replace(/[\d.]+ms/g, "#ms")
+    .replace(/\d+ queries, \d+ KB/g, "# queries, # KB")
+    .replace(/\n {2}slowest files:\n( {4}.*\n?)*/g, "\n")
+    .trim();
+{
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "check-wasm-")));
+  const steps: { name: string; args: string[]; edit?: Record<string, string> }[] = [
+    { name: "-i, first run", args: ["-i", "--timing"] },
+    { name: "-i, nothing changed", args: ["-i", "--timing"] },
+    { name: "--incremental, an edit", args: ["--incremental", "--timing"], edit: { "math.ts": "export function add(a: number, b: number) {\n  return a + b;\n}\n" } },
+    { name: "-i --force", args: ["-i", "--force", "--timing"] },
+    { name: "without -i", args: ["--timing"] },
+  ];
+  try {
+    for (const [path, text] of Object.entries(imports)) writeFileSync(join(dir, path), text);
+    let first = true;
+    for (const step of steps) {
+      for (const [path, text] of Object.entries(step.edit ?? {})) writeFileSync(join(dir, path), text);
+      const got = await check(first ? imports : (step.edit ?? {}), ["--no-pretty", ...step.args], undefined, !first);
+      first = false;
+      const r = spawnSync("bun", ["check", "--no-pretty", ...step.args], { cwd: dir, encoding: "utf8", env: { ...process.env, NO_COLOR: "1", CLAUDECODE: "", AGENT: "" } });
+      const want = { exitCode: r.status ?? -1, stdout: r.stdout, stderr: r.stderr };
+      const saved = vfs.files.has("tsconfig.bun-check.tsbuildinfo");
+      const same = got.exitCode === want.exitCode && norm(got.stdout) === norm(want.stdout) && timing(got.stderr) === timing(want.stderr) && saved;
+      console.log(`${same ? "ok  " : "FAIL"} ${step.name} (${got.ms.toFixed(0)} ms, exit ${got.exitCode})`);
+      if (!same) {
+        failed++;
+        console.log("  wasm:", JSON.stringify({ ...got, stderr: timing(got.stderr), saved }), "\n  bun: ", JSON.stringify({ ...want, stderr: timing(want.stderr) }));
+      }
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// `Bun.build({ check: true })`: check_build_c's JSON against the logs of native Bun.build (throw: false).
+const buildCases: { name: string; files: Record<string, string>; entrypoints: string[]; tsconfig?: string }[] = [
+  { name: "Bun.build check, errors", files: imports, entrypoints: ["index.ts"] },
+  { name: "Bun.build check, clean", files: { "tsconfig.json": tsconfig, "a.ts": "export const n: number = 1;\n" }, entrypoints: ["a.ts"] },
+  {
+    name: "Bun.build check, related information",
+    files: { "tsconfig.json": tsconfig, "a.ts": "function f(a: number) {\n  return a;\n}\nf();\n" },
+    entrypoints: ["a.ts"],
+  },
+  { name: "Bun.build check, a stylesheet", files: { "a.css": "a { color: red }\n" }, entrypoints: ["a.css"] },
+  {
+    name: "Bun.build check, tsconfig option",
+    files: { "cfg/strict.json": JSON.stringify({ compilerOptions: { strict: true, noEmit: true } }), "a.ts": "function f(x) {\n  return x;\n}\nf(1);\n" },
+    entrypoints: ["a.ts"],
+    tsconfig: "cfg/strict.json",
+  },
+];
+type Log = { level: string; message: string; position: Record<string, unknown> | null; notes: unknown[] };
+for (const c of buildCases) {
+  const got = await check(c.files, [], undefined, false, [c.tsconfig ?? "", "", ...c.entrypoints.map((e) => `/${e}`)].join("\0"));
+  const parsed = JSON.parse(got.stdout) as { ok: boolean; logs: { level: string; data: Record<string, any>; notes: Record<string, any>[] }[] };
+  const position = (d: Record<string, any>) =>
+    d.file === undefined ? null : { lineText: d.lineText ?? "", file: d.file, namespace: "file", line: d.line, column: d.column, length: d.length, offset: d.offset };
+  const wasm = {
+    success: parsed.ok,
+    logs: parsed.logs.map((l): Log => ({ level: l.level === "warning" ? "warn" : l.level, message: l.data.text, position: position(l.data), notes: l.notes.map((n) => ({ message: n.text, position: position(n) })) })),
+  };
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "check-wasm-")));
+  let bun: unknown;
+  try {
+    for (const [path, text] of Object.entries(c.files)) {
+      mkdirSync(dirname(join(dir, path)), { recursive: true });
+      writeFileSync(join(dir, path), text);
+    }
+    const script = `const r = await Bun.build({ entrypoints: ${JSON.stringify(c.entrypoints.map((e) => `./${e}`))}, check: true, throw: false${c.tsconfig ? `, tsconfig: ${JSON.stringify(c.tsconfig)}` : ""} });
+const position = (p) => p && { lineText: p.lineText, file: p.file.slice(${dir.length}), namespace: p.namespace, line: p.line, column: p.column, length: p.length, offset: p.offset };
+console.log(JSON.stringify({ success: r.success, logs: r.logs.map((l) => ({ level: l.level, message: l.message, position: position(l.position), notes: l.notes.map((n) => ({ message: n.message, position: position(n.position) })) })) }));`;
+    writeFileSync(join(dir, "__build.ts"), script);
+    const r = spawnSync("bun", ["__build.ts"], { cwd: dir, encoding: "utf8", env: { ...process.env, NO_COLOR: "1" } });
+    bun = r.stdout.trim() ? JSON.parse(r.stdout) : { stderr: r.stderr };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  // A clean check builds; native's logs then hold only the bundle's own (none here).
+  const same = JSON.stringify(wasm) === JSON.stringify(bun) && (got.exitCode === 0) === wasm.success;
+  console.log(`${same ? "ok  " : "FAIL"} ${c.name} (${got.ms.toFixed(0)} ms, exit ${got.exitCode})`);
+  if (!same) {
+    failed++;
+    console.log("  wasm:", JSON.stringify(wasm), "\n  bun: ", JSON.stringify(bun));
+  }
+}
+
 for (const c of cases) {
   const args = ["--no-pretty", ...(c.args ?? [])];
   const got = await check(c.files, args, c.entry);

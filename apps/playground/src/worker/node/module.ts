@@ -8,6 +8,19 @@ import { FUNCTION_HEADER_LINES, registerSource } from "../sourceMaps";
 import { tsconfigFor } from "../../tsconfig";
 import { XHR } from "../xhr";
 import { SourceMap } from "./sourceMap";
+import dc from "./diagnosticsChannel";
+
+/**
+ * Bun 1.5's `module.require` and `module.import` tracing channels, for what goes through the worker: `require()` from
+ * code it runs and computed requires of served CommonJS, and `import(expr)` it loads (`__dynamicImport`). The literal
+ * ones the page wires up statically aren't traced.
+ */
+const onRequire = dc.tracingChannel("module.require");
+const onImport = dc.tracingChannel("module.import");
+const traceContext = (o: object) => Object.assign(Object.create(null), o);
+export function traceImport<T>(parentURL: string, url: unknown, load: () => Promise<T>): Promise<T> {
+  return onImport.hasSubscribers ? onImport.tracePromise(load, traceContext({ parentURL, url })) : load();
+}
 
 /** The step debugger's global in a debug run (worker/debugger.ts; read here, not imported: the page loads this file too). */
 const debug = () => (globalThis as { __dbg?: { active?: boolean; file(id: number, path: string, table: unknown): void } }).__dbg;
@@ -57,6 +70,26 @@ const esModules: Record<string, object> = Object.create(null);
 
 /** `mock.module`: what a module's path (or `__node/<name>`) stands for now; the page serves a module re-exporting it (moduleServer.ts). */
 const mocks = new Map<string, object>();
+/** Mocks whose exports are on the way (a promise from the factory), by path. */
+const pendingMocks = new Map<string, Promise<unknown>>();
+/** What the factory of a mock threw, by path: the module the page serves throws it. */
+const mockErrors = new Map<string, unknown>();
+/**
+ * The served stand-ins of mocked modules (moduleServer.ts mockedModule), by path: what sets their bindings. A later
+ * mock of the module (the next test file's) sets them again, and the end of a test file puts the original's there.
+ */
+const standIns = new Map<string, (exports: object) => void>();
+/** The originals of mocked ES modules that `importOriginal`/`vi.importActual` loaded (moduleServer.ts ACTUAL_PREFIX), by path. */
+const actualModules = new Map<string, object>();
+/** Stand-ins whose mock ended with the test file that made it (see prepareFile). */
+const staleStandIns = new Set<string>();
+const isThenable = (v: unknown): v is PromiseLike<object> => (typeof v === "object" || typeof v === "function") && v !== null && typeof (v as { then?: unknown }).then === "function";
+/** The names a mock's stand-in exports (`default` first, if it has one). */
+function mockNames(exports: object): string[] {
+  const names = Object.keys(exports).filter((k) => k !== "default" && /^[A-Za-z_$][\w$]*$/.test(k));
+  if (typeof exports === "object" && exports !== null && "default" in exports) names.unshift("default");
+  return names;
+}
 
 /**
  * Served ES modules that have started but not finished evaluating (each marks itself first, see moduleServer.ts
@@ -69,7 +102,7 @@ const importing = new Set<string>();
  * `claim` before running it, so that a later `import` of it gets this instance (refused if the page has served the
  * module already: it is being imported); `done` with its export names after, `fail` if it threw.
  */
-function tellPage(what: "claim" | "done" | "fail" | "mock", file: string, names?: string[]): boolean {
+function tellPage(what: "claim" | "done" | "fail" | "mock" | "mockwait" | "mockfail" | "unmock" | "mockreset" | "tests", file: string, names?: unknown): boolean {
   if (!vfsRoot) return true;
   const xhr = new XHR();
   // The names as one path segment: the service worker decodes the path once.
@@ -81,6 +114,17 @@ function tellPage(what: "claim" | "done" | "fail" | "mock", file: string, names?
     return true;
   }
   return xhr.status === 200;
+}
+
+/** The class names of the CSS module at VFS `path`, from the module the page serves for it. */
+function cssModuleClasses(path: string): Record<string, string> {
+  if (!vfsRoot) return {};
+  const xhr = new XHR();
+  xhr.open("GET", `${vfsRoot()}__css/${encodeURI(path)}`, false);
+  xhr.send();
+  const text: string = xhr.responseText;
+  if (xhr.status !== 200) throw new Error(text);
+  return JSON.parse(text.slice(text.indexOf("=") + 1, text.indexOf(";\n")));
 }
 
 const requireEsmError = (file: string, why: string) =>
@@ -165,6 +209,10 @@ export function createModule(
 
   /** What `require(id)` returns from `from` (a module path or directory ending in `/`), loading it synchronously if needed. */
   function requireFrom(id: string, from: string): unknown {
+    if (typeof id === "string" && id !== "" && onRequire.hasSubscribers) return onRequire.traceSync(requireUntraced, traceContext({ parentFilename: from, id }), undefined, id, from);
+    return requireUntraced(id, from);
+  }
+  function requireUntraced(id: string, from: string): unknown {
     id = String(id);
     if (isBuiltin(id)) return registry[name(id)];
     if (id === "bun:wrap") return (bunWrap ??= evaluateBunWrap());
@@ -181,17 +229,133 @@ export function createModule(
    * `mock.module(spec, ...)` from the module at `from`: later imports (the page serves a stand-in) and requires get
    * `exports`. Not one that is imported already: an ES module's bindings can't be swapped.
    */
-  function mockModule(spec: string, from: string, exports: object) {
+  function mockModule(spec: string, from: string, exports: object | PromiseLike<object>) {
     spec = String(spec);
-    const builtin = isBuiltin(spec);
-    const path = builtin ? `__node/${name(spec)}` : resolveImport?.(spec, requireDir(from));
-    if (!path || !vfs) throw Object.assign(new Error(`Cannot find module '${spec}' from '${from}'`), { name: "ResolveMessage", code: "ERR_MODULE_NOT_FOUND" });
-    const names = Object.keys(exports).filter((k) => k !== "default" && /^[A-Za-z_$][\w$]*$/.test(k));
-    if (typeof exports === "object" && exports !== null && "default" in exports) names.unshift("default");
-    if (cache["/" + path] || esModules["/" + path] || !tellPage("mock", "/" + path, names)) {
-      throw new Error(`mock.module("${spec}"): the module is imported already. The playground can only mock a module before its first import: call mock.module first and load it with import() afterwards.`);
+    const path = mockPath(spec, from);
+    const imported = () => new Error(`mock.module("${spec}"): the module is imported already. The playground can only mock a module before its first import: call mock.module first and load it with import() afterwards.`);
+    if (cache["/" + path] || esModules["/" + path]) throw imported();
+    mockErrors.delete(path);
+    if (!isThenable(exports)) {
+      if (!tellPage("mock", "/" + path, mockNames(exports))) throw imported();
+      pendingMocks.delete(path);
+      mocks.set(path, exports);
+      staleStandIns.delete(path);
+      standIns.get(path)?.(exports);
+      return;
     }
-    mocks.set(path, exports);
+    // Async (a factory that awaits `importOriginal()`, automocking): imports of the module wait for it (moduleServer.ts).
+    if (!tellPage("mockwait", "/" + path)) throw imported();
+    mocks.delete(path);
+    staleStandIns.delete(path);
+    const done = Promise.resolve(exports).then(
+      (value) => {
+        if (pendingMocks.get(path) !== done) return;
+        pendingMocks.delete(path);
+        mocks.set(path, value);
+        if (tellPage("mock", "/" + path, mockNames(value))) standIns.get(path)?.(value);
+        else mockErrors.set(path, imported());
+      },
+      (err) => {
+        if (pendingMocks.get(path) !== done) return;
+        pendingMocks.delete(path);
+        mockErrors.set(path, err);
+        tellPage("mockfail", "/" + path);
+      },
+    );
+    pendingMocks.set(path, done);
+  }
+
+  /** The key of a mock of `spec` from `from`: its VFS path, or `__node/<name>` for a built-in; Bun's error if none. */
+  function mockPath(spec: string, from: string): string {
+    spec = String(spec);
+    const path = isBuiltin(spec) ? `__node/${name(spec)}` : resolveImport?.(spec, requireDir(from));
+    if (!path || !vfs) throw Object.assign(new Error(`Cannot find module '${spec}' from '${from}'`), { name: "ResolveMessage", code: "ERR_MODULE_NOT_FOUND" });
+    return path;
+  }
+
+  /** `vi.importActual`, `importOriginal`: the module itself, mocked or not (a mocked one by moduleServer.ts ACTUAL_PREFIX). */
+  function importActual(spec: string, from: string): Promise<object> {
+    const path = mockPath(spec, from);
+    if (path.startsWith("__node/")) return Promise.resolve(builtinNamespace(path.slice(7), registry[path.slice(7)]));
+    const mocked = mocks.has(path) || pendingMocks.has(path) || standIns.has(path);
+    return import(/* @vite-ignore */ `${vfsRoot!()}${mocked ? "__actual/" : ""}${path}`) as Promise<object>;
+  }
+
+  /** `jest.requireActual`: `require()` past the mocks. */
+  function requireActual(spec: string, from: string): unknown {
+    const path = mockPath(spec, from);
+    if (path.startsWith("__node/")) return registry[path.slice(7)];
+    const file = "/" + path;
+    return cache[file] ? cache[file].exports : (esModules[file] ?? actualModules.get(path) ?? loadFile(path));
+  }
+
+  /**
+   * The `__mocks__` file of `spec`, as Bun looks for one: beside a project file (`a/__mocks__/b.ts` for `a/b.ts`), or
+   * for a package or built-in in the working directory's `__mocks__` (`__mocks__/lodash`, `__mocks__/fs`).
+   */
+  function manualMock(spec: string, from: string): string | undefined {
+    spec = String(spec);
+    const path = mockPath(spec, from);
+    if (!path.startsWith("__node/") && !/(^|\/)node_modules\//.test(path)) {
+      const slash = path.lastIndexOf("/");
+      const candidate = `/${path.slice(0, slash + 1)}__mocks__/${path.slice(slash + 1)}`;
+      if (spec.startsWith(".") || spec.startsWith("/")) return vfs?.files.has(candidate.slice(1)) ? candidate.slice(1) : undefined;
+    }
+    if (spec.startsWith(".") || spec.startsWith("/")) return undefined;
+    const cwd = norm(globalThis.process?.cwd?.() ?? "");
+    return resolveImport?.(`/${cwd ? cwd + "/" : ""}__mocks__/${spec.replace(/^node:/, "")}`, requireDir(from)) ?? undefined;
+  }
+
+  /** `vi.unmock`, `vi.doUnmock`: imports that follow get the module itself. */
+  function unmock(spec: string, from: string) {
+    const path = mockPath(spec, from);
+    mocks.delete(path);
+    pendingMocks.delete(path);
+    mockErrors.delete(path);
+    tellPage("unmock", "/" + path);
+  }
+
+  /** A test file ended: its mocks end (Bun 1.5). The stand-ins served for them get the originals' exports later (prepare). */
+  function resetMocks() {
+    mocks.clear();
+    pendingMocks.clear();
+    mockErrors.clear();
+    tellPage("mockreset", "/");
+    for (const path of standIns.keys()) staleStandIns.add(path);
+    return Promise.resolve();
+  }
+
+  /**
+   * Before test file `file` (a VFS path) loads: the stand-ins of the modules it imports, left from an earlier file's
+   * mocks, get the originals' exports (loaded now, as the file would load them in Bun). A module it imports through
+   * another one keeps what it had.
+   */
+  async function prepareFile(file: string) {
+    if (!staleStandIns.size || !vfs) return;
+    const source = vfs.readText(file);
+    const Transpiler = (globalThis as { Bun?: { Transpiler?: new (o: object) => { scanImports(s: string): { path: string }[] } } }).Bun?.Transpiler;
+    if (source === undefined || !Transpiler) return;
+    let specs: string[] = [];
+    try {
+      specs = new Transpiler({ loader: /\.tsx$/.test(file) ? "tsx" : /\.[cm]?ts$/.test(file) ? "ts" : "jsx" }).scanImports(source).map((i) => i.path);
+    } catch {
+      return;
+    }
+    for (const spec of specs) {
+      let path: string;
+      try {
+        path = mockPath(spec, "/" + file);
+      } catch {
+        continue;
+      }
+      const set = standIns.get(path);
+      if (!set || !staleStandIns.delete(path)) continue;
+      try {
+        set(path.startsWith("__node/") ? builtinNamespace(path.slice(7), registry[path.slice(7)]) : ((await import(/* @vite-ignore */ `${vfsRoot!()}__actual/${path}`)) as object));
+      } catch {
+        /* the original doesn't load: the stand-in keeps the mock's exports */
+      }
+    }
   }
 
   /** `import ... from spec` in an ES module the worker runs itself (see loadEsm): the namespace a static import gives. */
@@ -232,7 +396,9 @@ export function createModule(
       const debugging = instrumented(path);
       const cover = !plugin && !debugging ? coverage() : undefined;
       const counted = !!cover?.covers(path);
-      [code, mappings, probes] = transpileSyncEsm(src, file, tsconfigFor(vfs!, path), true, debugging, counted).split("\0");
+      // `import.meta.glob(...)` expanded over the VFS, as for a served module (moduleServer.ts).
+      const glob = src.includes("import.meta.glob") ? vfs : undefined;
+      [code, mappings, probes] = transpileSyncEsm(src, file, tsconfigFor(vfs!, path), true, debugging, counted, glob).split("\0");
       if (counted && mappings !== undefined) [code, mappings] = cover!.instrument(path, code, mappings, undefined, true);
     } catch (e) {
       if (e instanceof Error && e.message.startsWith("require() async module")) throw new TypeError(e.message);
@@ -242,21 +408,9 @@ export function createModule(
     const ns = Object.create(null) as object;
     Object.defineProperty(ns, Symbol.toStringTag, { value: "Module" });
     if (!plugin) esModules[file] = ns;
-    const g = globalThis as unknown as { Bun?: { main?: string }; process?: { env?: unknown }; __dynamicImport(from: string, spec: unknown, o?: unknown): Promise<unknown>; __importMetaResolve(from: string, spec: string): string };
-    const dir = dirname(file) || "/";
-    const importMeta = {
-      url: `file://${file}`,
-      dir,
-      dirname: dir,
-      file: file.slice(file.lastIndexOf("/") + 1),
-      filename: file,
-      path: file,
-      env: g.process?.env,
-      main: g.Bun?.main === file,
-      resolve: (s: string) => g.__importMetaResolve(file, s),
-      require: makeRequire(file),
-    };
-    const hmr: { exports?: object } & Record<string, unknown> = {
+    const g = globalThis as unknown as { __dynamicImport(from: string, spec: unknown, o?: unknown): Promise<unknown> };
+    const importMeta = importMetaOf(file, makeRequire(file));
+    const hmr: { namespace?: object; exportStar?: string[] } & Record<string, unknown> = {
       importMeta,
       require: importMeta.require,
       importSync: (s: string) => importSync(s, file),
@@ -272,8 +426,13 @@ export function createModule(
       claim("fail");
       throw e;
     }
-    // The exports as a namespace has them: sorted, live (getters), not extensible.
-    const descs = Object.getOwnPropertyDescriptors(hmr.exports ?? {});
+    // The exports as a namespace has them: sorted, live (getters), not extensible. `hmr.namespace` holds the module's
+    // own; `export * from` adds the names of `hmr.exportStar`'s modules but `default` and the module's own.
+    const descs: Record<string, PropertyDescriptor> = Object.getOwnPropertyDescriptors(hmr.namespace ?? {});
+    for (const spec of hmr.exportStar ?? []) {
+      const star = importSync(spec, file) as Record<string, unknown>;
+      for (const k of Object.keys(star)) if (k !== "default" && !(k in descs)) descs[k] = { get: () => star[k] };
+    }
     for (const k of Object.keys(descs).sort()) {
       const d = descs[k];
       Object.defineProperty(ns, k, d.get ? { get: d.get, enumerable: true } : { value: d.value, enumerable: true, writable: true });
@@ -281,6 +440,24 @@ export function createModule(
     Object.preventExtensions(ns);
     claim("done", Object.keys(descs));
     return ns;
+  }
+
+  /** `import.meta` of a module the worker runs itself (an ES module's, or CommonJS's as Bun's wrapper passes it). */
+  function importMetaOf(file: string, require: Require) {
+    const g = globalThis as unknown as { Bun?: { main?: string }; process?: { env?: unknown }; __importMetaResolve(from: string, spec: string): string };
+    const dir = dirname(file) || "/";
+    return {
+      url: `file://${file}`,
+      dir,
+      dirname: dir,
+      file: file.slice(file.lastIndexOf("/") + 1),
+      filename: file,
+      path: file,
+      env: g.process?.env,
+      main: g.Bun?.main === file,
+      resolve: (s: string) => g.__importMetaResolve(file, s),
+      require,
+    };
   }
 
   /**
@@ -294,6 +471,9 @@ export function createModule(
     if (src === undefined) throw notFound(path, file);
     const format = dataFormat(path);
     if (format) return load(file, (m) => void (m.exports = parseDataFile(src, format)), req).exports;
+    // A stylesheet as Bun's runtime requires it: an ES module with `{}` as its default; a CSS module is its class names,
+    // as the page serves it (moduleServer.ts runtimeCssModule, the map on its first line).
+    if (path.endsWith(".css")) return load(file, (m) => void (m.exports = /\.module\.css$/.test(path) ? cssModuleClasses(path) : { __esModule: true, default: {} }), req).exports;
     if (path.endsWith(".node")) throw Object.assign(new Error(`Cannot load native addon ${file}: .node files are not supported in the playground`), { code: "ERR_DLOPEN_FAILED" });
     // With the nearest tsconfig's JSX and decorator options, as served modules have them; its JSX runtime and
     // `bun:wrap` imports become requires (see requireRuntimeImports).
@@ -304,8 +484,10 @@ export function createModule(
     // In a coverage run, its counters go in what the transpiler printed (plain JavaScript too).
     const cover = debug ? undefined : coverage();
     const counted = !!cover?.covers(path);
+    // `import.meta.glob(...)` expanded over the VFS, parsed as Bun's runtime parses CommonJS (an eager one throws).
+    const glob = src.includes("import.meta.glob") ? vfs : undefined;
     const transpile = () => {
-      let [js, map, probes] = transpileSync(src, file, tsconfigFor(vfs!, path), true, debug, counted).split("\0");
+      let [js, map, probes] = transpileSync(src, file, tsconfigFor(vfs!, path), true, debug, counted, glob).split("\0");
       if (probes) registerProbes(path, probes);
       if (counted && map !== undefined) [js, map] = cover!.instrument(path, js, map, src, true);
       const body = stripDirname(js);
@@ -321,11 +503,11 @@ export function createModule(
     const esm = JS_LIKE.test(path) ? moduleKindOf(vfs!, path, src) === "esm" : MARKDOWN.test(path) || packageType(vfs!, path) === "module" || hasModuleSyntax(src);
     if (esm) return loadEsm(path, src);
     // In a debug run the project's plain JavaScript is transpiled too, for its probes.
-    let code = debug || counted || /\.[cm]?(ts|tsx|jsx)$/.test(path) ? transpile() : src;
+    let code = debug || counted || glob || /\.[cm]?(ts|tsx|jsx)$/.test(path) ? transpile() : src;
     const url = encodeURI(`file://${file}`);
     const compile = () => {
       registerSource(url, FUNCTION_HEADER_LINES - stripped, mappings, true);
-      return new Function("exports", "require", "module", "__filename", "__dirname", `${dynamicImports(code.replace(/^#!.*/, ""), file)}\n//# sourceURL=${url}`);
+      return new Function("exports", "require", "module", "__filename", "__dirname", META_ARG, `${dynamicImports(importMetaArg(code.replace(/^#!.*/, "")), file)}\n//# sourceURL=${url}`);
     };
     let body: Function;
     try {
@@ -337,7 +519,7 @@ export function createModule(
       code = transpile();
       body = compile();
     }
-    return load(file, (m) => body.call(m.exports, m.exports, req, m, file, dirname(file) || "/"), req).exports;
+    return load(file, (m) => body.call(m.exports, m.exports, req, m, file, dirname(file) || "/", importMetaOf(file, req)), req).exports;
   }
 
   /** `require.resolve`, `require.cache` & co. on a require bound to `from`. */
@@ -388,16 +570,38 @@ export function createModule(
   hooks.load = load;
   hooks.require = requireFrom;
   hooks.mock = mockModule;
+  hooks.mocks = { path: mockPath, importActual, requireActual, manualMock, unmock, reset: resetMocks, prepare: prepareFile, settled: () => Promise.allSettled([...pendingMocks.values()]).then(() => {}) };
   hooks.decorate = decorate;
   hooks.evalEsm = (file, src) => loadEsm(file.slice(1), src, true);
   hooks.requireFile = (path) => (cache["/" + path] ? cache["/" + path].exports : (esModules["/" + path] ?? loadFile(path)));
   return Module;
 }
 
+/** What worker/node/test.ts needs for `vi.mock` & co. (`globalThis.__bwcMocks`); specifiers resolve from the file `from`. */
+export type MockHost = {
+  mock(spec: string, from: string, exports: object | PromiseLike<object>): void;
+  path(spec: string, from: string): string;
+  isMocked(path: string): boolean;
+  importActual(spec: string, from: string): Promise<object>;
+  requireActual(spec: string, from: string): unknown;
+  manualMock(spec: string, from: string): string | undefined;
+  /** `import()` of a project file by its VFS path. */
+  importFile(path: string): Promise<object>;
+  unmock(spec: string, from: string): void;
+  reset(): Promise<void>;
+  /** Before a test file loads (its VFS path). */
+  prepare(file: string): Promise<void>;
+  /** Once the mocks made so far have their exports (async factories). */
+  settled(): Promise<void>;
+  /** The run's test files and preloads, for the page (moduleServer.ts testEntries). */
+  tests(files: string[], vitest: boolean): void;
+};
+
 const hooks: {
   load?: (file: string, run: (m: CjsModule) => void, req: Require) => CjsModule;
   require?: (id: string, from: string) => unknown;
-  mock?: (spec: string, from: string, exports: object) => void;
+  mock?: (spec: string, from: string, exports: object | PromiseLike<object>) => void;
+  mocks?: Omit<MockHost, "mock" | "tests" | "isMocked" | "importFile">;
   decorate?: (req: Require, from: string) => Require;
   evalEsm?: (file: string, src: string) => object;
   requireFile?: (path: string) => unknown;
@@ -410,6 +614,16 @@ export function setPluginHook(fn: typeof pluginHook) {
 }
 /** What worker/plugins.ts needs from the module system: running a module's source, requiring a file without plugins. */
 export const pluginModuleHost = () => ({ evalEsm: hooks.evalEsm!, requireFile: hooks.requireFile! });
+
+/** The parameter `import.meta` becomes in CommonJS the worker runs (Bun's wrapper's sixth: `importMetaArg`). */
+const META_ARG = "$Bun_import_meta";
+
+/** `import.meta` in CommonJS, where it doesn't parse in a function body, as the wrapper's argument (as in Bun). */
+function importMetaArg(code: string): string {
+  if (!code.includes("import")) return code;
+  const literal = literalRanges(code);
+  return code.replace(/(?<![\w$.])import\s*\.\s*meta\b/g, (m, offset: number) => (inRanges(literal, offset) ? m : META_ARG));
+}
 
 /** `import(x)` in CommonJS the worker runs: through the worker's `__dynamicImport`, from the module's `file:` URL. */
 function dynamicImports(code: string, file: string): string {
@@ -437,11 +651,32 @@ export function setRequire(v: VFS, fn: (spec: string, dir: string) => string | n
   g.__esmLoaded = (file: string, ns: object) => {
     esModules[file] = ns;
     importing.delete(file);
+    // It waits at no top-level await anymore (worker/topLevelAwait.ts).
+    (g.__tlaDone as ((file: string) => void) | undefined)?.(file);
   };
-  g.__esmImporting = (file: string) => void importing.add(file);
+  g.__esmImporting = (file: string) => {
+    importing.add(file);
+    // Its graph has loaded (worker/topLevelAwait.ts).
+    (g.__tlaEvaluating as (() => void) | undefined)?.();
+  };
   // For `mock.module` (worker/node/test.ts) and the module the page serves in place of the mocked one (moduleServer.ts mockModule).
   g.__mockModule = (spec: string, from: string, exports: object) => hooks.mock!(spec, from, exports);
   g.__bunMock = (path: string) => mocks.get(path);
+  // The stand-in's bindings, set now and by every later mock of the module (resetMocks).
+  g.__bunMockBind = (path: string, set: (exports: object) => void) => {
+    standIns.set(path, set);
+    set(mocks.get(path) ?? {});
+  };
+  g.__bunMockError = (path: string) => mockErrors.get(path);
+  g.__esmActualLoaded = (path: string, ns: object) => void actualModules.set(path, ns);
+  const host: MockHost = {
+    ...hooks.mocks!,
+    mock: hooks.mock!,
+    isMocked: (path) => mocks.has(path) || pendingMocks.has(path),
+    importFile: (path) => import(/* @vite-ignore */ `${vfsRoot!()}${path}`) as Promise<object>,
+    tests: (files, vitest) => void tellPage("tests", `/${encodeURIComponent(encodeURIComponent(JSON.stringify({ files, vitest })))}`),
+  };
+  g.__bwcMocks = host;
   // For the module the page serves in place of one the worker ran itself (moduleServer.ts syncEsmModule).
   g.__esmNamespace = (file: string) => esModules[file];
 }

@@ -65,7 +65,8 @@ class Lister {
   async list(path: string, printDirectory: boolean): Promise<void> {
     const { ctx, opts } = this;
     const abs = ctx.path(path);
-    const st = nameTooLong(abs) ? undefined : ctx.fs.stat(abs);
+    // An empty operand is ENOENT (printed without a path), not the working directory.
+    const st = !path || nameTooLong(abs) ? undefined : ctx.fs.stat(abs);
     if (!st) return this.fail(missingErrno(ctx.fs, abs), path);
     if (!st.dir) return void (await out(ctx, this.entry(path, abs)));
     if (opts.listDirectories) return void (await out(ctx, path + "\n"));

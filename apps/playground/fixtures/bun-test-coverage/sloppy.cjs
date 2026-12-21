@@ -11,4 +11,17 @@ const strictExpr = function* (a, b) {
   "use strict";
   yield a + b;
 };
-module.exports = { strictGen, strictGenNever, strictExpr };
+const named = {
+  prop: function* () {
+    "use strict";
+    yield 1;
+  },
+};
+{
+  function* inBlock() {
+    "use strict";
+    yield this;
+  }
+  named.inBlock = inBlock;
+}
+module.exports = { strictGen, strictGenNever, strictExpr, named };

@@ -10,7 +10,7 @@ A StackBlitz/WebContainers-style "Bun" in the browser. User code runs in the bro
 
 | Piece | State |
 |---|---|
-| `bun_semver` → wasm64 | done: 51 KB, 0 imports, matches Bun 1.4.4 on 648/648 cases |
+| `bun_semver` → wasm64 | done: 47 KB, 0 imports, matches Bun 1.5.0 on 648/648 cases |
 | `bun_js_parser` + `bun_js_printer` → wasm64 | done: 2.9 MB shipped (no React compiler; names stripped), 0 imports, output byte-identical to `bun build --no-bundle --target=browser` on the corpus, 3–13 ms/file, no memory growth over 2000 runs |
 | `bun_bundler` → wasm64 (`crates/bundle-wasm/`) | done: ~10 MB, imports only `bun_sys.*` (served from the VFS), single-threaded, one fresh instance per bundle; the playground runs `Bun.build` and bundles `Bun.serve` HTML imports with it (~75 ms cold incl. wasm compile, ~8 ms warm for the demo) |
 | Playground (`apps/playground/`) | working in Chrome: editor, VFS, worker runtime with `Bun` shim, service-worker preview for `Bun.serve`, `bun install` from npm via semver wasm, **transpiling with Bun's wasm transpiler** |
@@ -29,7 +29,6 @@ crates/transpile-wasm/   cdylib: Bun's transpiler; src/lib.rs (parse→print),
 crates/fmt-wasm/         cdylib: `bun fmt`; src/cli.rs (run_c: `bun fmt <args>` itself over the VFS, bunfig [fmt]),
                          src/lib.rs (format_c: defaults only), src/native.rs (Yarr stubs; the rest from wasm-stubs),
                          test.ts (wasm vs native `bun fmt`: the repo's files, and config/error scenarios)
-crates/shim-test/        runs the wasm mimalloc shim natively under cargo test (+ ASan)
 crates/wasm-stubs/       the C/C++ stand-ins the parser links against (transpile, bundle, resolve, fmt)
 apps/playground/         Vite app; README has architecture + limitations
 apps/docs/               docs site (Astro Starlight)
@@ -49,7 +48,8 @@ W="-Zbuild-std=std,panic_abort --target wasm64-unknown-unknown --release"
 
 ## How the port works
 
-- **Allocator.** `mimalloc_sys/wasm.rs` implements the `mi_*` API in Rust on top of `std::alloc`.
+- **Allocator.** Bun 1.5's own allocator (`bun_malloc`) has no wasm backend, so on wasm `bun_alloc` takes the
+  `std::alloc` stand-in upstream keeps for Miri (`bun_alloc/miri.rs`), which implements the `mi_*` API.
   Heaps keep their own block lists, so `mi_heap_destroy` frees everything in the heap.
   `bun_alloc/wasm_libc.rs` supplies `malloc`/`free`/`strlen`. It is mounted as `crate::libc`,
   which shadows the empty `libc` crate on this target.
@@ -73,7 +73,7 @@ W="-Zbuild-std=std,panic_abort --target wasm64-unknown-unknown --release"
   - ICU collation falls back to code-unit order.
   - Macros, the transpiler cache, WTF strings and URLs `unreachable!()`.
   - `build.rs` sets `--cfg bun_sema_mimalloc` on wasm, so sema's fake mimalloc steps aside for
-    the `mimalloc_sys` shim.
+    `bun_alloc`'s stand-in.
 - **Transpile options** copy what `bundler/transpiler.rs` sets for `--no-bundle --target=browser`:
   `auto_import_jsx`, `no_macros`, `top_level_await`, `lower_using` and `standard_decorators`. JSX uses
   the automatic dev runtime (`react/jsx-dev-runtime`), like Bun.

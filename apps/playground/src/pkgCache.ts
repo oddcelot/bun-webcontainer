@@ -75,14 +75,32 @@ export async function fetchTarball(url: string, verify?: (bytes: Bytes) => Promi
   return bytes;
 }
 
+/** What a full packument keeps: the abbreviated one's fields, and `time` (minimumReleaseAge reads it). */
+const VERSION_FIELDS = ["name", "version", "dependencies", "optionalDependencies", "peerDependencies", "peerDependenciesMeta", "bundleDependencies", "bin", "directories", "engines", "os", "cpu", "libc", "deprecated", "hasInstallScript", "gypfile", "dist"];
+
+function trimFull(doc: { "dist-tags"?: unknown; versions?: Record<string, Record<string, unknown>>; time?: Record<string, string> }) {
+  const versions: Record<string, Record<string, unknown>> = {};
+  for (const [v, m] of Object.entries(doc.versions ?? {})) {
+    const kept: Record<string, unknown> = {};
+    for (const f of VERSION_FIELDS) if (m[f] !== undefined) kept[f] = m[f];
+    // The abbreviated document says `hasInstallScript` where the full one has the scripts.
+    const scripts = (m.scripts ?? {}) as Record<string, string>;
+    if (scripts.preinstall || scripts.install || scripts.postinstall) kept.hasInstallScript = true;
+    versions[v] = kept;
+  }
+  return { name: (doc as { name?: string }).name, "dist-tags": doc["dist-tags"], versions, time: doc.time };
+}
+
 /**
- * A packument (abbreviated, as `bun install` asks for), cached for a few minutes, or while it has `range` when that is
- * an exact version; the cached one when offline.
+ * A packument (abbreviated, as `bun install` asks for; with `full`, the whole one, which has each version's publish
+ * time), cached for a few minutes, or while it has `range` when that is an exact version; the cached one when offline.
  */
-export async function fetchPackument(name: string, range?: string): Promise<unknown> {
+export async function fetchPackument(name: string, range?: string, full = false): Promise<unknown> {
   const url = `${registryFor(npmrc, name)}/${name.replace("/", "%2f")}`;
+  // Kept apart from the abbreviated one, under its own key.
+  const key = full ? `${url}?full` : url;
   const s = authFor(npmrc, url) === undefined ? await open() : undefined;
-  const hit = await s?.cache.match(url).catch(() => undefined);
+  const hit = await s?.cache.match(key).catch(() => undefined);
   if (hit && Date.now() - Number(hit.headers.get(FETCHED) ?? 0) < PACKUMENT_TTL) return hit.json();
   if (hit && range !== undefined) {
     const doc = (await hit.clone().json().catch(() => undefined)) as { versions?: Record<string, unknown> } | undefined;
@@ -90,15 +108,16 @@ export async function fetchPackument(name: string, range?: string): Promise<unkn
   }
   let res: Response;
   try {
-    res = await registryFetch(url, { accept: "application/vnd.npm.install-v1+json" });
+    res = await registryFetch(url, { accept: full ? "application/json" : "application/vnd.npm.install-v1+json" });
   } catch (e) {
     if (hit) return hit.json();
     throw e;
   }
   if (!res.ok) throw new Error(`registry ${res.status}`);
-  const text = await res.text();
-  if (s) save(s, url, text, { "content-type": "application/json", [FETCHED]: String(Date.now()) });
-  return JSON.parse(text);
+  const doc = full ? trimFull(await res.json()) : undefined;
+  const text = doc ? JSON.stringify(doc) : await res.text();
+  if (s) save(s, key, text, { "content-type": "application/json", [FETCHED]: String(Date.now()) });
+  return doc ?? JSON.parse(text);
 }
 
 /** One version's full registry document (it has `libc`, which packuments leave out); it never changes once published. */

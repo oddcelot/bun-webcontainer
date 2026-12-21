@@ -8,7 +8,8 @@
 // JSC's basic blocks nest as the source does, each with a text range:
 //   - a function (its parameters and body) and the program;
 //   - the branches of `if`/`else`, `?:`, the right side of `&&`, `||`, `??` and of `||=`, `&&=`, `??=`;
-//   - a loop's body, and a `do`-`while`'s condition; a `case` clause; `catch` and `finally`;
+//   - a loop's body and its condition, a `for`'s update, what a `for`-`in`/`of` assigns each value to (with its body,
+//     since Bun 1.5), a `do`-`while`'s condition; a `case` clause; `catch` and `finally`;
 //   - what follows `?.` in a chain, a default value (parameters, destructuring), a class field's initializer;
 //   - what follows a statement that control can leave (a block, `if`, a loop, `return`, `throw`, `break`,
 //     `continue`, a label, `try`, `switch`, one with `await` or `yield`) up to the end of its statement list.
@@ -51,7 +52,8 @@ const LEAVES = new Set([
 const isFunctionDeclaration = (n: N) => n.type === "FunctionDeclaration" || ((n.type === "ExportNamedDeclaration" || n.type === "ExportDefaultDeclaration") && n.declaration?.type === "FunctionDeclaration");
 
 class Instrumenter {
-  private inserts: { at: number; text: string }[] = [];
+  /** `first`: before what else is put at its offset. */
+  private inserts: { at: number; text: string; first?: boolean }[] = [];
   private ranges: Range[] = [];
   /** `[counter, parent, start]` of each function Bun lists. */
   private fns: [number, number, number][] = [];
@@ -61,6 +63,10 @@ class Instrumenter {
   /** The counter whose code block is being walked: what makes the functions in it found. */
   private parent = 0;
   private caseTest = false;
+  /** Where the statement list being walked starts (after its directives): what its function declarations are hoisted to. */
+  private head = 0;
+  /** The name an anonymous function expression gets from where it is assigned (named evaluation). */
+  private names = new WeakMap<N, string>();
 
   constructor(
     private code: string,
@@ -75,8 +81,8 @@ class Instrumenter {
     return c;
   }
   private inc = (c: number) => `${this.v}[${c}]++`;
-  private put(at: number, text: string) {
-    this.inserts.push({ at, text });
+  private put(at: number, text: string, first = false) {
+    this.inserts.push({ at, text, first });
   }
 
   run(program: N) {
@@ -87,6 +93,11 @@ class Instrumenter {
 
   /** A statement list: what follows a statement that control can leave counts on its own. */
   private list(body: N[], end: number) {
+    const head = this.head;
+    // Not before the `var __dirname = "…";` the loader takes off a CommonJS body (cjs.ts stripDirname).
+    const prelude = (s: N) => s.start === 0 && s.type === "VariableDeclaration" && s.declarations.every((d: N) => d.id.name === "__dirname" || d.id.name === "__filename");
+    const first = body.find((s) => (s.type !== "ExpressionStatement" || s.directive === undefined) && !prelude(s));
+    if (first) this.head = first.start;
     for (const [i, s] of body.entries()) {
       this.node(s);
       if (!(LEAVES.has(s.type) || (s.type === "BlockStatement" && s.body.length) || this.yields(s))) continue;
@@ -94,6 +105,7 @@ class Instrumenter {
       if (end <= s.end) continue;
       this.put(s.end, `;${this.inc(this.counter(s.end, end))};`);
     }
+    this.head = head;
   }
 
   /** Whether `n` awaits or yields in the function it is in. */
@@ -124,6 +136,7 @@ class Instrumenter {
   /** An expression a basic block of its own runs, counted where it runs; one assigned to `name` keeps its name. */
   private wrap(expr: N, c: number, name?: string) {
     const named = name !== undefined && isAnonymous(expr);
+    if (named) this.names.set(expr, name);
     const key = JSON.stringify(name);
     this.put(expr.start, named ? `(${this.inc(c)}, {${key}: ` : `(${this.inc(c)}, `);
     this.node(expr);
@@ -134,6 +147,11 @@ class Instrumenter {
     return target?.type === "Identifier" ? target.name : undefined;
   }
 
+  /** A loop's condition or a `for`'s update: a basic block of its own (since Bun 1.5), counted each time it runs. */
+  private loopPart(expr: N | null) {
+    if (expr) this.wrap(expr, this.counter(expr.start, expr.end));
+  }
+
   /** A default value (`x = 1` in parameters and patterns), counted when it is used. */
   private defaultValue(p: N) {
     this.node(p.left);
@@ -141,7 +159,7 @@ class Instrumenter {
     else this.wrap(p.right, this.counter(p.right.start - 1, p.right.end), this.nameOf(p.left));
   }
 
-  private func(f: N, start: number) {
+  private func(f: N, start: number, method = false) {
     const outer = this.parent;
     const caseTest = this.caseTest;
     this.caseTest = false;
@@ -155,7 +173,8 @@ class Instrumenter {
     // a pattern its values go through (`...{ [(count, "length")]: n, ...xs }`, made the array again in the body), or
     // that a destructured one gets (`...[a, b, ...{ [(count, "length")]: n }]`, `...{ [(count, "length")]: n, length }`;
     // in `...[a, ...rest]` its rest's). A "use strict" body can have neither, so in code that is strict anyway its
-    // directive becomes a plain string.
+    // directive becomes a plain string; in sloppy code (Bun 1.5 keeps the directive) the function is wrapped in a Proxy
+    // that counts its calls, a declaration where its scope starts, an expression where it is.
     let bodyCounter = c;
     let restore = "";
     /** Put after the parameters' own counters: last at its offset (after a default value's closing parenthesis). */
@@ -183,6 +202,18 @@ class Instrumenter {
         beforeDirectives = strictBody;
       }
       if (bodyCounter !== c) this.parent = bodyCounter;
+    } else if (f.generator && strictBody && !method && (f.type === "FunctionExpression" || f.id)) {
+      const proxy = (fn: string) => `new Proxy(${fn}, { apply: ($__covFn, $__covThis, $__covArgs) => (${this.inc(c)}, Reflect.apply($__covFn, $__covThis, $__covArgs)) })`;
+      if (f.type === "FunctionDeclaration") this.put(this.head, `${f.id.name} = ${proxy(f.id.name)};`, true);
+      else {
+        const name = f.id ? undefined : this.names.get(f);
+        const key = JSON.stringify(name);
+        const [open, close] = proxy("\0").split("\0");
+        this.put(f.start, name === undefined ? open : `${open}{${key}: `);
+        this.put(f.end, name === undefined ? close : `}[${key}]${close}`);
+      }
+      bodyCounter = this.counter(f.body.start, f.body.end);
+      this.parent = bodyCounter;
     }
     const outerStrict = this.strict;
     this.strict ||= strictBody;
@@ -218,10 +249,11 @@ class Instrumenter {
         return this.func(n, n.start);
       case "MethodDefinition":
         if (n.computed) this.node(n.key);
-        return this.func(n.value, this.methodStart(n));
+        return this.func(n.value, this.methodStart(n), true);
       case "Property":
         if (n.computed || n.shorthand) this.node(n.key);
-        if (n.method || n.kind !== "init") return this.func(n.value, n.start);
+        if (n.method || n.kind !== "init") return this.func(n.value, n.start, true);
+        if (!n.computed && !n.shorthand && isAnonymous(n.value)) this.names.set(n.value, n.key.type === "Identifier" ? n.key.name : String(n.key.value));
         return this.node(n.value);
       case "PropertyDefinition": {
         if (n.computed) this.node(n.key);
@@ -263,7 +295,7 @@ class Instrumenter {
         if (n.alternate) this.body(n.alternate, this.counter(n.consequent.end, n.alternate.end));
         return;
       case "WhileStatement":
-        this.node(n.test);
+        this.loopPart(n.test);
         return this.body(n.body, this.counter(n.body.start, n.body.end));
       case "DoWhileStatement": {
         this.body(n.body, this.counter(n.body.start, n.body.end));
@@ -273,14 +305,18 @@ class Instrumenter {
       }
       case "ForStatement":
         this.node(n.init);
-        this.node(n.test);
-        this.node(n.update);
+        this.loopPart(n.test);
+        this.loopPart(n.update);
         return this.body(n.body, this.counter(n.body.start, n.body.end));
       case "ForInStatement":
-      case "ForOfStatement":
+      case "ForOfStatement": {
+        // What the loop assigns each value to runs as often as its body: their counter.
+        const c = this.counter(n.body.start, n.body.end);
+        this.ranges.push({ s: n.left.start, e: n.left.end, c });
         this.node(n.left);
         this.node(n.right);
-        return this.body(n.body, this.counter(n.body.start, n.body.end));
+        return this.body(n.body, c);
+      }
       case "SwitchStatement":
         this.node(n.discriminant);
         for (const k of n.cases) {
@@ -316,7 +352,12 @@ class Instrumenter {
       case "LogicalExpression":
         this.node(n.left);
         return this.wrap(n.right, this.counter(n.left.end, n.right.end));
+      case "VariableDeclarator":
+        if (n.id.type === "Identifier" && n.init && isAnonymous(n.init)) this.names.set(n.init, n.id.name);
+        this.node(n.id);
+        return this.node(n.init);
       case "AssignmentExpression":
+        if (n.operator === "=" && n.left.type === "Identifier" && isAnonymous(n.right)) this.names.set(n.right, n.left.name);
         this.node(n.left);
         if (n.operator === "||=" || n.operator === "&&=" || n.operator === "??=") {
           if (!this.caseTest) return this.wrap(n.right, this.counter(n.right.start - 1, n.end), this.nameOf(n.left));
@@ -426,7 +467,7 @@ class Instrumenter {
       if (segs?.length && segs[0] <= start - starts[line]) fns.push([c, parent]);
     }
     // Inserted text, in order: before the code at its offset, in the order it was put.
-    const order = this.inserts.map((x, i) => [x, i] as const).sort(([a, i], [b, j]) => a.at - b.at || i - j);
+    const order = this.inserts.map((x, i) => [x, i] as const).sort(([a, i], [b, j]) => a.at - b.at || Number(!!b.first) - Number(!!a.first) || i - j);
     let out = "";
     let last = 0;
     const inserts = new Map<number, [number, number][]>();

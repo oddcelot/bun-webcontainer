@@ -16,3 +16,4 @@ Algorithme = "Algorithme"  # Bun's misspelled alias of S3 list's checksumAlgorit
 greather = "greather"      # Bun's expiresIn error message (apps/playground/src/worker/s3.ts)
 selec = "selec"            # a deliberate SQL syntax error (apps/playground/scripts/node-apis/sqlite.ts)
 compresion = "compresion"  # an npm package on Bun's default trusted list (apps/playground/src/defaultTrusted.ts)
+xdescribe = "xdescribe"  # Jest/Vitest's skipped describe (apps/playground/src/worker/node/test.ts)

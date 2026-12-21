@@ -5,10 +5,11 @@
 // the snapshot files the run writes (`__snapshots__/*.snap`, byte for byte). The report's decoration differs (Bun
 // prints the source around a failure; the console doesn't) and is dropped on both sides.
 // Then fixtures/bun-test-coverage the same way with `--coverage` (src/coverage/): the coverage table and every
-// lcov.info the run writes have to be identical too.
-//   bun scripts/bun-test.ts [--no-native] [--no-browser] [--coverage-only]
+// lcov.info the run writes have to be identical too. Then fixtures/bun-test-dom, which installs jsdom and happy-dom
+// first (`bun install` on both sides): its files run in DOM environments, and the warnings agree too.
+//   bun scripts/bun-test.ts [--no-native] [--no-browser] [--coverage-only] [--dom-only]
 // Chrome: CHROME=<path to the binary>, else the usual install on macOS or Linux.
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import puppeteer from "puppeteer-core";
@@ -19,22 +20,6 @@ const fixtures = join(app, "fixtures/bun-test");
 const PORT = Number(process.env.EDITOR_PORT ?? 5220);
 const HOST_PORT = Number(process.env.HOST_PORT ?? 5221);
 const EDITOR = `http://localhost:${PORT}`;
-
-/** Each step: the arguments of `bun test`, then optional edits to the project before it (path to new text, null removes). */
-type Step = { args: string[]; edit?: Record<string, string | null>; env?: Record<string, string>; expectFail?: string[] };
-// The snapshots are written in the first step; the second finds them all; `-u` rewrites the files; CI forbids new ones.
-const CI_ON = { "runbun.json": JSON.stringify({ env: { CI: "1" } }) };
-const STEPS: Step[] = [
-  { args: [] },
-  { args: [] },
-  { args: ["-u"] },
-  { args: [], env: { CI: "1" }, edit: { "__snapshots__/snapshot.test.ts.snap": null, ...CI_ON } },
-  // Counting what runs changes none of it.
-  { args: ["--coverage"], env: { CI: "1" } },
-];
-
-// What differs on purpose, by "file :: test": only that it fails on both sides is compared.
-const ONLY_FAILS = new Set(["extend.test.ts :: unknown matcher"]);
 
 const read = (dir: string, root = dir): Record<string, string> => {
   const out: Record<string, string> = {};
@@ -47,6 +32,26 @@ const read = (dir: string, root = dir): Record<string, string> => {
   return out;
 };
 const files = read(fixtures);
+
+/** Each step: the arguments of `bun test`, then optional edits to the project before it (path to new text, null removes). */
+type Step = { args: string[]; edit?: Record<string, string | null>; env?: Record<string, string>; expectFail?: string[] };
+// The snapshots are written in the first step; the second finds them all; `-u` rewrites the files; CI forbids new ones.
+const CI_ON = { "runbun.json": JSON.stringify({ env: { CI: "1" } }) };
+const STEPS: Step[] = [
+  { args: [] },
+  { args: [] },
+  { args: ["-u"] },
+  { args: [], env: { CI: "1" }, edit: { "__snapshots__/snapshot.test.ts.snap": null, ...CI_ON } },
+  // Counting what runs changes none of it.
+  { args: ["--coverage"], env: { CI: "1" } },
+  // bunfig.toml's `[test] globals = "vitest"`: a file without an import gets Vitest's globals.
+  { args: ["implicit"], env: { CI: "1" }, edit: { "bunfig.toml": files["bunfig.toml"].replace("[test]\n", '[test]\nglobals = "vitest"\n') } },
+  // A DOM environment this project hasn't installed: the run's fails each file, a comment's warns (dom-missing.test.ts).
+  { args: ["--environment", "happy-dom", "implicit", "dom-missing"], env: { CI: "1" } },
+];
+
+// What differs on purpose, by "file :: test": only that it fails on both sides is compared.
+const ONLY_FAILS = new Set(["extend.test.ts :: unknown matcher"]);
 
 // Coverage: the table on its own, the reporters by flag (both forms), then all of bunfig.toml's options (its threshold
 // fails the run).
@@ -66,11 +71,23 @@ const COVERAGE_STEPS: Step[] = [
   { args: [], edit: { "bunfig.toml": COVERAGE_BUNFIG } },
 ];
 const coverageFiles = read(join(app, "fixtures/bun-test-coverage"));
-type Project = { route: string; dir: string; files: Record<string, string>; steps: Step[]; coverage?: boolean };
+// DOM environments: fixtures/bun-test-dom installs jsdom and happy-dom first (`setup`, on both sides), then its files
+// run in them by their comments, by `--environment` and by bunfig.toml's `[test] environment`.
+const domFiles = read(join(app, "fixtures/bun-test-dom"));
+const DOM_STEPS: Step[] = [
+  { args: [] },
+  { args: [] },
+  { args: ["--environment", "happy-dom", "plain"] },
+  { args: ["--environment=jsdom", "plain"] },
+  { args: ["--environment", "nope"] },
+  { args: ["plain"], edit: { "bunfig.toml": '[test]\nenvironment = "happy-dom"\n' } },
+];
+type Project = { route: string; dir: string; files: Record<string, string>; steps: Step[]; coverage?: boolean; setup?: string };
 const PROJECTS: Project[] = [
   { route: "/", dir: fixtures, files, steps: STEPS },
   { route: "/coverage", dir: join(app, "fixtures/bun-test-coverage"), files: coverageFiles, steps: COVERAGE_STEPS, coverage: true },
-].filter((p) => !process.argv.includes("--coverage-only") || p.coverage);
+  { route: "/dom", dir: join(app, "fixtures/bun-test-dom"), files: domFiles, steps: DOM_STEPS, setup: "bun install" },
+].filter((p) => (!process.argv.includes("--coverage-only") || p.coverage) && (!process.argv.includes("--dom-only") || p.setup));
 
 /** The coverage table's lines (separators, header, rows), colors dropped. */
 const coverageTable = (lines: string[]) => lines.map(plain).filter((l) => /^-+\|-{9}\|-{9}\|-+$/.test(l) || /^File +\| % Funcs/.test(l) || /\| +[\d.]+ \| +[\d.]+ \|/.test(l));
@@ -87,6 +104,8 @@ function digest(lines: string[]) {
   const failures: string[] = [];
   const summary: string[] = [];
   const lists: string[] = [];
+  /** Warnings and notes (a DOM environment's), and the errors of setting one up. */
+  const notices: string[] = [];
   let file = "";
   let buf: string[] = [];
   let last: number | undefined;
@@ -94,6 +113,7 @@ function digest(lines: string[]) {
   for (const raw of lines) {
     const line = plain(raw).replace(/\s+\[[\d.]+m?s\]$/, "").replace(/\s+$/, "");
     let m: RegExpMatchArray | null;
+    if (/^(warn|note): |^error: (Cannot set up|--environment)/.test(line)) notices.push(line);
     if ((m = line.match(/^\d+ tests (skipped|todo|failed):$/))) {
       listing = m[1];
       lists.push(line);
@@ -109,7 +129,7 @@ function digest(lines: string[]) {
     } else if ((m = line.match(/^(\S+\.(?:test|spec)\.\w+):$/))) {
       file = m[1];
       last = undefined;
-    } else if ((m = line.match(/^\s*(\d+ (?:pass|fail|skip|todo|expect\(\) calls))$/))) (summary.push(m[1]), (listing = ""));
+    } else if ((m = line.match(/^\s*(\d+ (?:pass|fail|skip|todo|errors?|expect\(\) calls))$/))) (summary.push(m[1]), (listing = ""));
     else if ((m = line.match(/^\s*\d+ snapshots?, (\d+ expect\(\) calls)$/))) summary.push(m[1]);
     else if (/^snapshots: /.test(line)) {
       /* the counts differ a little: not compared */
@@ -121,7 +141,7 @@ function digest(lines: string[]) {
     if (!/^\s+\^ /.test(line) && !/^(?:\(fail\)|✗) /.test(line)) last = undefined;
   }
   failures.sort();
-  return { failures, summary, lists };
+  return { failures, summary, lists, notices };
 }
 
 let bad = 0;
@@ -129,6 +149,7 @@ function compare(label: string, got: ReturnType<typeof digest>, want: ReturnType
   const before = bad;
   if (JSON.stringify(got.summary) !== JSON.stringify(want.summary)) (bad++, console.error(`✗ ${label}: summary\n  got  ${JSON.stringify(got.summary)}\n  want ${JSON.stringify(want.summary)}`));
   if (JSON.stringify(got.lists) !== JSON.stringify(want.lists)) (bad++, console.error(`✗ ${label}: lists\n  got  ${JSON.stringify(got.lists)}\n  want ${JSON.stringify(want.lists)}`));
+  if (JSON.stringify(got.notices) !== JSON.stringify(want.notices)) (bad++, console.error(`✗ ${label}: warnings\n  got  ${JSON.stringify(got.notices)}\n  want ${JSON.stringify(want.notices)}`));
   const head = (f: string) => f.split("\n")[0];
   const gotBy = new Map(got.failures.map((f) => [head(f), f]));
   const wantBy = new Map(want.failures.map((f) => [head(f), f]));
@@ -200,6 +221,10 @@ if (!process.argv.includes("--no-native")) {
     const dir = mkdtempSync(join(tmpdir(), "bun-test-"));
     try {
       cpSync(project.dir, dir, { recursive: true });
+      if (project.setup) {
+        const r = Bun.spawnSync(project.setup.split(" "), { cwd: dir, env: nativeEnv({}) });
+        if (r.exitCode) throw new Error(`${project.setup}: ${r.stderr.toString()}`);
+      }
       for (const step of project.steps) {
         for (const [p, text] of Object.entries(step.edit ?? {})) {
           if (text === null) rmSync(join(dir, p), { force: true });
@@ -207,7 +232,8 @@ if (!process.argv.includes("--no-native")) {
         }
         const env = nativeEnv({ CI: undefined, ...step.env, NO_COLOR: "1" });
         const r = Bun.spawnSync(["bun", "test", ...step.args], { cwd: dir, env });
-        const lines = (r.stdout.toString() + "\n" + r.stderr.toString()).split("\n");
+        // Paths in messages (a DOM environment's warnings) as the playground has them: from the project's root.
+        const lines = (r.stdout.toString() + "\n" + r.stderr.toString()).replaceAll(realpathSync(dir), "").replaceAll(dir, "").split("\n");
         runs.push({ out: digest(lines), lines, files: read(dir) });
       }
     } finally {
@@ -278,6 +304,14 @@ try {
       await Bun.sleep(3000); // the embed runs index.ts after init
       const files = { ...project.files };
       const expected = native.get(project) ?? [];
+      if (project.setup) {
+        const mark = (await page.evaluate(() => (window as unknown as W).lines)).length;
+        await embed.focus(".xterm-helper-textarea");
+        await page.keyboard.type(`${project.setup}\n`);
+        await page.waitForFunction((n: number) => (window as unknown as W).lines.slice(n).some((l) => /\d+ packages? installed|^error:|^\[exited with code/.test(l)), { timeout: 120_000 }, mark);
+        await Bun.sleep(500);
+        if (process.env.DEBUG) console.error((await page.evaluate(() => (window as unknown as W).lines)).slice(mark).join("\n"));
+      }
       for (const [i, step] of project.steps.entries()) {
         for (const [p, text] of Object.entries(step.edit ?? {})) await page.evaluate((path, t) => (window as unknown as W).rpc(t === null ? "removeFile" : "writeFile", { path, text: t }), p, text);
         applyEdit(files, step.edit);

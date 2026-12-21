@@ -5,6 +5,7 @@
 // doesn't log it a second time) and add the first failing one's reason and importer to the error's message:
 //   TypeError: Failed to fetch dynamically imported module: …/dispatcher.js
 //     cannot resolve "node:path/win32", imported by node_modules/storybook/dist/_node-chunks/chunk-46XJQDJY.js
+import { WORKER_HREF } from "./workerLocation";
 
 const FETCH_FAILED = /Failed to fetch dynamically imported module|Importing a module script failed|error loading dynamically imported module/;
 /** Modules fetched at most: the walk is only for a run that is failing anyway. */
@@ -58,7 +59,7 @@ const pathOf = (url: string) => {
 /** `err` from `import(url)`, with the reason a module of its graph failed added to its message when it's a fetch failure. */
 export async function explainImportFailure(err: unknown, url: string): Promise<unknown> {
   if (!(err instanceof TypeError) || !FETCH_FAILED.test(err.message)) return err;
-  const top = /https?:\/\/\S+/.exec(err.message)?.[0] ?? new URL(url, location.href).href;
+  const top = /https?:\/\/\S+/.exec(err.message)?.[0] ?? new URL(url, WORKER_HREF).href;
   let found: Awaited<ReturnType<typeof firstFailure>>;
   try {
     found = await firstFailure(top);

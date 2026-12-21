@@ -35,7 +35,17 @@ function material(name: string, v: unknown, nullable = false): Uint8Array {
 
 const invalidState = (message = "Invalid state") => codeError(Error, "ERR_CRYPTO_INVALID_STATE", message);
 
-class Cipher extends (Stream.Transform as new (options?: object) => any) {
+const Transform = Stream.Transform as unknown as { call(self: object, options?: object): void; prototype: object };
+
+/** A base class that makes `this` the object given, so Cipher's private fields go on an object made elsewhere. */
+class Adopt {
+  constructor(self: object) {
+    return self;
+  }
+}
+
+/** The state of a Cipheriv or Decipheriv, put on the object (`self`) their functions get as `this`. */
+class Cipher extends (Adopt as new (self: object) => any) {
   #h: number | undefined;
   #done = false;
   #tag: Buffer | undefined;
@@ -43,8 +53,9 @@ class Cipher extends (Stream.Transform as new (options?: object) => any) {
   readonly #mode: string;
   readonly #encrypt: boolean;
 
-  constructor(encrypt: boolean, algorithm: string, key: Key, iv: Data | null, options?: Options) {
-    super(options as never);
+  constructor(self: object, encrypt: boolean, algorithm: string, key: Key, iv: Data | null, options?: Options) {
+    super(self);
+    Transform.call(this, options);
     if (typeof algorithm !== "string") throw codeError(TypeError, "ERR_INVALID_ARG_TYPE", `The "cipher" argument must be of type string.${received(algorithm)}`);
     this.#mode = algorithm.toLowerCase();
     this.#encrypt = encrypt;
@@ -142,19 +153,23 @@ class Cipher extends (Stream.Transform as new (options?: object) => any) {
   }
 }
 
-export class Cipheriv extends Cipher {
-  constructor(algorithm: string, key: Key, iv: Data | null, options?: Options) {
-    super(true, algorithm, key, iv, options);
-  }
+Object.setPrototypeOf(Cipher.prototype, Transform.prototype);
+
+/**
+ * Functions, as Node's are: `new` is optional, and a subclass made with `util.inherits` can call them on its `this`.
+ */
+export function Cipheriv(this: unknown, algorithm: string, key: Key, iv: Data | null, options?: Options): Cipher {
+  if (!(this instanceof Cipheriv)) return new (Cipheriv as any)(algorithm, key, iv, options);
+  return new Cipher(this, true, algorithm, key, iv, options);
 }
 
-export class Decipheriv extends Cipher {
-  constructor(algorithm: string, key: Key, iv: Data | null, options?: Options) {
-    super(false, algorithm, key, iv, options);
-  }
+export function Decipheriv(this: unknown, algorithm: string, key: Key, iv: Data | null, options?: Options): Cipher {
+  if (!(this instanceof Decipheriv)) return new (Decipheriv as any)(algorithm, key, iv, options);
+  return new Cipher(this, false, algorithm, key, iv, options);
 }
+for (const C of [Cipheriv, Decipheriv]) Object.setPrototypeOf(C.prototype, Cipher.prototype);
 
-export const createCipheriv = (algorithm: string, key: Key, iv: Data | null, options?: Options) => new Cipheriv(algorithm, key, iv, options);
-export const createDecipheriv = (algorithm: string, key: Key, iv: Data | null, options?: Options) => new Decipheriv(algorithm, key, iv, options);
+export const createCipheriv = (algorithm: string, key: Key, iv: Data | null, options?: Options): Cipher => new (Cipheriv as any)(algorithm, key, iv, options);
+export const createDecipheriv = (algorithm: string, key: Key, iv: Data | null, options?: Options): Cipher => new (Decipheriv as any)(algorithm, key, iv, options);
 export const getCiphers = () => [...CIPHERS];
 

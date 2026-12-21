@@ -1,0 +1,394 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Stefan Kopco <hey@oddcelot.dev>
+Date: Sat, 19 Dec 2026 12:12:35 +0100
+Subject: [PATCH] highway: Brotli, zstd and deflate take their portable paths
+ on wasm
+
+The codecs' hot loops are x86_64 and aarch64 assembly or C++ kernels, and every other path assumes one of the two
+unless it is Miri (or test_support). wasm64 has no inline assembly and links no C++, so the cfgs that pick Miri's
+portable code in brotli_decoder.rs and unzstd/ pick it on wasm too, and the Brotli and deflate encoders take their
+portable kernels in plain.rs.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/highway/brotli.rs               |  7 ++++---
+ src/highway/brotli_decoder.rs       | 17 +++++++++--------
+ src/highway/deflate.rs              |  7 ++++---
+ src/highway/unzstd/literals.rs      | 21 +++++++++++----------
+ src/highway/unzstd/mod.rs           |  3 ++-
+ src/highway/unzstd/sequences/mod.rs | 29 +++++++++++++++--------------
+ 6 files changed, 45 insertions(+), 39 deletions(-)
+
+diff --git a/src/highway/brotli.rs b/src/highway/brotli.rs
+index 6256d5918..4df757b2d 100644
+--- a/src/highway/brotli.rs
++++ b/src/highway/brotli.rs
+@@ -1,5 +1,6 @@
+ //! The kernels of `bun_brotli`, from src/jsc/bindings/highway_brotli.cpp.
+ 
++// wasm-experiment: wasm takes the portable kernels in plain.rs, as Miri does.
+ unsafe extern "C" {
+     fn highway_brotli_find_switches(
+         symbols: *const u16,
+@@ -140,13 +141,13 @@ unsafe extern "C" {
+     pub safe fn push_front(values: &[i32; 4], first: i32, is_new: bool, to: &mut [i32; 4]);
+ }
+ 
+-#[cfg(any(miri, feature = "test_support"))]
++#[cfg(any(miri, feature = "test_support", target_family = "wasm"))]
+ mod plain;
+-#[cfg(any(miri, feature = "test_support"))]
++#[cfg(any(miri, feature = "test_support", target_family = "wasm"))]
+ pub use plain::*;
+ 
+ // Costs have 15 bits after the point, the low 11 of which are zero.
+-#[cfg(not(any(miri, feature = "test_support")))]
++#[cfg(not(any(miri, feature = "test_support", target_family = "wasm")))]
+ unsafe extern "C" {
+     /// From 1 to 13 bits for `counts + priors * factors`, plus `extra`, in two rows.
+     #[link_name = "highway_brotli_symbol_costs"]
+diff --git a/src/highway/brotli_decoder.rs b/src/highway/brotli_decoder.rs
+index a4506b850..3f66c763e 100644
+--- a/src/highway/brotli_decoder.rs
++++ b/src/highway/brotli_decoder.rs
+@@ -1,5 +1,6 @@
+ //! The loop over the commands of a Brotli stream, in assembly. No value of the types here makes it leave its buffers.
+ 
++// wasm-experiment: `any(miri, target_family = "wasm")` takes the portable paths, as wasm has no inline assembly.
+ use core::hint::select_unpredictable;
+ use core::mem::{MaybeUninit, offset_of};
+ use std::io::BorrowedCursor;
+@@ -19,7 +20,7 @@ const MIN_ROOM: usize = 6;
+ pub fn extend_unzeroed(bytes: &mut Vec<u8>, len: usize) {
+     let len = len.clamp(bytes.len(), bytes.capacity());
+     cfg_select! {
+-        miri => bytes.resize(len, 0),
++        any(miri, target_family = "wasm") => bytes.resize(len, 0),
+         // SAFETY: within the capacity, which the assembly stands for writing to.
+         _ => unsafe {
+             core::arch::asm!("/* {} */", in(reg) bytes.as_mut_ptr(), options(nostack, preserves_flags));
+@@ -62,7 +63,7 @@ impl Frame {
+         let (pointer, code);
+         cfg_select! {
+             // SAFETY: only reads registers.
+-            all(target_arch = "x86_64", not(miri)) => unsafe {
++            all(target_arch = "x86_64", not(any(miri, target_family = "wasm"))) => unsafe {
+                 core::arch::asm!(
+                     "mov {}, rbp", "lea {}, [rip]", out(reg) pointer, out(reg) code,
+                     options(nomem, nostack, preserves_flags),
+@@ -625,7 +626,7 @@ impl SymbolLists {
+     /// There is a word of input. No sum is full: until then, `next` is in the alphabet and each list has room for a short run.
+     #[inline(always)]
+     unsafe fn read_short_runs(&mut self, input: &mut Input<'_>) -> (usize, u32) {
+-        #[cfg(all(target_arch = "x86_64", not(miri)))]
++        #[cfg(all(target_arch = "x86_64", not(any(miri, target_family = "wasm"))))]
+         if Machine::is_available() {
+             let last = input.bytes.len() - WORD;
+             let start = input.bytes.as_ptr();
+@@ -901,7 +902,7 @@ impl<'a> Machine<'a> {
+     #[inline(always)]
+     pub fn is_available() -> bool {
+         cfg_select! {
+-            miri => false,
++            any(miri, target_family = "wasm") => false,
+             target_arch = "x86_64" => {
+                 is_x86_feature_detected!("avx2")
+                     && is_x86_feature_detected!("bmi1")
+@@ -1187,7 +1188,7 @@ const HANDLERS: [u16; 14] = {
+     starts
+ };
+ 
+-#[cfg(not(miri))]
++#[cfg(not(any(miri, target_family = "wasm")))]
+ macro_rules! enter {
+     ($asm:ident, $file:literal, $own_macros:literal, $bias:expr, [$($field:ident)*], $($operands:tt)*) => {
+         core::arch::$asm!(
+@@ -1218,7 +1219,7 @@ macro_rules! enter {
+ }
+ 
+ /// Naked to tell Windows how to unwind without `rbp`. In this ABI, no vector register is kept.
+-#[cfg(all(target_arch = "x86_64", not(miri)))]
++#[cfg(all(target_arch = "x86_64", not(any(miri, target_family = "wasm"))))]
+ #[unsafe(naked)]
+ #[allow(improper_ctypes_definitions)]
+ #[rustc_align(64)]
+@@ -1242,7 +1243,7 @@ unsafe extern "sysv64" fn enter(machine: &mut Machine<'_>) -> u32 {
+ }
+ 
+ /// Not inlined, and so its labels exist once.
+-#[cfg(all(target_arch = "aarch64", not(miri)))]
++#[cfg(all(target_arch = "aarch64", not(any(miri, target_family = "wasm"))))]
+ #[allow(named_asm_labels)]
+ #[inline(never)]
+ #[rustc_align(64)]
+@@ -1278,7 +1279,7 @@ unsafe fn enter(machine: &mut Machine<'_>) -> u32 {
+     exit
+ }
+ 
+-#[cfg(miri)]
++#[cfg(any(miri, target_family = "wasm"))]
+ unsafe fn enter(_: &mut Machine<'_>) -> u32 {
+     1
+ }
+diff --git a/src/highway/deflate.rs b/src/highway/deflate.rs
+index d1f990c0e..9fc3cb2cc 100644
+--- a/src/highway/deflate.rs
++++ b/src/highway/deflate.rs
+@@ -1,5 +1,6 @@
+ //! The kernels of the compressor in `bun_deflate`, from src/jsc/bindings/highway_deflate.cpp.
+ 
++// wasm-experiment: wasm takes the portable kernels in plain.rs, as Miri does.
+ use core::mem::MaybeUninit;
+ use core::ops::Range;
+ use core::ptr::{null, null_mut};
+@@ -222,12 +223,12 @@ struct RawBatch {
+     costs: Costs,
+ }
+ 
+-#[cfg(any(miri, feature = "test_support"))]
++#[cfg(any(miri, feature = "test_support", target_family = "wasm"))]
+ mod plain;
+-#[cfg(any(miri, feature = "test_support"))]
++#[cfg(any(miri, feature = "test_support", target_family = "wasm"))]
+ use plain::*;
+ 
+-#[cfg(not(any(miri, feature = "test_support")))]
++#[cfg(not(any(miri, feature = "test_support", target_family = "wasm")))]
+ unsafe extern "C" {
+     fn highway_deflate_parse(
+         batch: &RawBatch,
+diff --git a/src/highway/unzstd/literals.rs b/src/highway/unzstd/literals.rs
+index 1f3db37b6..dfd8bbc6b 100644
+--- a/src/highway/unzstd/literals.rs
++++ b/src/highway/unzstd/literals.rs
+@@ -1,5 +1,6 @@
+ //! Huffman-coded literals. More lanes start at a guess, fall in step with the codes, and count from where they are met.
+ 
++// wasm-experiment: `any(miri, target_family = "wasm")` takes the portable paths, as wasm has no inline assembly.
+ use core::array::from_fn;
+ use core::hint::{Locality, black_box, cold_path, prefetch_write, select_unpredictable};
+ use core::mem::MaybeUninit;
+@@ -52,12 +53,12 @@ pub struct HuffmanTable {
+ 
+ const _: () = assert!(core::mem::offset_of!(HuffmanTable, fillers) % 16 == 0);
+ 
+-#[cfg(not(miri))]
++#[cfg(not(any(miri, target_family = "wasm")))]
+ #[repr(C, align(64))]
+ struct Kept([[u8; 16]; 256 + 1]);
+ 
+ /// By which pairs have a filler: where the other bytes are. At last, what each pair adds to the index and the count.
+-#[cfg(not(miri))]
++#[cfg(not(any(miri, target_family = "wasm")))]
+ static KEPT: Kept = {
+     let (mut kept, mut mask) = ([[0; _]; _], 0);
+     while mask < 256 {
+@@ -84,7 +85,7 @@ unsafe fn load(src: &[u8], head: u64, lowest: isize) -> u64 {
+     u64::from_le_bytes(unsafe { *src.as_ptr().offset(lowest >> 3).cast() }) << (!lowest & 7) | 1
+ }
+ 
+-#[cfg(all(target_arch = "x86_64", not(miri)))]
++#[cfg(all(target_arch = "x86_64", not(any(miri, target_family = "wasm"))))]
+ fn has_bmi2() -> bool {
+     is_x86_feature_detected!("bmi1") && is_x86_feature_detected!("bmi2")
+ }
+@@ -92,12 +93,12 @@ fn has_bmi2() -> bool {
+ /// Whether lookups are so cheap that more lanes pay.
+ fn can_split() -> bool {
+     cfg_select! {
+-        all(target_arch = "x86_64", not(miri)) => has_bmi2(),
++        all(target_arch = "x86_64", not(any(miri, target_family = "wasm"))) => has_bmi2(),
+         _ => true,
+     }
+ }
+ 
+-#[cfg(all(target_arch = "x86_64", not(miri)))]
++#[cfg(all(target_arch = "x86_64", not(any(miri, target_family = "wasm"))))]
+ macro_rules! lookup {
+     ($index:literal) => {
+         lines!(
+@@ -258,7 +259,7 @@ impl HuffmanTable {
+     #[inline(always)]
+     unsafe fn compact(&self, pairs: &[u8; 16], to: *mut u8) -> usize {
+         cfg_select! {
+-            miri => {
++            any(miri, target_family = "wasm") => {
+                 pairs.as_chunks().0.iter().fold(0, |len, &[first, second]| {
+                     // SAFETY: as the caller promises.
+                     unsafe { to.add(len).cast::<[u8; 2]>().write([first, second]) };
+@@ -465,7 +466,7 @@ impl HuffmanTable {
+                 );
+                 return start + count.next_multiple_of(10);
+             }
+-            #[cfg(all(target_arch = "x86_64", not(miri)))]
++            #[cfg(all(target_arch = "x86_64", not(any(miri, target_family = "wasm"))))]
+             if let Some(positions) = positions.as_mut_array()
+                 && has_bmi2()
+             {
+@@ -488,7 +489,7 @@ impl HuffmanTable {
+     }
+ 
+     /// SAFETY: as for `decode::<4, 3, 2, 1>()`, with BMI1 and BMI2.
+-    #[cfg(all(target_arch = "x86_64", not(miri)))]
++    #[cfg(all(target_arch = "x86_64", not(any(miri, target_family = "wasm"))))]
+     #[inline(always)]
+     unsafe fn decode_4(
+         &self,
+@@ -589,7 +590,7 @@ impl HuffmanTable {
+     }
+ 
+     /// The same for all stages, from their start, if the codes are not long.
+-    #[cfg(not(all(target_arch = "x86_64", not(miri))))]
++    #[cfg(not(all(target_arch = "x86_64", not(any(miri, target_family = "wasm")))))]
+     #[inline(always)]
+     unsafe fn decode_8<const WIDTH: usize>(
+         &self,
+@@ -607,7 +608,7 @@ impl HuffmanTable {
+     }
+ 
+     /// With BMI1 and BMI2. What it decodes in the first 8 bytes of `src` means nothing.
+-    #[cfg(all(target_arch = "x86_64", not(miri)))]
++    #[cfg(all(target_arch = "x86_64", not(any(miri, target_family = "wasm"))))]
+     #[inline(never)]
+     unsafe fn decode_8<const WIDTH: usize>(
+         &self,
+diff --git a/src/highway/unzstd/mod.rs b/src/highway/unzstd/mod.rs
+index 729bdef8d..eae63f4cd 100644
+--- a/src/highway/unzstd/mod.rs
++++ b/src/highway/unzstd/mod.rs
+@@ -1,6 +1,7 @@
+ //! For `bun_zstd_decoder`, which is linked without the C++ objects too.
+ 
+-#[cfg(not(miri))]
++// wasm-experiment: `any(miri, target_family = "wasm")` takes the portable paths, as wasm has no inline assembly.
++#[cfg(not(any(miri, target_family = "wasm")))]
+ macro_rules! lines {
+     ($($line:expr),* $(,)?) => { concat!($($line, "\n"),*) };
+ }
+diff --git a/src/highway/unzstd/sequences/mod.rs b/src/highway/unzstd/sequences/mod.rs
+index 2d9d8b334..db224ad26 100644
+--- a/src/highway/unzstd/sequences/mod.rs
++++ b/src/highway/unzstd/sequences/mod.rs
+@@ -1,12 +1,13 @@
+ //! Groups of sequences go through three stages, which overlap: find their bits, work out their numbers, and copy.
+ 
++// wasm-experiment: `any(miri, target_family = "wasm")` takes the portable paths, as wasm has no inline assembly.
+ mod tables;
+ cfg_select! {
+-    all(target_arch = "x86_64", not(miri)) => {
++    all(target_arch = "x86_64", not(any(miri, target_family = "wasm"))) => {
+         #[path = "x86_64.rs"]
+         mod kernel;
+     }
+-    all(target_arch = "aarch64", not(miri)) => {
++    all(target_arch = "aarch64", not(any(miri, target_family = "wasm"))) => {
+         #[path = "aarch64.rs"]
+         mod kernel;
+     }
+@@ -103,7 +104,7 @@ struct Buffers<'a> {
+ }
+ 
+ /// The part of what is detached to which groups can refer without a closer look.
+-#[cfg(not(miri))]
++#[cfg(not(any(miri, target_family = "wasm")))]
+ #[repr(C)]
+ struct Reach {
+     detached_len: i32,
+@@ -111,7 +112,7 @@ struct Reach {
+     gap: i32,
+ }
+ 
+-#[cfg(not(miri))]
++#[cfg(not(any(miri, target_family = "wasm")))]
+ impl Reach {
+     #[inline(always)]
+     fn new(buffers: &Buffers<'_>) -> Self {
+@@ -224,7 +225,7 @@ fn resolve(repeats: &mut [u32; GROUP], value: u32, literal_len: u32) -> u32 {
+ }
+ 
+ /// By what four sequences repeat: their offsets and the next to repeat, as indices into four new ones and the last.
+-#[cfg(not(miri))]
++#[cfg(not(any(miri, target_family = "wasm")))]
+ static ORDERS: [[u8; GROUP]; 256] = {
+     let (mut orders, mut index) = ([[0; GROUP]; _], 0);
+     while index < orders.len() {
+@@ -247,7 +248,7 @@ static ORDERS: [[u8; GROUP]; 256] = {
+ };
+ 
+ /// By their length.
+-#[cfg(not(miri))]
++#[cfg(not(any(miri, target_family = "wasm")))]
+ #[repr(C)]
+ struct Periods {
+     /// To fill a chunk.
+@@ -256,7 +257,7 @@ struct Periods {
+     strides: [u8; 16],
+ }
+ 
+-#[cfg(not(miri))]
++#[cfg(not(any(miri, target_family = "wasm")))]
+ impl Periods {
+     const ALL: Self = {
+         let (mut shuffles, mut strides, mut len) = ([[0; _]; _], [0; _], 1);
+@@ -324,7 +325,7 @@ impl Group {
+     }
+ 
+     /// The second stage, for a group that starts at `position`. The compiler vectorizes every other loop.
+-    #[cfg(any(target_arch = "x86_64", miri))]
++    #[cfg(any(target_arch = "x86_64", any(miri, target_family = "wasm")))]
+     #[inline(always)]
+     fn prepare(&mut self, repeats: &mut [u32; GROUP], position: usize, span: i32) {
+         let [mut uppers, mut bits, mut literal_lens, mut match_lens] = [[0; GROUP]; _];
+@@ -413,7 +414,7 @@ impl Group {
+                 .wrapping_offset(self.sources[index] as isize)
+                 .cast_const();
+             // Only kernels make it leave the tape.
+-            if !cfg!(miri) {
++            if !cfg!(any(miri, target_family = "wasm")) {
+                 from = core::ptr::with_exposed_provenance(from.addr());
+             }
+             let to = out.add(match_start as usize);
+@@ -760,14 +761,14 @@ impl<'a> Sequences<'a> {
+             self.groups.iter_mut().for_each(Group::distrust_sources);
+         }
+         cfg_select! {
+-            miri => self.run_portably(&buffers),
++            any(miri, target_family = "wasm") => self.run_portably(&buffers),
+             _ => kernel::run(self, &buffers),
+         };
+         // SAFETY: the sequences have written all up to there, from what is initialized.
+         unsafe { tape.extend_to(self.positions().1) };
+     }
+ 
+-    #[cfg(any(target_arch = "x86_64", miri))]
++    #[cfg(any(target_arch = "x86_64", any(miri, target_family = "wasm")))]
+     #[inline(always)]
+     fn run_portably(&mut self, buffers: &Buffers<'_>) {
+         self.run_with(
+@@ -780,7 +781,7 @@ impl<'a> Sequences<'a> {
+     }
+ 
+     /// With a kernel that stopped `at` addresses in a group, the literals and the output, where that group starts.
+-    #[cfg(not(miri))]
++    #[cfg(not(any(miri, target_family = "wasm")))]
+     #[inline(always)]
+     fn catch_up(
+         &mut self,
+@@ -924,7 +925,7 @@ impl<'a> Sequences<'a> {
+         self.is_prepared = true;
+     }
+ 
+-    #[cfg(any(target_arch = "x86_64", miri))]
++    #[cfg(any(target_arch = "x86_64", any(miri, target_family = "wasm")))]
+     #[inline(always)]
+     fn prepare(&mut self) {
+         let (position, span) = (self.waiting_position(), self.span());
+@@ -962,7 +963,7 @@ impl<'a> Sequences<'a> {
+     }
+ 
+     /// All stages at once.
+-    #[cfg(any(target_arch = "x86_64", miri))]
++    #[cfg(any(target_arch = "x86_64", any(miri, target_family = "wasm")))]
+     #[inline(always)]
+     fn overlap(&mut self, buffers: &Buffers<'_>, finder: &mut Finder) {
+         let (first_rows, is_wide, is_far) =

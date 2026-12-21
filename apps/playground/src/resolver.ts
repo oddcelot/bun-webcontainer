@@ -18,6 +18,7 @@ type Exports = {
   panic_message_c(): bigint;
   glob_match_c(pp: bigint, pl: bigint, sp: bigint, sl: bigint): number;
   glob_scan_c(pp: bigint, pl: bigint, cp: bigint, cl: bigint, flags: number): bigint;
+  glob_alias_c(dp: bigint, dl: bigint, gp: bigint, gl: bigint): bigint;
   data_parse_c(p: bigint, l: bigint, format: number): bigint;
   password_hash_c(pp: bigint, pl: bigint, sp: bigint, sl: bigint, algorithm: number, memoryCost: number, timeCost: number): bigint;
   password_verify_c(pp: bigint, pl: bigint, hp: bigint, hl: bigint, algorithm: number): bigint;
@@ -134,6 +135,22 @@ export function resolve(spec: string, dir: string, kind: ResolveKind, target: Re
   const text = dec.decode(new Uint8Array(w.memory.buffer, Number(ptr), Number(len)));
   w.output_free(out);
   return status === 0n && text.startsWith("/") ? text.slice(1) : null;
+}
+
+/**
+ * Where an aliased `import.meta.glob` pattern is (`@/pages/*.ts` through tsconfig `paths` or `baseUrl`, `#pages/*`
+ * through package.json `imports`), as Bun's resolver answers its parser: the absolute directory and the pattern
+ * relative to it, or null. `dir` is absolute. Null too while no resolver is loaded here.
+ */
+export function globAlias(dir: string, glob: string): [string, string] | null {
+  if (!module || !bound) return null;
+  w ??= create();
+  const out = guard(`on the glob ${JSON.stringify(glob)} from ${dir}`, () => withStr(dir, (dp, dl) => withStr(glob, (gp, gl) => w!.glob_alias_c(dp, dl, gp, gl))));
+  const [status, ptr, len] = new BigUint64Array(w.memory.buffer, Number(out), 3);
+  const text = dec.decode(new Uint8Array(w.memory.buffer, Number(ptr), Number(len)));
+  w.output_free(out);
+  const nul = text.indexOf("\0");
+  return status === 0n && nul >= 0 ? [text.slice(0, nul), text.slice(nul + 1)] : null;
 }
 
 /** `Bun.Glob#match` (bun_glob's matcher, in the same module). */

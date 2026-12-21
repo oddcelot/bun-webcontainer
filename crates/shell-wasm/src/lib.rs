@@ -1,10 +1,10 @@
 //! Bun's shell parser (`bun_shell_parser`) behind a pointer+length C ABI for wasm64.
 //!
 //! `shell_parse` takes the script as `Bun.$` builds it (`shell_body.rs` `shell_cmd_from_js`): template strings that
-//! need escaping are `\x08__bunstr_<i>\x08` references into `strings` (NUL-separated, as Bun forbids NUL in shell
-//! arguments), other JS values `\x08__bun_<i>\x08` references counted by `jsobjs`. The result (`result_ptr`,
-//! `result_len`) is a status byte, 0 then the AST as JSON (`json_fmt`, the shape `shellInternals.parse` prints) or 1
-//! then the error message Bun would throw.
+//! need escaping are `\x08__bunstr_<i>\x08` references into `strings` (each ended by a NUL, as Bun forbids NUL in shell
+//! arguments: a lone empty string is one NUL), other JS values `\x08__bun_<i>\x08` references counted by `jsobjs`.
+//! The result (`result_ptr`, `result_len`) is a status byte, 0 then the AST as JSON (`json_fmt`, the shape
+//! `shellInternals.parse` prints) or 1 then the error message Bun would throw.
 
 use std::alloc::{Layout, alloc as std_alloc, dealloc as std_dealloc};
 use std::cell::RefCell;
@@ -26,7 +26,7 @@ macro_rules! unreachable_c {
         }
     )*};
 }
-unreachable_c!(BunString__fromBytes, BunString__fromLatin1, BunString__fromUTF16, BunString__fromUTF16ToLatin1);
+unreachable_c!(BunString__fromLatin1, BunString__fromUTF16, BunString__fromUTF16ToLatin1);
 
 #[unsafe(no_mangle)]
 pub extern "C" fn alloc(len: usize) -> *mut u8 {
@@ -64,8 +64,10 @@ pub extern "C" fn result_len() -> usize {
 }
 
 fn parse(src: &[u8], strings: &[u8], jsobjs: u32) -> Result<String, Vec<u8>> {
-    let views: Vec<StringView<'_>> =
-        if strings.is_empty() { Vec::new() } else { strings.split(|&b| b == 0).map(StringView::borrow_utf8).collect() };
+    let views: Vec<StringView<'_>> = match strings.strip_suffix(&[0]) {
+        Some(strings) => strings.split(|&b| b == 0).map(StringView::borrow_utf8).collect(),
+        None => Vec::new(),
+    };
     let refs = StringView::as_strings(&views);
     let arena = bun_alloc::Arena::new();
     let lex = if src.is_ascii() {
@@ -109,12 +111,7 @@ pub unsafe extern "C" fn shell_parse(src: *const u8, src_len: usize, strings: *c
 
 fn braces(word: &[u8]) -> Result<Vec<Vec<u8>>, String> {
     use bun_shell_parser::braces;
-    let mut lexed = if word.is_ascii() {
-        braces::Lexer::tokenize(word)
-    } else {
-        braces::NewLexer::<{ braces::StringEncoding::Wtf8 }>::tokenize(word)
-    }
-    .map_err(|e| format!("failed to tokenize braces: {e:?}"))?;
+    let mut lexed = braces::tokenize(word);
     let count = braces::calculate_expanded_amount(&lexed.tokens[..]);
     if count == 0 {
         return Ok(vec![word.to_vec()]);
@@ -128,7 +125,6 @@ fn braces(word: &[u8]) -> Result<Vec<Vec<u8>>, String> {
     braces::expand(&arena, &mut lexed.tokens[..], &mut out[..], lexed.contains_nested).map_err(|e| match e {
         braces::ParserError::TooManyBraces => "too many braces in brace expansion".to_string(),
         braces::ParserError::UnexpectedToken => "unexpected token while expanding braces".to_string(),
-        braces::ParserError::OutOfMemory => "out of memory".to_string(),
     })?;
     Ok(out)
 }

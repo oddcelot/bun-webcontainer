@@ -9,6 +9,7 @@ edition = "2024"
 bun_ast = { path = "../../bun/src/ast" }
 bun_js_parser = { path = "../../bun/src/js_parser" }
 bun_core = { path = "../../bun/src/bun_core" }
+bun_highway = { path = "../../bun/src/highway" }
 bun_threading = { path = "../../bun/src/threading" }
 bstr = "1"
 libc = "0.2"

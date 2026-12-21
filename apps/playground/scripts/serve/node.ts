@@ -16,6 +16,17 @@ server.on("upgrade", (req, socket, head) => {
     ws.on("message", (m, isBinary) => {
       if (isBinary) return ws.send(new Uint8Array([...(m as Buffer)].reverse()));
       if (String(m) === "close-me") return ws.close(4002, "server bye");
+      // What the client sends while the socket is paused comes after resume().
+      if (String(m) === "pause") {
+        const before = ws.isPaused;
+        ws.pause();
+        ws.send(`paused ${before} ${ws.isPaused}`);
+        setTimeout(() => {
+          ws.send("resuming");
+          ws.resume();
+        }, 300);
+        return;
+      }
       ws.send(`echo ${m}`);
       for (const [other] of sockets) if (other !== ws) other.send(`${name}: ${m}`);
     });

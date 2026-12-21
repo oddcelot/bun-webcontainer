@@ -58,7 +58,7 @@ rmSync("cov", { recursive: true, force: true });
 // Coverage from the bunfig.toml of the child's own working directory (no flag): sub/ has one, sub/deep/ none (Bun doesn't look in parents).
 await spawned("bunfig cwd", ["bun", "test", "s.test.ts"], "sub");
 await spawned("bunfig parent", ["bun", "test", "d.test.ts"], "sub/deep");
-for (const bad of [["--timeout", "x"], ["--bail=0"], ["--rerun-each", "-1"], ["-t", "("]]) await spawned(`bad ${bad.join(" ")}`, ["bun", "test", ...bad, "e.test.ts"]);
+for (const bad of [["--timeout", "x"], ["--timeout=99999999999"], ["--bail=0"], ["--bail=99999999999"], ["--rerun-each", "-1"], ["-t", "("]]) await spawned(`bad ${bad.join(" ")}`, ["bun", "test", ...bad, "e.test.ts"]);
 
 const stream = run({ files: ["a.test.ts", "b.test.ts", "c.test.ts", "d.test.ts"] });
 stream.on("data", (e: { type: string; data: Record<string, any> }) => {

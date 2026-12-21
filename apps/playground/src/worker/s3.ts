@@ -23,6 +23,8 @@ export type Creds = {
   bucket: string;
   sessionToken: string;
   virtualHostedStyle: boolean;
+  /** Bun 1.5: the environment's endpoint had no host. Signing without an `endpoint` option fails with this message. */
+  endpointError?: string;
 };
 export type Multipart = { partSize: number; queueSize: number; retry: number };
 /** What a client or file carries besides credentials. */
@@ -115,7 +117,8 @@ export function guessBucket(endpoint: string): string | undefined {
 }
 
 const trimSlashes = (s: string) => s.replace(/^[/\\]+|[/\\]+$/g, "");
-const noLineBreaks = (s: string) => !/[\r\n]/.test(s);
+/** Bun 1.5 refuses NUL as well. */
+const noLineBreaks = (s: string) => !/[\r\n\0]/.test(s);
 
 /**
  * Signs one request for `now`: the URL to call and the headers to send, or (with `expires`) the presigned URL.
@@ -144,7 +147,8 @@ export function sign(c: Creds, o: SignOptions, now = new Date()): Signed {
     else if (j >= 0) [bucket, path] = [full.slice(0, j), full.slice(j + 1)];
     else return fail("InvalidPath");
   }
-  path = trimSlashes(path);
+  // Bun 1.5: a trailing `/` is part of the key (`dir/` is a folder marker); other outer separators are not.
+  path = path.replace(/^[/\\]+/, "").replace(/\\+$/, "");
   bucket = trimSlashes(bucket);
   if (!o.allowEmptyPath && !path) fail("InvalidPath");
   const bucketEnc = awsEncode(bucket, false);
@@ -161,6 +165,7 @@ export function sign(c: Creds, o: SignOptions, now = new Date()): Signed {
     host = i >= 0 ? c.endpoint.slice(0, i) : c.endpoint;
     if (i >= 0) extra = c.endpoint.slice(i);
   } else {
+    if (c.endpointError) throw new SignError("ERR_S3_INVALID_ENDPOINT", c.endpointError);
     if (!/^[A-Za-z0-9._-]+$/.test(region)) fail("InvalidEndpoint");
     if (c.virtualHostedStyle) {
       if (!bucketEnc || bucketEnc.includes("/")) fail("InvalidEndpoint");
@@ -236,9 +241,24 @@ const range = (name: string, v: number, min: number, max?: number) =>
 /** `endpoint` as Bun parses it: the host and path, and whether it says `http://`; `undefined` if it isn't a URL. */
 export function parseEndpoint(input: string): { host: string; http: boolean } | undefined {
   if (!input) return undefined;
-  const url = URL.parse(/^[a-z][a-z\d+.-]*:\/\//i.test(input) ? input : "https://" + input);
-  if (!url || !url.host) return undefined;
+  // `parse_s3_endpoint`: no host as written (`http://`, `http:///p`) is none; one `new URL()` refuses is kept as written.
+  const scheme = /^([a-z][a-z\d+.-]*):\/\//i.exec(input);
+  const written = scheme ? input.slice(scheme[0].length) : input;
+  const authority = written.split("/")[0];
+  if (!authority.slice(authority.lastIndexOf("@") + 1)) return undefined;
+  const url = URL.parse(scheme ? input : "https://" + input);
+  if (!url) return { host: written.replace(/\/$/, ""), http: scheme?.[1].toLowerCase() === "http" };
+  if (!url.host) return undefined;
   return { host: url.host + url.pathname.replace(/\/$/, ""), http: url.protocol === "http:" };
+}
+
+/** Bun 1.5's message for an `S3_ENDPOINT`/`AWS_ENDPOINT` that is set but has no host (`s3_endpoint_without_host`). */
+function endpointWithoutHost(name: string, value: string): string {
+  // A value with an `@` can hold a password, so it isn't shown; else the start of its first line.
+  if (value.includes("@")) return `Invalid S3 endpoint. ${name} has no host`;
+  const line = value.split(/[\r\n]/)[0];
+  const shown = line.length > 28 ? line.slice(0, 25) : line;
+  return `Invalid S3 endpoint. ${name} ${JSON.stringify(shown)}${shown.length < value.length ? "..." : ""} has no host`;
 }
 
 /** A string option as Bun reads it: absent when falsy or empty; a truthy non-string is an error. */
@@ -306,7 +326,7 @@ export function withOptions(base: Conf, options: unknown): Parsed {
   for (const [k, field] of [["contentDisposition", "contentDisposition"], ["type", "contentType"], ["contentEncoding", "contentEncoding"]] as const) {
     const v = str(o, k);
     if (v === undefined) continue;
-    if (!noLineBreaks(v)) throw codeError(TypeError, "ERR_INVALID_ARG_TYPE", `${k} must not contain newline characters (CR/LF)`);
+    if (!noLineBreaks(v)) throw codeError(TypeError, "ERR_INVALID_ARG_TYPE", `${k} must not contain newline characters (CR/LF) or null bytes`);
     out[field] = v;
   }
   if (typeof o.requestPayer === "boolean") out.requestPayer = o.requestPayer;
@@ -327,8 +347,12 @@ export function envConf(env: Record<string, string | undefined>): Conf {
   c.accessKeyId = get("S3_ACCESS_KEY_ID", "AWS_ACCESS_KEY_ID") ?? "";
   c.secretAccessKey = get("S3_SECRET_ACCESS_KEY", "AWS_SECRET_ACCESS_KEY") ?? "";
   c.region = get("S3_REGION", "AWS_REGION") ?? "";
-  const endpoint = parseEndpoint(get("S3_ENDPOINT", "AWS_ENDPOINT") ?? "");
+  const endpointName = ["S3_ENDPOINT", "AWS_ENDPOINT"].find((n) => env[n] !== undefined);
+  const endpointValue = endpointName ? env[endpointName]! : "";
+  const emptyish = ["", '""', "''"].includes(endpointValue);
+  const endpoint = emptyish ? undefined : parseEndpoint(endpointValue);
   if (endpoint) (c.endpoint = endpoint.host), (c.insecureHttp = endpoint.http);
+  else if (endpointName && !emptyish) c.endpointError = endpointWithoutHost(endpointName, endpointValue);
   c.bucket = get("S3_BUCKET", "AWS_BUCKET") ?? "";
   c.sessionToken = get("S3_SESSION_TOKEN", "AWS_SESSION_TOKEN") ?? "";
   return conf;
@@ -840,7 +864,7 @@ export function createS3(deps: Deps) {
       return new S3File(this.#conf, this.name, type ?? "", abs(from), newEnd);
     }
     write(data: unknown, options?: unknown) {
-      if (data === undefined) return track(Promise.reject(codeError(TypeError, "ERR_MISSING_ARGS", "Expected a Blob-y thing to write")));
+      if (data === undefined) return track(Promise.reject(codeError(TypeError, "ERR_MISSING_ARGS", "Expected data to write: a string, ArrayBuffer, TypedArray, Blob, Response or Request")));
       return track((async () => upload({ ...this.#conf, ...fileConf(this.#conf, options) }, this.name, data))());
     }
     delete() {
@@ -877,7 +901,7 @@ export function createS3(deps: Deps) {
         }
         if (o.expiresIn !== undefined && o.expiresIn !== null) {
           const n = Math.trunc(Number(o.expiresIn));
-          if (!(n > 0)) throw codeError(TypeError, "ERR_INVALID_ARG_TYPE", "expiresIn must be greather than 0");
+          if (!(n > 0)) throw codeError(TypeError, "ERR_INVALID_ARG_TYPE", "expiresIn must be greater than 0");
           expires = n;
         }
       }
@@ -928,7 +952,7 @@ export function createS3(deps: Deps) {
     }
     write(path: unknown, data: unknown, options?: unknown) {
       const p = requirePath(path, "write to", true);
-      if (data === undefined) throw codeError(TypeError, "ERR_MISSING_ARGS", "Expected a Blob-y thing to write");
+      if (data === undefined) throw codeError(TypeError, "ERR_MISSING_ARGS", "Expected data to write: a string, ArrayBuffer, TypedArray, Blob, Response or Request");
       const conf = withOptions(this.#c(), options);
       return track(upload(conf, p, data));
     }
@@ -967,7 +991,7 @@ export function createS3(deps: Deps) {
     static write(path: unknown, data: unknown, options?: unknown) {
       if (path instanceof S3File) return path.write(data, options);
       const p = requirePathOrFile(path, "Expected a S3 or path to upload");
-      if (data === undefined) throw codeError(TypeError, "ERR_MISSING_ARGS", "Expected a Blob-y thing to upload");
+      if (data === undefined) throw codeError(TypeError, "ERR_MISSING_ARGS", "Expected data to upload: a string, ArrayBuffer, TypedArray, Blob, Response or Request");
       return track(upload(withOptions(envConf(deps.env()), options), p, data));
     }
     static delete(path: unknown, options?: unknown) {

@@ -7,8 +7,10 @@
 // wrote, `bun pm untrusted` and the patch `bun patch --commit` makes must all be native Bun's for the same project (run
 // with `bun` in a temp folder). Then a trusted script that needs a native build fails, said so, without holding the
 // install. The trusted dependency's script calls bins of its own dependencies: a nested one (semver 6 under it, the
-// root has 7) and a hoisted one the root doesn't depend on (mkdirp), as each node_modules/.bin has them. Needs the
-// network (registry.npmjs.org, codeload.github.com, gitlab.com: a git dependency git.wasm clones).
+// root has 7) and a hoisted one the root doesn't depend on (mkdirp), as each node_modules/.bin has them. Last, a second
+// project: packageExtensions, a deprecated version and bunfig.toml's minimumReleaseAge give native Bun's warnings and
+// bun.lock, and so does the install after a rule is removed. Needs the network (registry.npmjs.org, codeload.github.com,
+// gitlab.com: a git dependency git.wasm clones).
 //   bun scripts/install-sources.ts
 // Chrome: CHROME=<path to the binary>, else the usual install on macOS or Linux.
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -108,6 +110,38 @@ console.log("__end__");
 `,
 };
 
+// A second project, last: packageExtensions (a rule that adds a dependency, one Bun ignores), a deprecated version
+// package.json asks for, and bunfig.toml's minimumReleaseAge; then the rule is removed, so the install resolves again.
+const rulesPkg = {
+  name: "rules-app",
+  dependencies: { picocolors: "1.1.1", inflight: "1.0.6", "@types/node": "^24" },
+  packageExtensions: { picocolors: { dependencies: { ms: "^2.1.0" } }, "bad@": { dependencies: { ms: "^2" } } },
+};
+const rulesBunfig = '[install]\nminimumReleaseAge = "30d"\n';
+const rulesChanged = { ...rulesPkg, packageExtensions: {} };
+/** The warnings an install printed: Bun's without their `warn: ` and source frame. */
+const installWarnings = (lines: string[]) => lines.flatMap((l) => (/^(?:warn: )?(deprecated |Ignored ")/.test(l.trim()) ? [l.trim().replace(/^warn: /, "")] : []));
+const nativeRules: { warnings: string[]; lock: string; changedLock: string } = {} as never;
+{
+  const dir = mkdtempSync(join(tmpdir(), "install-rules-"));
+  try {
+    const install = () => {
+      const r = Bun.spawnSync(["bun", "install"], { cwd: dir, env: nativeEnv({ NO_COLOR: "1" }), stderr: "pipe" });
+      if (r.exitCode) throw new Error(`native \`bun install\` (rules) exited with ${r.exitCode}:\n${r.stderr}`);
+      return (r.stdout.toString() + r.stderr.toString()).split("\n");
+    };
+    writeFileSync(join(dir, "package.json"), JSON.stringify(rulesPkg, null, 2));
+    writeFileSync(join(dir, "bunfig.toml"), rulesBunfig);
+    nativeRules.warnings = installWarnings(install());
+    nativeRules.lock = readFileSync(join(dir, "bun.lock"), "utf8");
+    writeFileSync(join(dir, "package.json"), JSON.stringify(rulesChanged, null, 2));
+    install();
+    nativeRules.changedLock = readFileSync(join(dir, "bun.lock"), "utf8");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 let bad = 0;
 const compare = (label: string, got: unknown, want: unknown) => {
   const [g, w] = [JSON.stringify(got, null, 1), JSON.stringify(want, null, 1)];
@@ -141,7 +175,10 @@ try {
   write("package.json", JSON.stringify(pkg, null, 2));
   const sh = (cmd: string[], cwd = nativeDir) => {
     const r = Bun.spawnSync(cmd, { cwd, env, stderr: "pipe" });
-    return (r.stdout.toString() + r.stderr.toString()).split("\n");
+    const out = r.stdout.toString() + r.stderr.toString();
+    // A failed native install saves no bun.lock: say why rather than fail reading it.
+    if (r.exitCode && cmd[1] === "install") throw new Error(`native \`bun install\` exited with ${r.exitCode}:\n${out}`);
+    return out.split("\n");
   };
   sh(["bun", "make-tgz.ts"]);
   sh(["bun", "link"], join(nativeDir, "linked"));
@@ -266,6 +303,16 @@ try {
       failed.some((l) => /error: install script from "gyp-dep" exited with \d+ \(it builds a native addon/.test(l)),
       true,
     );
+    // The second project: packageExtensions, a deprecated version and minimumReleaseAge, then a rule removed.
+    await rpc("removeFile", { path: "bun.lock" }).catch(() => {});
+    await rpc("writeFile", { path: "bunfig.toml", text: rulesBunfig });
+    await rpc("writeFile", { path: "package.json", text: JSON.stringify(rulesPkg, null, 2) });
+    const rules = await type("bun install", /\[bun install\] \d+ packages installed/, 180_000);
+    compare("packageExtensions and deprecated versions: Bun's warnings", installWarnings(rules), nativeRules.warnings);
+    compare("…and bun.lock (with minimumReleaseAge) is native bun install's", await rpc("readFile", { path: "bun.lock" }), nativeRules.lock);
+    await rpc("writeFile", { path: "package.json", text: JSON.stringify(rulesChanged, null, 2) });
+    await type("bun install", /\[bun install\] \d+ packages installed/, 180_000);
+    compare("a removed rule updates bun.lock as bun install does", await rpc("readFile", { path: "bun.lock" }), nativeRules.changedLock);
     for (const c of crashes) (bad++, console.error(`✗ page error: ${c}`));
   } finally {
     await browser.close();
